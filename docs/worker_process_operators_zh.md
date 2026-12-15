@@ -107,7 +107,7 @@ with TemporaryDirectory(dir="tmp") as directory:
 
 | 可调用对象 | 执行方式 |
 | --- | --- |
-| 普通 Python 函数 | 从第一次调用起，异步提交到工作进程内的命名线程通道 |
+| 普通 Python 函数 | 异步提交到工作进程内的命名线程通道 |
 | 返回协程对象的普通函数 | 工作线程运行该协程至完成 |
 | 协程函数（`async def`） | 使用 `COROUTINE_ASYNC`，在执行器的事件循环上协作运行 |
 
@@ -150,6 +150,10 @@ sequenceDiagram
 
 线程通道与状态锁是不同边界：`thread_safe()` 允许共用实例的调用重叠，`exclusive()` 保留互斥。协程内的同步阻塞工作仍会阻塞事件循环。
 
+启用性能分析后，`user_callable.execute` 包含排队时间；
+`user_callable.function_run` 只测量函数调用，不包含通道排队和工作进程上下文设置。
+`worker_process_call.thread_run` 记录工作线程的执行区间，性能分析直接记录所选通道。
+
 ### 关闭时的并发边界
 
 ```mermaid
@@ -177,7 +181,7 @@ sequenceDiagram
 
 同步 `on_shutdown()` 直接在工作进程事件循环调用；耗时清理应使用异步钩子并自行分派阻塞工作。实例钩子与用户调用排空并发执行，不保证钩子开始前所有线程调用已经结束。拥有者须协调仍在进行的资源访问；取消协程等待也不能终止已运行的 Python 线程。强制结束进程不保证执行钩子。
 
-## 异步执行与协同调度架构 (Async, State & Schedule Architecture)
+## 异步执行与协同调度架构
 
 在 Fluxway 中，算子的并发执行由三个正交的策略维度共同决定：**异步并发策略 (`AsyncPolicy`)**、**队列调度策略 (`SchedulePolicy`)** 与 **状态互斥策略 (`StatePolicy`)**。三者彼此解耦，由框架编译引擎统一组装为高性能、内存安全的运行时控制块。
 
@@ -191,7 +195,7 @@ flowchart TD
 
     AP -->|编译为| CAP["CompiledAsyncPolicy<br/>(is_pipelined, max_staleness)"]
     SP -->|编译为| PG["PhaseGate 门禁 & 队列排序器"]
-    ST -->|绑定至| LK["Actor 实例互斥锁 / 线程安全调度"]
+    ST -->|绑定至| LK["状态资源锁 / 线程安全调度"]
 
     CAP & PG & LK --> RUNTIME["SPMDWorker 协同执行引擎"]
 ```
@@ -202,10 +206,10 @@ flowchart TD
 
 `AsyncPolicy` 定义算子在步数（Step / Microbatch）维度的向前推进能力与重叠窗口，提供三种平级且正交的原生并发执行模式：
 
-#### `AsyncPolicy.sync`（严格单步同步）
+#### `AsyncPolicy.sync`（单算子单步同步）
 
-* **核心语义**：严格单步执行，流水线深度固定为 1（`depth=1`）。当前 Step 的输入准备、执行与结果提交全部完成之前，绝不触发下一步。
-* **适用场景**：单步调试验证、有强因果同步屏障、或完全不可重叠的串行执行流。
+* **核心语义**：单算子单步执行（`depth=1`）。该算子的下一步在当前步的输入准备、执行与提交全部完成之前不会启动。如需全图跨算子与跨 SPMD 的严格单步串行，请使用 `GraphExecutionMode.STRICT_SYNC`（见下文）。
+* **适用场景**：单算子串行调试、强屏障阶段或不可重叠的有状态更新。
 
 ```mermaid
 gantt
@@ -301,13 +305,13 @@ sequenceDiagram
     Worker->>Worker: Step 3 计算 (恢复最新参数 W1)
 ```
 
-#### 极速选型决策树
+#### 选型决策树
 
 ```mermaid
 flowchart TD
-    Start{"算子需要何种异步执行与重叠语义？"}
-    Start -->|单步串行调试 / 严苛步内结算| Sync["AsyncPolicy.sync()<br/>(depth=1, 零跨步重叠)"]
-    Start -->|常规数据流 / 滑动窗口流水 / 多微批次计算| Pipe["AsyncPolicy.pipelined(depth=K)<br/>(滑动窗口重叠，自动有界背压)"]
+    Start{"算子需要何种并发执行语义？"}
+    Start -->|单算子串行执行| Sync["AsyncPolicy.sync()<br/>(depth=1，单算子串行)"]
+    Start -->|常规数据流 / 滑动窗口流水 / 多微批次计算| Pipe["AsyncPolicy.pipelined(depth=K)<br/>(滑动窗口重叠，有界背压)"]
     Start -->|参数服务器 / 异步 SGD / 容忍参数滞后| Stale["AsyncPolicy.bounded_stale(depth=K, max_staleness=M)<br/>(SSP 模式，陈旧度超限自动对齐)"]
 ```
 
@@ -315,40 +319,56 @@ flowchart TD
 
 ### 2. 状态访问策略 (`StatePolicy`)
 
-* **`StatePolicy.exclusive()`**：**默认策略**。对同一个 SPMD Actor 实例加锁串行化。模型权重更新、有状态缓存等存在数据竞争的算子必须保留此策略。
-* **`StatePolicy.thread_safe()`**：移除实例锁。仅当算子为纯无状态转换或其内部资源完全线程安全时使用，允许同一个 Actor 实例跨多步并发执行。
+同一实例可以混用默认锁和命名锁。省略 `state` 等同于 `StatePolicy.exclusive()`，
+适用于 `sync()`、`pipelined()` 和 `bounded_stale()`。默认锁独占整个实例，
+与该实例上所有使用默认锁或命名锁的算子互斥。
+
+需要并发时，只给相关算子声明各自访问的全部资源。例如，更新算子使用
+`StatePolicy.exclusive("cache", "model")`，预取算子使用 `StatePolicy.exclusive("queue")`。
+两者在通道和依赖允许时可以并发。使用默认锁的检查点算子会等两者都结束后再执行，
+执行期间两者也都要等待。使用命名锁的算子只要有一个共同资源就会互斥。
+`StatePolicy` 会自动去重并排序资源名。
+
+在 `operator_context` 中直接调用时，同一任务的嵌套调用可复用外层已持有的锁。
+外层持有默认锁时，内层可以访问该实例上的任意命名资源。若嵌套调用需要等待其他
+任务释放资源（包括从命名锁升级为默认锁时），会抛出 `RuntimeError`，避免死锁。
+事件循环中的同步调用如果可能等待锁，请使用 `await asyncio.to_thread(Model.update, ...)`。
+
+只有无状态或内部已保证线程安全的算子才适合显式声明 `StatePolicy.thread_safe()`。
+这类调用跳过所有状态锁，即使默认锁已被占用也能运行。原先依赖
+`bounded_stale()` 隐式无锁行为的算子，请先确认线程安全，再显式指定此策略。
 
 ---
 
 ### 3. 队列调度策略 (`SchedulePolicy`)
 
-为了让业务方快速选择最适合的调度策略，请参考以下决策树与速查表：
+以下决策树与速查表概括了四种队列调度策略的适用场景：
 
 ```mermaid
 flowchart TD
     Q1{"同一 SPMD 内是否包含多个修改共享状态的连续阶段？\n(如 Forward -> Backward -> Update)"}
-    Q1 -- "否 (90% 场景: Reader、ETL、无状态变换、单算子训练)" --> R1["使用默认 FIFO (无需显式指定！)\n开箱即用 + 自动规范泳道 + 天然背压"]
-    Q1 -- "是 (同一模型包含多阶段更新)" --> Q2{"阶段间是否有复杂的跨步非对称重叠需求？"}
-    Q2 -- "否 (标准的步内串行阶段)" --> R2["SchedulePolicy.phase_order\n严格步进门禁，物理阻止跨步脏读"]
-    Q2 -- "是 (精细重叠优化)" --> R3["SchedulePolicy.phase_graph\n显式定义跨步因果依赖图"]
+    Q1 -- "否 (Reader、ETL、无状态变换、单算子训练)" --> R1["使用默认 FIFO\n自动分配规范通道 + 协同优先级"]
+    Q1 -- "是 (同一实例包含多阶段更新)" --> Q2{"阶段间是否有跨步非对称重叠需求？"}
+    Q2 -- "否 (标准的步内串行阶段)" --> R2["SchedulePolicy.phase_order\n步进门控防止跨步脏读"]
+    Q2 -- "是 (细粒度重叠优化)" --> R3["SchedulePolicy.phase_graph\n显式定义跨步因果依赖图"]
     
-    Q3{"业务是否要求防长尾/落后批次紧急提权？"} -->|是| R4["SchedulePolicy.deadline_boost\n滞后步数超限时动态爆发插队"]
+    Q3{"是否需要防掉队者 / 滞后提权？"} -->|是| R4["SchedulePolicy.deadline_boost\n滞后超限时提升队列优先级"]
 ```
 
-#### 策略速查与代码模板对照表
+#### 策略速查表
 
-| 策略类型 | 适用场景 | 框架保证 | 核心代码范式 |
+| 策略类型 | 适用场景 | 框架行为 | 核心代码范式 |
 | :--- | :--- | :--- | :--- |
-| **`fifo` (默认)** | **90% 业务场景**：数据读取、特征物化、无状态前向、单算子训练。 | **默认开箱即用**。自动归入 `io`/`compute` 规范泳道并自动配齐协同优先级 `("compute", "io")`，下游计算优先出队消费。 | `@operator("read", async_policy=AsyncPolicy.pipelined(depth=4))` *(无需显式指定 schedule)* |
-| **`phase_order`** | **多阶段模型训练**：同一个 Actor 内有 `train_core` 与 `update` 等阶段，确保下一步计算不会读取到正在更新的脏权重。 | 框架编译底层 `PhaseGate` 门禁。在 Step $S$ 优化器更新完成前，Step $S+1$ 计算**物理被拦截在执行队列之外**，绝对无竞态。 | `SchedulePolicy.phase_order(phase="fwd", phase_order=("fwd", "bwd", "opt"))` |
-| **`phase_graph`** | **复杂跨步重叠**：模型更新时，允许 Step $S+1$ 的部分辅助工作（如梯度预通信）与 Step $S$ 更新重叠，但核心前向必须等待。 | 用户通过 `(before, after, step_delta)` 显式表达细粒度因果依赖 DAG。 | `SchedulePolicy.phase_graph(phase="fwd", phase_order=..., dependencies=(("opt", "fwd", 1),))` |
-| **`deadline_boost`** | **防掉队者 / 周期性刷盘**：平时保持低优先级让出资源，当滞后步数超过阈值时，临时提权到 `boost_priority` 优先出队。 | 自动监控调度步数滞后差，超限立即在 Min-Heap 队列中提权插队。 | `SchedulePolicy.deadline_boost(base_priority=0, boost_priority=100)` |
+| **`fifo` (默认)** | 数据读取、特征变换、无状态前向、单算子训练。 | 自动归入 `io`/`compute` 规范通道并配齐协同优先级 `("compute", "io")`，优先消费就绪数据。 | `@operator("read", async_policy=AsyncPolicy.pipelined(depth=4))` *(无需显式指定 schedule)* |
+| **`phase_order`** | 同一实例内包含 `fwd`/`bwd`/`opt` 等多阶段更新，防止下一步读取未完成更新的权重。 | 编译 `PhaseGate` 门控，在 Step $S$ 尾阶段完成前阻止 Step $S+1$ 进入执行队列。 | `SchedulePolicy.phase_order(phase="fwd", phase_order=("fwd", "bwd", "opt"))` |
+| **`phase_graph`** | 允许 Step $S+1$ 的部分阶段与 Step $S$ 更新重叠，而核心阶段仍需等待。 | 通过 `(before, after, step_delta)` 显式声明细粒度跨步因果依赖图。 | `SchedulePolicy.phase_graph(phase="fwd", phase_order=..., dependencies=(("opt", "fwd", 1),))` |
+| **`deadline_boost`** | 防掉队者 / 周期性刷新：默认低优先级让出资源，滞后超限时临时提权。 | 监控调度滞后，超限时将优先级提升至 `boost_priority`。 | `SchedulePolicy.deadline_boost(base_priority=0, boost_priority=100)` |
 
 ---
 
-### 4. 正交组合应用范式 (Orthogonal Composition Patterns)
+### 4. 正交组合范式
 
-Fluxway 拒绝硬编码的死板模式。`AsyncPolicy`（滑动窗口与推进深度）与 `SchedulePolicy`（因果依赖与阶段门禁）通过正交解耦的组合，天然支撑各种高性能计算范式：
+将 `AsyncPolicy`（推进深度与窗口）与 `SchedulePolicy`（因果依赖与顺序）正交组合：
 
 #### 范式 A：流式数据预取与背压流水（Streaming Ingestion & Backpressure）
 
@@ -437,22 +457,17 @@ def update(self, grads: Gradients) -> None:
     self.optimizer_step(grads)
 ```
 
-启用性能分析后，`user_callable.execute` 包含排队时间；
-`user_callable.function_run` 只测量函数调用，不包含通道排队和工作进程上下文设置。
-`worker_process_call.thread_run` 记录工作线程的执行区间。
-分析器观察已经选定的通道，不会再次分发调用。
-
 ## 初始化错误
 
 类调用 `jax.distributed.initialize` 却缺少标记时，会被拒绝并报
 `Fluxway Worker Process Error`。应使用装饰器，不要直接设置内部字段
 `__fluxway_process_affine__`。该标记不会安装 JAX、创建分布式协调器或修正不一致的工作进程拓扑。
 
-## 标准执行泳道与自动协同调度 (Canonical Lanes & Cooperative Scheduling)
+## 标准执行通道与协同调度
 
-在分布式与高性能计算中，算子通常具有不同的计算与 IO 语义特征。若将所有算子混入单一无序队列，或者为每个函数动态分裂出无限个线程池，都会导致系统调度失控、线程上下文切换过载或内存反压失效。
+在分布式与高性能计算中，算子通常具有不同的计算与 IO 特征。若将所有算子混入单一无序队列，或为每个函数动态分裂出无界线程池，会导致线程上下文切换过载与内存反压失效。
 
-Fluxway 在编译计算图时，基于算子元数据（Metadata）自动进行粗粒度的**标准规范泳道（Canonical Lanes）归类与协同调度规划**：
+Fluxway 在编译计算图时，基于算子元数据自动进行粗粒度的**标准通道（Canonical Lanes）归类与协同调度规划**：
 
 ```mermaid
 flowchart TD
@@ -463,9 +478,9 @@ flowchart TD
             Heartbeat["节点心跳 & 集群协调"]
         end
 
-        subgraph WorkerProcessRuntime["WorkerProcessCallRuntime (工作进程有界泳道)"]
-            ComputeLane["'compute' 泳道\n(同步普通计算算子、矩阵运算、特征提取)"]
-            IOLane["'io' 泳道\n(BaseReader 来源读取、is_source=True 算子、磁盘拉取)"]
+        subgraph WorkerProcessRuntime["WorkerProcessCallRuntime (工作进程有界通道)"]
+            ComputeLane["'compute' 通道\n(同步普通计算算子、矩阵运算、特征提取)"]
+            IOLane["'io' 通道\n(BaseReader 来源读取、is_source=True 算子、磁盘拉取)"]
         end
 
         subgraph PriorityQueue["Min-Heap 协同调度优先队列"]
@@ -475,25 +490,26 @@ flowchart TD
         end
     end
 
-    EventLoop -. "始终保持响应与网络无阻塞" .-> Heartbeat
+    EventLoop -. "保持事件循环响应" .-> Heartbeat
     PriorityQueue --> ComputeLane
     PriorityQueue --> IOLane
 ```
 
-### 1. 标准泳道粗粒度自动规划规则
+### 1. 标准通道自动规划规则
 
-在 `Builder.build` 编译图阶段，框架根据算子的静态元数据语义特征解析执行特征（Execution Trait）并自动执行泳道推导（实现位于 `fluxway.common.graph.canonical_lanes`）：
+在 `Builder.build` 编译图阶段，框架根据算子的静态元数据解析执行特征（Execution Trait）并推导标准通道（实现位于 `fluxway.common.graph.canonical_lanes`）：
 
-* **`OperatorExecutionTrait.IO_SOURCE`**：凡是算子标记为 `is_source=True`、声明了 `source` 描述符或所属类继承自 `BaseReader` 的算子，默认归入 `"io"` 泳道。
-* **`OperatorExecutionTrait.SYNC_COMPUTE`**：普通的同步计算算子（非 IO 的 `def` 算子）默认归入 `"compute"` 泳道，并在专属有界工作线程池中执行，C 扩展完全释放 GIL，不阻塞主事件循环。
-* **`OperatorExecutionTrait.ASYNC_COROUTINE`**：`async def` 协程算子不分配线程池泳道（保持 `lane=None`），直接由 asyncio 主事件循环调度，专职负责跨节点高效通信与异步编排。
+* **I/O 来源算子（`is_io_operator`）**：标记为 `is_source=True`、声明了 `source` 描述符或所属类继承自 `BaseReader` 的同步算子默认归入 `"io"` 通道（执行特征为 `OperatorExecutionTrait.SYNC_COMPUTE`）。
+* **`OperatorExecutionTrait.SYNC_COMPUTE`（非 I/O）**：普通同步 `def` 算子默认归入 `"compute"` 通道，在有界工作线程池中执行，C 扩展释放 GIL 时不阻塞主事件循环。
+* **`OperatorExecutionTrait.ASYNC_COROUTINE`**：`async def` 协程算子不分配线程通道（`lane=None`），直接在 asyncio 主事件循环上执行。
 
 ```mermaid
 flowchart TD
     Op["@operator 算子定义"] --> Resolve["resolve_operator_execution_trait()"]
     Resolve --> Trait{"OperatorExecutionTrait"}
-    Trait -->|IO_SOURCE| IOLane["标准 'io' 泳道"]
-    Trait -->|SYNC_COMPUTE| CompLane["标准 'compute' 泳道"]
+    Trait -->|SYNC_COMPUTE| IOCheck{"is_io_operator()"}
+    IOCheck -->|True| IOLane["标准 'io' 通道"]
+    IOCheck -->|False| CompLane["标准 'compute' 通道"]
     Trait -->|ASYNC_COROUTINE| Loop["Asyncio 主事件循环 (lane=None)"]
 
     IOLane --> Sched["compute_lane_priority(policy, lane)"]
@@ -501,14 +517,15 @@ flowchart TD
     Sched --> PriQueue["协同优先级调度队列"]
 ```
 
-辅助函数 `compute_lane_priority(policy, lane)` 作为泳道优先级的单一真实来源（Single Source of Truth），统一依据 `SchedulePolicy.lane_priorities` 或 `SchedulePolicy.lane_ordering` 结算调度分值。
+辅助函数 `compute_lane_priority(policy, lane)` 统一依据 `SchedulePolicy.lane_priorities` 或 `SchedulePolicy.lane_ordering` 计算调度优先级分值。
 
-以下独立示例展示了静态特征解析、标准泳道推导与优先级计算：
+以下独立示例展示了静态特征解析、标准通道推导与优先级计算：
 
 ```python
 from fluxway.common.graph.canonical_lanes import (
     compute_lane_priority,
     infer_canonical_lane,
+    is_io_operator,
     resolve_operator_execution_trait,
 )
 from fluxway.common.graph.decorators import get_spmd_config, operator, spmd
@@ -537,7 +554,8 @@ read_spec = config.operator_specs["read_batch"]
 compute_spec = config.operator_specs["sync_compute"]
 async_spec = config.operator_specs["async_coord"]
 
-assert resolve_operator_execution_trait(read_spec, PipelineModel) == OperatorExecutionTrait.IO_SOURCE
+assert resolve_operator_execution_trait(read_spec, PipelineModel) == OperatorExecutionTrait.SYNC_COMPUTE
+assert is_io_operator(read_spec, PipelineModel)
 assert infer_canonical_lane(read_spec, PipelineModel) == "io"
 
 assert resolve_operator_execution_trait(compute_spec, PipelineModel) == OperatorExecutionTrait.SYNC_COMPUTE
@@ -546,26 +564,25 @@ assert infer_canonical_lane(compute_spec, PipelineModel) == "compute"
 assert resolve_operator_execution_trait(async_spec, PipelineModel) == OperatorExecutionTrait.ASYNC_COROUTINE
 assert infer_canonical_lane(async_spec, PipelineModel) is None
 
-# 统一优先级分值结算
 policy = SchedulePolicy.fifo(lane="compute", lane_order=("compute", "io"))
 assert compute_lane_priority(policy, "compute") == 1
 assert compute_lane_priority(policy, "io") == 0
 ```
 
-### 2. 自动配齐协同优先级与天然背压
+### 2. 自动协同优先级与背压
 
-当框架在图中同时识别到 `compute` 泳道与 `io` 泳道时，会自动为未显式指定排序的算子注入标准协同优先级：
+当框架在图中同时识别到 `compute` 通道与 `io` 通道时，会自动为未显式指定排序的算子注入标准协同优先级：
 ```python
 lane_order = ("compute", "io")
 ```
-在 Worker 调度引擎与优先队列中，`compute` 泳道算子获得更高的调度权重（`priority(compute) > priority(io)`）。这确保了已生成的批次数据被下游计算算子**优先消费**，而不是任由读取算子无限制预取撑爆内存，从而在框架层实现了优雅且高性能的生产-消费协同背压。
+在 Worker 调度优先队列中，`compute` 通道算子获得更高的调度权重（`priority(compute) > priority(io)`），确保已就绪批次被下游优先消费，抑制无界预取并形成生产-消费背压。
 
-### 3. 开闭原则与显式定制
+### 3. 显式定制
 
-默认规则为开箱即用的高性能标准实践。如果算子有特殊调度需求，可直接在 `SchedulePolicy` 中显式指定，框架严格遵从用户显式配置，绝不覆盖：
+默认规则适用于常见流水线；有定制需求时可在 `SchedulePolicy` 中显式指定通道或顺序，框架不会覆盖显式配置：
 
 ```python
-# 示例：显式定制算子泳道与优先级
+# 示例：显式定制算子通道与优先级
 @operator(
     "custom_transform",
     async_policy=AsyncPolicy.pipelined(
@@ -597,3 +614,64 @@ def custom_transform(self, batch: UserBatch) -> NodeOutput:
 工作进程的 `save` 返回 `WorkerSaveResult`，`commit_save` 返回
 `CheckpointComponentPublication`。变更保存状态的会话携带 `CheckpointCommitPermit`；
 协调器换代后，旧许可会被拒绝。注册示例与完整能力约定见[检查点组件](checkpoint_zh.md)。
+
+## 图编译期跨通道互斥锁与队头阻塞（HOL）诊断
+
+图编译阶段（`Builder.build`、`FunctionalGraph.build` 或 `compile_graph`），
+Fluxway 会对每个 SPMD 执行静态检查，将结构化的 `GraphCompileDiagnostic` 记录（字段：
+`code`、`spmd_id`、`operators`、`lock_key`、`message`、`warning_cls`）写入
+`CompiledGraph.diagnostics`，并发出 `FluxwayGraphWarning` 子类警告（均从顶层
+`fluxway` 导出）：
+
+- `CrossLaneExclusiveLockWarning`（`code="cross_lane_exclusive_lock"`）：同一
+  SPMD 内分配到不同线程通道（例如默认 `"io"` 与 `"compute"`）的同步算子共享同一把
+  `StatePolicy.exclusive(...)` 锁导致串行化时触发。建议拆分为独立资源锁（如
+  `StatePolicy.exclusive("reader")` 与 `StatePolicy.exclusive("model")`）或声明
+  `StatePolicy.thread_safe()`。
+- `PhaseGraphHOLBlockingWarning`（`code="phase_graph_hol_blocking"`）：
+  `phase_graph` 中存在 `delta >= 2` 的 `(before_phase, after_phase, delta)` 边，
+  且较高优先级算子与较低优先级算子共用同一把 `StatePolicy.exclusive(...)` 锁时触发，
+  提示潜在队头阻塞（HOL）风险。建议拆分资源锁、使用 `StatePolicy.thread_safe()` 或将
+  `delta` 收紧至 `<= 1`。
+
+在 `GraphExecutionMode.STRICT_SYNC` 模式下跳过静态诊断（`CompiledGraph.diagnostics == ()`）。
+
+## `AsyncPolicy.sync()` 与 `GraphExecutionMode.STRICT_SYNC`
+
+`AsyncPolicy.sync()` 仅将**单个算子**限制为 `depth=1`（该算子同时最多执行 1 步）。
+若未配置跨算子阶段门控或流控信用窗口，同一 SPMD 的不同算子（例如 `read(t+1)` 与
+`compute(t)`）或下游 SPMD 仍可跨步重叠执行。
+
+若需要全图严格单步串行执行（用于调试或串行基线），可在 `Builder.build(...)`、
+`FunctionalGraph.build(...)` 或 `compile_graph(...)` 中传入
+`execution_mode=fw.GraphExecutionMode.STRICT_SYNC`（默认
+`GraphExecutionMode.PIPELINED`）：
+
+- 将所有算子统一转换为 `AsyncPolicy.sync()`（保留状态锁与通道配置）。
+- 对多算子 SPMD，按全局拓扑序自动注入同一步串行边 `(a, b, 0)` 及跨步回绕门控边
+  `(last_op, first_op, 1)`。
+- 以所有 SPMD 末算子的最小完成步数为全局水位门控各 SPMD 首算子，确保第 `t`
+  步全部算子完成后第 `t+1` 步才启动。
+
+`STRICT_SYNC` 会拒绝 `PeriodicBarrierConfig(n > 1)`、同一步依赖环、
+`AsyncStepConfig` 中各 SPMD 不一致的 `max_steps`，以及 SPMD 缺失或步数不一致的检查点恢复。
+
+## 工作进程环境变量注入（`WorkerEnvMode`）
+
+`@spmd`、`@spmd_source`、`bind_spmd`、`Builder.add_node(...)` 与
+`Builder.add_reader(...)` 均支持 `worker_env_mode`（接收 `fw.WorkerEnvMode` 或字符串
+`"fluxway_only"`、`"torch_compat"`、`"none"`，默认 `WorkerEnvMode.FLUXWAY_ONLY`）。
+当放置拓扑在启动前已确定时，rank 与拓扑变量会先通过 Ray `runtime_env["env_vars"]`
+注入，并在 `SPMDWorker.setup_and_start` 实例化用户算子类之前再次补齐（工作进程关闭时还原）：
+
+- `WorkerEnvMode.FLUXWAY_ONLY`（`"fluxway_only"`，默认）：注入 `FLUXWAY_SPMD_ID`、
+  `FLUXWAY_RANK`、`FLUXWAY_WORLD_SIZE`、`FLUXWAY_LOCAL_RANK`、
+  `FLUXWAY_LOCAL_WORLD_SIZE`、`FLUXWAY_NODE_RANK` 与 `FLUXWAY_NUM_NODES`；在
+  `setup_and_start` 解析 `rank0_address` 后同时注入 `FLUXWAY_RANK0_ADDRESS`。
+- `WorkerEnvMode.TORCH_COMPAT`（`"torch_compat"`）：在全部 `FLUXWAY_*` 变量基础上，
+  额外注入 PyTorch / Triton / NCCL 标准变量 `RANK`、`WORLD_SIZE`、`LOCAL_RANK`、
+  `LOCAL_WORLD_SIZE`、`GROUP_RANK`（`node_rank`）与 `ROLE_RANK`（`rank`）；在
+  `setup_and_start` 解析 `rank0_address` 后同时注入 `MASTER_ADDR` 与 `MASTER_PORT`。
+- `WorkerEnvMode.NONE`（`"none"`）：禁用自动环境变量注入。
+
+节点 `runtime_env["env_vars"]` 中由用户显式指定的键值始终优先。

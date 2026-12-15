@@ -8,6 +8,10 @@ from pydantic import ConfigDict, Field
 from fluxway.common.core.schema import FluxwayBaseSchema
 from fluxway.common.graph.ir import CompiledGraph, DependencySpec, SPMDGraphView
 from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.runtime.transport import (
+    DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
+)
+from fluxway.common.runtime.worker_env import WorkerEnvMode
 from fluxway.resources import ResourceProfile
 
 DEFAULT_INACTIVITY_TIMEOUT_SECS: float = 600.0
@@ -115,12 +119,25 @@ class SPMDConfig(FluxwayBaseSchema):
     # GPUs from the driver actor.
     driver_runtime_env: dict[str, Any] | None = None
 
+    # Controls automatic rank/topology process environment variable injection
+    # for SPMDWorker Ray actors (pre-spawn runtime_env + early setup_and_start).
+    worker_env_mode: WorkerEnvMode = WorkerEnvMode.FLUXWAY_ONLY
+
     # Transport backend for data plane RPC (e.g. "ray", "axon")
     transport_type: str = "ray"
 
     data_plane_batch_max_frames: int = 8
     data_plane_batch_flush_us: int = 100
     data_plane_max_in_flight: int = 50
+    data_plane_ray_object_store_threshold_bytes: int = Field(
+        default=DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
+        ge=0,
+        strict=True,
+        description=(
+            "Minimum payload byte size for RayActorDataPlane to spill arrays "
+            "into the Ray Plasma Object Store. Set to 0 to disable this path."
+        ),
+    )
 
     heartbeat_interval_s: float = 5.0
     # Diagnostic only. A quiet progress interval must not affect liveness.

@@ -2,18 +2,13 @@ import numpy as np
 import pytest
 
 from fluxway.common.tensor.ragged import encode_ragged_level_count
-from fluxway.common.tensor.backend import set_backend
+from fluxway.common.tensor.backend import use_backend
 from fluxway.spmd.worker.mailbox.mailbox import TransportShardView, WorkerMailbox
 from fluxway.transport.manifest import PayloadRole
 from tests.spmd.mailbox_frame_helpers import TensorFrameEntry, deposit_tensor_frame
 
 
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    set_backend("jax")
-    yield
-
-
+@pytest.mark.usefixtures("jax_cpu_backend")
 @pytest.mark.asyncio
 async def test_mailbox_reconstructs_multilevel_ragged_splits():
     mailbox = WorkerMailbox()
@@ -58,7 +53,6 @@ def test_transport_shard_adopts_ray_numpy_payloads_into_cuda_domain():
     cp = pytest.importorskip("cupy")
     if cp.cuda.runtime.getDeviceCount() == 0:
         pytest.skip("CUDA device is required")
-    set_backend("cupy")
     view = TransportShardView(
         payloads=(
             np.array([11, 12, 13], dtype=np.int64),
@@ -72,6 +66,7 @@ def test_transport_shard_adopts_ray_numpy_payloads_into_cuda_domain():
         compact_params=None,
     )
 
-    assert isinstance(view.flat_values, cp.ndarray)
-    assert all(isinstance(split, cp.ndarray) for split in view.nested_splits)
-    assert cp.asnumpy(view.nested_splits[0]).tolist() == [0, 3]
+    with use_backend("cupy"):
+        assert isinstance(view.flat_values, cp.ndarray)
+        assert all(isinstance(split, cp.ndarray) for split in view.nested_splits)
+        assert cp.asnumpy(view.nested_splits[0]).tolist() == [0, 3]

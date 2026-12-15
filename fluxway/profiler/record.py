@@ -6,7 +6,7 @@ from hashlib import blake2b
 import time
 import threading
 from collections.abc import Mapping
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 import numpy as np
 
@@ -18,6 +18,9 @@ from fluxway.profiler.errors import (
 
 
 RECORD_WIDTH = 16
+_RECORD_DTYPE = np.dtype(np.int64)
+RECORD_BYTES = RECORD_WIDTH * _RECORD_DTYPE.itemsize
+START_NS_COLUMN = 1
 PAYLOAD_START_COLUMN = 8
 MAX_PAYLOAD_FIELDS = RECORD_WIDTH - PAYLOAD_START_COLUMN
 EMPTY_TRACE_PAYLOAD: tuple[int, ...] = ()
@@ -30,6 +33,7 @@ class TraceEventKind(IntEnum):
     COUNTER = 4
     FLOW_START = 5
     FLOW_END = 6
+    OPEN_SLICE = 7
 
 
 class TraceClockSource(IntEnum):
@@ -137,20 +141,48 @@ def merge_hlc(
     return physical, logical
 
 
+@dataclass(frozen=True, slots=True)
+class RecordingChange:
+    """One operation applied at the local append boundary on each actor."""
+
+    enabled: bool
+    clear_buffer: bool = False
+    window: Literal["begin", "capture"] | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool or type(self.clear_buffer) is not bool:
+            raise TypeError("enabled and clear_buffer must be bools.")
+
+
+@dataclass(frozen=True, slots=True)
+class TraceCursor:
+    generation: int
+    start_index: int
+    start_ns: int
+
+    def exclude_earlier_starts(self, records: np.ndarray) -> np.ndarray:
+        if len(records) and records[:, START_NS_COLUMN].min() < self.start_ns:
+            return records[records[:, START_NS_COLUMN] >= self.start_ns]
+        return records
+
+
 class TraceArena:
     def __init__(self, buffer_bytes: int, *, record_width: int = RECORD_WIDTH) -> None:
         if buffer_bytes <= 0:
             raise ValueError("buffer_bytes must be positive.")
         if record_width <= 0:
             raise ValueError("record_width must be positive.")
-        record_bytes = np.dtype(np.int64).itemsize * record_width
+        record_bytes = _RECORD_DTYPE.itemsize * record_width
         capacity = buffer_bytes // record_bytes
         if capacity <= 0:
             raise ValueError(
                 f"buffer_bytes={buffer_bytes} cannot hold one profiler record."
             )
-        self._records = np.zeros((capacity, record_width), dtype=np.int64)
+        self._records = np.zeros((capacity, record_width), dtype=_RECORD_DTYPE)
         self._size = 0
+        self._generation = 0
+        self._enabled = True
+        self._window_cursor: TraceCursor | None = None
         self._lock = threading.Lock()
 
     @property
@@ -160,6 +192,56 @@ class TraceArena:
     @property
     def size(self) -> int:
         return self._size
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    @property
+    def recording_enabled(self) -> bool:
+        return self._enabled
+
+    def _clear_locked(self) -> None:
+        self._size = 0
+        self._window_cursor = None
+        self._generation += 1
+
+    def clear(self) -> int:
+        with self._lock:
+            self._clear_locked()
+            return self._generation
+
+    def _cursor_locked(self) -> TraceCursor:
+        return TraceCursor(self._generation, self._size, time.perf_counter_ns())
+
+    def cursor(self) -> TraceCursor:
+        with self._lock:
+            return self._cursor_locked()
+
+    def _copy_locked(self, cursor: TraceCursor | None) -> np.ndarray:
+        if cursor is not None and cursor.generation != self._generation:
+            return self._records[:0].copy()
+        start = 0 if cursor is None else cursor.start_index
+        return self._records[start : self._size].copy()
+
+    def transition(self, change: RecordingChange) -> np.ndarray | None:
+        """Serialize window boundaries with appends, without copying previous windows."""
+        with self._lock:
+            if change.clear_buffer:
+                self._clear_locked()
+            if change.window != "capture":
+                self._window_cursor = (
+                    self._cursor_locked() if change.window == "begin" else None
+                )
+                self._enabled = change.enabled
+                return None
+            cursor = self._window_cursor
+            if cursor is None:
+                raise RuntimeError("No profiler window is active.")
+            records = self._copy_locked(cursor)
+            self._window_cursor = None
+            self._enabled = change.enabled
+        return cursor.exclude_earlier_starts(records)
 
     def append(
         self,
@@ -173,12 +255,72 @@ class TraceArena:
         task_id: int = 0,
         parent_task_id: int = 0,
         payload: tuple[int, ...] = EMPTY_TRACE_PAYLOAD,
+        expected_generation: int | None = None,
     ) -> int:
+        _, index = self._append_record(
+            kind=kind,
+            ts_ns=ts_ns,
+            dur_ns=dur_ns,
+            track_id=track_id,
+            name_id=name_id,
+            flow_id=flow_id,
+            task_id=task_id,
+            parent_task_id=parent_task_id,
+            payload=payload,
+            expected_generation=expected_generation,
+        )
+        return index
+
+    def open_duration_record(
+        self,
+        *,
+        ts_ns: int,
+        track_id: int,
+        name_id: int,
+        flow_id: int = 0,
+        task_id: int = 0,
+        parent_task_id: int = 0,
+        payload: tuple[int, ...] = EMPTY_TRACE_PAYLOAD,
+        expected_generation: int | None = None,
+    ) -> tuple[int, int]:
+        """Append an in-progress timed record (``dur_ns=0``) and return ``(generation, record_index)``."""
+        return self._append_record(
+            kind=TraceEventKind.OPEN_SLICE,
+            ts_ns=ts_ns,
+            dur_ns=0,
+            track_id=track_id,
+            name_id=name_id,
+            flow_id=flow_id,
+            task_id=task_id,
+            parent_task_id=parent_task_id,
+            payload=payload,
+            expected_generation=expected_generation,
+        )
+
+    def _append_record(
+        self,
+        *,
+        kind: TraceEventKind,
+        ts_ns: int,
+        dur_ns: int,
+        track_id: int,
+        name_id: int,
+        flow_id: int,
+        task_id: int,
+        parent_task_id: int,
+        payload: tuple[int, ...],
+        expected_generation: int | None,
+    ) -> tuple[int, int]:
         if len(payload) > MAX_PAYLOAD_FIELDS:
             raise ValueError(
                 f"trace payload has {len(payload)} fields; max={MAX_PAYLOAD_FIELDS}"
             )
         with self._lock:
+            if not self._enabled or (
+                expected_generation is not None
+                and expected_generation != self._generation
+            ):
+                return self._generation, -1
             index = self._size
             if index >= self.capacity:
                 raise ProfilerBufferExhausted(
@@ -201,8 +343,39 @@ class TraceArena:
                     payload
                 )
             self._size = index + 1
-            return index
+            return self._generation, index
 
-    def snapshot(self) -> np.ndarray:
+    def complete_duration_record(
+        self,
+        record_index: int,
+        duration_ns: int,
+        *,
+        expected_generation: int | None = None,
+    ) -> None:
+        """Atomically commit ``duration_ns`` onto an open timed record."""
+        if type(duration_ns) is not int or duration_ns < 0:
+            raise ValueError(
+                f"duration_ns must be a non-negative int, got {duration_ns!r}."
+            )
         with self._lock:
-            return self._records[: self._size].copy()
+            if (
+                expected_generation is not None
+                and expected_generation != self._generation
+            ):
+                return
+            if record_index < 0 or record_index >= self._size:
+                raise IndexError(
+                    f"TraceArena record index {record_index} out of range [0, {self._size})."
+                )
+            current_kind = int(self._records[record_index, 0])
+            if current_kind != int(TraceEventKind.OPEN_SLICE):
+                raise ValueError(
+                    f"TraceArena record {record_index} is not an OPEN_SLICE (kind={current_kind})."
+                )
+            self._records[record_index, 2] = duration_ns
+            self._records[record_index, 0] = TraceEventKind.SLICE_BEGIN
+
+    def snapshot(self, *, since: TraceCursor | None = None) -> np.ndarray:
+        with self._lock:
+            records = self._copy_locked(since)
+        return records if since is None else since.exclude_earlier_starts(records)

@@ -6,10 +6,15 @@ import functools
 import inspect
 import logging
 from collections.abc import Callable, Mapping
-from typing import Annotated, Any, TypeVar, Union, get_type_hints
+from typing import Annotated, Any, TypeVar, Union, cast, get_type_hints
 
 from fluxway.common.core.tree import _is_fluxway_data_type, tree_flatten_type
 from fluxway.common.graph.config import SPMDConfig
+from fluxway.common.runtime.transport import (
+    DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
+    validate_ray_object_store_threshold_bytes,
+)
+from fluxway.common.runtime.worker_env import WorkerEnvMode, coerce_worker_env_mode
 from fluxway.common.graph.context import (
     _STATIC_CONTEXT_ATTR_NAMES,
     _inject_context_properties,
@@ -347,17 +352,27 @@ def _resolve_output_sharding(
 
 class _OperatorWrapper:
     def __init__(self, func: Callable, meta: Any):
+        functools.update_wrapper(self, func)
         self.func = func
         self._fluxway_operator_spec = meta
-        self._cls = None
-        functools.update_wrapper(self, func)
 
     def __get__(self, instance, owner):
-        if self._cls is None:
-            self._cls = owner
-        if not hasattr(owner, "_fluxway_ctx_injected"):
-            _inject_context_properties(owner)
-            owner._fluxway_ctx_injected = True
+        return self.bind(owner, scheduled=False)
+
+    def bind(
+        self,
+        owner: type,
+        *,
+        scheduled: bool = False,
+        lock_keys: tuple[str, ...] | None = None,
+    ):
+        del scheduled
+        keys = (
+            self._fluxway_operator_spec.async_policy.state._shard_lock_order(owner)
+            if lock_keys is None
+            else lock_keys
+        )
+        _inject_context_properties(owner)
 
         def _get_or_create_instance():
             ctx = get_current_context()
@@ -365,7 +380,7 @@ class _OperatorWrapper:
             def factory() -> Any:
                 # Write static attributes BEFORE __init__ so lifecycle hooks
                 # can use them without a context.
-                inst = owner.__new__(owner)
+                inst = cast(Any, owner).__new__(owner)
                 for attr in _STATIC_CONTEXT_ATTR_NAMES:
                     setattr(inst, attr, getattr(ctx, attr))
                 init_kwargs = operator_initialization_arguments(
@@ -380,14 +395,30 @@ class _OperatorWrapper:
 
             @functools.wraps(self.func)
             async def async_bound_method(*args, **kwargs):
-                return await self.func(_get_or_create_instance(), *args, **kwargs)
+                if not keys:
+                    instance = _get_or_create_instance()
+                    return await self.func(instance, *args, **kwargs)
+                async with (
+                    get_current_context().instance_container.eager_state.acquire_async(
+                        keys, owner=owner
+                    )
+                ):
+                    instance = _get_or_create_instance()
+                    return await self.func(instance, *args, **kwargs)
 
             async_bound_method._fluxway_operator_spec = self._fluxway_operator_spec  # type: ignore
             return async_bound_method
 
         @functools.wraps(self.func)
         def bound_method(*args, **kwargs):
-            return self.func(_get_or_create_instance(), *args, **kwargs)
+            if not keys:
+                instance = _get_or_create_instance()
+                return self.func(instance, *args, **kwargs)
+            with get_current_context().instance_container.eager_state.acquire(
+                keys, owner=owner
+            ):
+                instance = _get_or_create_instance()
+                return self.func(instance, *args, **kwargs)
 
         bound_method._fluxway_operator_spec = self._fluxway_operator_spec  # type: ignore
         return bound_method
@@ -553,11 +584,10 @@ def _create_operator_wrapper(
             f"Fluxway Operator Error: async_policy for operator '{name}' must be an AsyncPolicy, "
             f"got {type(normalized_async_policy).__name__}."
         )
-    runtime_policy = normalized_async_policy.compile()
     _is_class_method = "." in func.__qualname__
-    if runtime_policy.state_access == "thread_safe" and not _is_class_method:
+    if normalized_async_policy.state.access == "thread_safe" and not _is_class_method:
         raise ValueError(
-            f"Fluxway Operator Error: state_access='thread_safe' for operator "
+            f"Fluxway Operator Error: StatePolicy.thread_safe() for operator "
             f"'{name}' is only valid on class methods with an explicit state owner."
         )
 
@@ -613,14 +643,7 @@ def _create_operator_wrapper(
         ),
     )
 
-    wrapper = _OperatorWrapper(func, spec)
-
-    # Expose meta on the wrapper for framework inspection
-    wrapper._fluxway_operator_spec = spec
-
-    # We return the descriptor directly. It will naturally act like a staticmethod
-    # while gaining access to the owner class via the __get__ protocol.
-    return wrapper
+    return _OperatorWrapper(func, spec)
 
 
 def data_type():
@@ -676,6 +699,8 @@ def spmd(
     execution_progress_warning_s: float = 90.0,
     heartbeat_timeout_s: float = 90.0,
     max_rank_step_skew: int = 0,
+    worker_env_mode: WorkerEnvMode | str = WorkerEnvMode.FLUXWAY_ONLY,
+    data_plane_ray_object_store_threshold_bytes: int = DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
 ):
     """
     Configure a class for SPMD distributed execution.
@@ -694,6 +719,10 @@ def spmd(
         mesh_axis_shapes: Shape of the execution mesh.
         max_rank_step_skew: Maximum completed-step difference between ranks in
                             this SPMD. Zero enforces lockstep.
+        worker_env_mode: Process environment variable injection mode for workers
+                         (WorkerEnvMode or "fluxway_only" / "torch_compat" / "none").
+        data_plane_ray_object_store_threshold_bytes: Minimum host payload byte size
+            to spill to the Ray Plasma Object Store (0 disables spilling).
     """
     from fluxway.resources import ResourceProfile
     from fluxway.common.tensor.mesh import DeviceMesh
@@ -726,6 +755,10 @@ def spmd(
     if len(component_ids) != len(set(component_ids)):
         raise ValueError("checkpoint_components must have unique component IDs")
 
+    resolved_worker_env_mode = coerce_worker_env_mode(worker_env_mode)
+    resolved_ray_threshold = validate_ray_object_store_threshold_bytes(
+        data_plane_ray_object_store_threshold_bytes
+    )
     mesh = None
     if mesh_axis_names and mesh_axis_shapes:
         mesh = DeviceMesh(axis_names=mesh_axis_names, device_shape=mesh_axis_shapes)
@@ -735,6 +768,10 @@ def spmd(
         cls._mesh = mesh  # type: ignore
         cls._runtime_env = runtime_env  # type: ignore
         cls._driver_runtime_env = driver_runtime_env  # type: ignore
+        cls._worker_env_mode = resolved_worker_env_mode  # type: ignore
+        cls._data_plane_ray_object_store_threshold_bytes = (  # type: ignore
+            resolved_ray_threshold
+        )
         cls._max_rank_step_skew = max_rank_step_skew  # type: ignore
         cls._checkpoint_components = checkpoint_components  # type: ignore
 
@@ -811,6 +848,8 @@ def spmd(
                 max_rank_step_skew=c._max_rank_step_skew,
                 runtime_env=c._runtime_env,
                 driver_runtime_env=c._driver_runtime_env,
+                worker_env_mode=c._worker_env_mode,
+                data_plane_ray_object_store_threshold_bytes=c._data_plane_ray_object_store_threshold_bytes,
                 checkpoint_components=c._checkpoint_components,
                 heartbeat_interval_s=heartbeat_interval_s,
                 execution_progress_warning_s=execution_progress_warning_s,
@@ -838,6 +877,8 @@ def spmd_source(
     execution_progress_warning_s: float = 90.0,
     heartbeat_timeout_s: float = 90.0,
     max_rank_step_skew: int = 0,
+    worker_env_mode: WorkerEnvMode | str = WorkerEnvMode.FLUXWAY_ONLY,
+    data_plane_ray_object_store_threshold_bytes: int = DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
 ):
     """
     Configure a class as an SPMD source.
@@ -850,6 +891,8 @@ def spmd_source(
         max_rank_step_skew=max_rank_step_skew,
         runtime_env=runtime_env,
         driver_runtime_env=driver_runtime_env,
+        worker_env_mode=worker_env_mode,
+        data_plane_ray_object_store_threshold_bytes=data_plane_ray_object_store_threshold_bytes,
         checkpoint_components=checkpoint_components,
         heartbeat_interval_s=heartbeat_interval_s,
         execution_progress_warning_s=execution_progress_warning_s,

@@ -7,13 +7,53 @@ from typing import Any
 
 import numpy as np
 
-from fluxway.common.coherence.allocation import AllocationDescriptor
+from fluxway.common.coherence.allocation import AllocationDescriptor, AllocationIdentity
 from fluxway.common.coherence.types import (
     CoherenceStateTransitionError,
     UnsupportedAllocationHandoffError,
 )
 from fluxway.common.tensor.dlpack import ensure_dlpack_compatible_ndarray
 from fluxway.common.tensor.protocol import is_transport_tensor
+
+
+def torch_allocation_descriptor(value: Any) -> AllocationDescriptor:
+    """Shared SSOT allocation descriptor for contiguous PyTorch tensors."""
+    if not value.is_contiguous():
+        raise UnsupportedAllocationHandoffError(
+            "torch allocation handoff requires a contiguous tensor."
+        )
+    storage = value.untyped_storage()
+    root_address = int(storage.data_ptr())
+    root_nbytes = int(storage.nbytes())
+    view_address = int(value.data_ptr())
+    view_nbytes = int(value.nelement() * value.element_size())
+    return AllocationDescriptor(
+        AllocationIdentity(
+            "torch",
+            str(value.device),
+            root_address,
+            root_nbytes,
+            view_address,
+            view_nbytes,
+        ),
+        storage,
+    )
+
+
+def jax_allocation_descriptor(value: Any) -> AllocationDescriptor:
+    """Shared SSOT allocation descriptor for single-buffer JAX arrays."""
+    address = int(value.unsafe_buffer_pointer())
+    nbytes = int(value.nbytes)
+    device = str(next(iter(value.devices()))) if hasattr(value, "devices") else "jax"
+    return AllocationDescriptor(
+        AllocationIdentity("jax", device, address, nbytes, address, nbytes),
+        value,
+    )
+
+
+def torch_readonly_view(value: Any) -> Any:
+    """Return a detached view when autograd is enabled, avoiding unnecessary wrappers."""
+    return value.detach() if getattr(value, "requires_grad", False) else value
 
 
 def _unwrap_ragged(x: Any) -> Any:

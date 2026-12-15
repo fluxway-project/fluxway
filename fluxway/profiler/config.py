@@ -4,7 +4,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+import math
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from fluxway.profiler.filtering import StepFilter
@@ -37,6 +38,9 @@ class ProfilerConfig:
     max_steps: int | None = None
     steady_state_only: bool = False
     level: ProfilerLevel = ProfilerLevel.STANDARD
+    export_on_failure: bool = False
+    failure_export_timeout_s: float = 10.0
+    record_on_start: bool = True
 
     def __post_init__(self) -> None:
         if not self.trace_dir:
@@ -55,16 +59,20 @@ class ProfilerConfig:
             raise ValueError(
                 "ProfilerConfig.max_clock_uncertainty_ns must be non-negative."
             )
-        if self.target_steps is not None:
-            if not isinstance(self.target_steps, Iterable) or isinstance(
-                self.target_steps, (str, bytes)
-            ):
-                raise TypeError(
-                    "ProfilerConfig.target_steps must be an iterable of integers."
-                )
-            target_steps_set = frozenset(self.target_steps)
-            object.__setattr__(self, "target_steps", target_steps_set)
-        self.create_step_filter()
+        if type(self.export_on_failure) is not bool:
+            raise TypeError("ProfilerConfig.export_on_failure must be a bool.")
+        if type(self.record_on_start) is not bool:
+            raise TypeError("ProfilerConfig.record_on_start must be a bool.")
+        if (
+            not isinstance(self.failure_export_timeout_s, (int, float))
+            or isinstance(self.failure_export_timeout_s, bool)
+            or not math.isfinite(self.failure_export_timeout_s)
+            or self.failure_export_timeout_s <= 0
+        ):
+            raise ValueError(
+                "ProfilerConfig.failure_export_timeout_s must be a positive number."
+            )
+        object.__setattr__(self, "target_steps", self.create_step_filter().target_steps)
         if not isinstance(self.diagnostics, frozenset):
             raise TypeError("ProfilerConfig.diagnostics must be a frozenset")
         if any(not isinstance(item, ProfilerDiagnostic) for item in self.diagnostics):
@@ -88,6 +96,6 @@ class ProfilerConfig:
         return StepFilter(
             skip_initial_steps=self.skip_initial_steps,
             step_interval=self.step_interval,
-            target_steps=cast(frozenset[int] | None, self.target_steps),
+            target_steps=self.target_steps,
             max_steps=self.max_steps,
         )

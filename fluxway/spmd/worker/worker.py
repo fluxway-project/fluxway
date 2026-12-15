@@ -30,16 +30,26 @@ import inspect
 from collections.abc import Awaitable, Callable, Mapping
 
 
+import numpy as np
 import ray
 
+from fluxway.common.tensor.cuda_lease import CudaStreamLeaseReleaser
 from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.tensor.backend import (
-    get_backend,
-    force_writable,
     ensure_cpu_serializable,
+    force_writable,
+    get_backend,
     set_hybrid_device,
 )
-from fluxway.common.graph.canonical_lanes import compute_lane_priority
+from fluxway.common.graph.canonical_lanes import (
+    compute_operator_static_priority,
+    uses_lane_aware_phase_priority,
+)
+from fluxway.common.runtime.worker_env import (
+    apply_worker_process_env_vars,
+    build_worker_rank_env_vars,
+    restore_worker_process_env_vars,
+)
 from fluxway.common.graph.context import (
     OperatorInstanceContainer,
     _STATIC_CONTEXT_ATTR_NAMES,
@@ -114,7 +124,6 @@ from fluxway.common.tensor.sharding import (
 )
 from fluxway.common.tensor.index_descriptor import ContinuousIndex, IndexDescriptor
 from fluxway.common.graph.context import operator_initialization_arguments
-from fluxway.common.graph.policy import SchedulePolicy
 from fluxway.common.graph.schedule_semantics import (
     CompiledPhaseSchedule,
     compile_phase_schedule,
@@ -144,7 +153,9 @@ from fluxway.diagnostics import register_system_signal_metadata
 from fluxway.rpc.protocol import (
     DataPlaneCallable,
     LocalWorkerDataPlane,
+    RayObjectRefSegment,
     TransportFrameEnvelope,
+    resolve_ray_object_ref_segments,
 )
 from fluxway.spmd.worker.mailbox import WorkerMailbox
 from fluxway.spmd.worker.mailbox.mailbox import TransportShardView
@@ -185,12 +196,13 @@ from fluxway.spmd.worker.mailbox import (
     create_operator_mailbox,
 )
 from fluxway.spmd.worker.local_plan import (
-    LocalNodeSpec,
     LocalStepContext,
-    LocalStepNodeKind,
     LocalStepPlan,
     LocalStepPlanExecutor,
-    MappingCallableRegistry,
+)
+from fluxway.spmd.worker.operator_plan import (
+    OperatorLocalNodeRegistry,
+    compile_operator_plans,
 )
 from fluxway.spmd.worker.user_callable_executor import (
     USER_CALLABLE_DEFAULT_OPERATOR_LANE,
@@ -220,7 +232,7 @@ from fluxway.spmd.worker.lifecycle import WorkerExecutionLifecycle, WorkerPhase
 from fluxway.spmd.worker.admission import AdmissionAction, StepAdmissionState
 from fluxway.spmd.worker.source_maintenance import SourcePipelineMaintenance
 from fluxway.profiler import ProfilerRuntimeFactory
-from fluxway.profiler.record import ProfilerSnapshot
+from fluxway.profiler.record import ProfilerSnapshot, RecordingChange
 from fluxway.profiler.recorder import (
     LOCAL_STEP_AWAIT_SEND,
     LOCAL_STEP_CALL_USER,
@@ -243,15 +255,6 @@ from fluxway.profiler.recorder import (
 from fluxway.common.types.drain import DrainAdmission
 from typing import Any, Optional, get_type_hints, cast
 
-_WAIT_INPUTS_CALLABLE = "__fluxway_wait_inputs__"
-_CALL_USER_OP_CALLABLE = "__fluxway_call_user_op__"
-_SEND_OUTPUT_CALLABLE = "__fluxway_send_output__"
-_AWAIT_SEND_CALLABLE = "__fluxway_await_send__"
-_COMMIT_STEP_CALLABLE = "__fluxway_commit_step__"
-_WAIT_INPUTS_RESOURCE = -1
-_SEND_OUTPUT_RESOURCE = -1
-_AWAIT_SEND_RESOURCE = -1
-_COMMIT_STEP_RESOURCE_SALT = "__fluxway_commit_step_resource__"
 _EXECUTION_DEFAULT_LANE = USER_CALLABLE_DEFAULT_OPERATOR_LANE
 _EXECUTION_STOP_OP = "__stop__"
 _EXECUTION_STOP_ITEM = (999, 0, 0, _EXECUTION_STOP_OP)
@@ -688,7 +691,8 @@ class SPMDWorker:
         logger.debug("phase_one_init_begin spmd_id=%s rank=%s", spmd_id, rank)
         self.config = config
         self.rank = rank
-        self.spmd_id = spmd_id or ""
+        self._graph_view = config.require_graph_view()
+        self.spmd_id = spmd_id or self._graph_view.spmd_id
         register_system_signal_metadata(spmd_id=self.spmd_id, rank=self.rank)
 
         self._resource_registry = ResourceRegistry()
@@ -704,7 +708,6 @@ class SPMDWorker:
         self._execution_phase_active = False
         self._execution_phase_started_timestamp = time.time()
         self._last_execution_activity_timestamp = time.time()
-        self._graph_view = config.require_graph_view()
         self._operator_specs = {
             op_id: config.operator_specs[op_id]
             for op_id in self._graph_view.operator_ids
@@ -764,6 +767,11 @@ class SPMDWorker:
         self._pending_future_steps: dict[str, list[int]] = {
             op_name: [] for op_name in operator_names
         }
+        self._pending_credit_steps: dict[str, list[int]] = {
+            op_name: [] for op_name in operator_names
+        }
+        self._allowed_steps: dict[str, int | None] = dict.fromkeys(operator_names, None)
+        self._allowed_step_epochs: dict[str, int] = dict.fromkeys(operator_names, -1)
         self._pending_async_lag_steps: dict[str, list[int]] = {
             op_name: [] for op_name in operator_names
         }
@@ -788,6 +796,7 @@ class SPMDWorker:
             queue_membership=set(),
             pending_blocked=self._pending_blocked,
             pending_future=self._pending_future_steps,
+            pending_credit=self._pending_credit_steps,
             pending_async_lag=self._pending_async_lag_steps,
             pending_phase_order=self._pending_phase_order_steps,
             ready_pipeline=self._ready_pending_pipeline_steps,
@@ -797,6 +806,7 @@ class SPMDWorker:
             is_periodic=lambda op_name: self.op_manager.is_periodic_trigger(op_name),
             is_runnable=lambda op_name: self._op_runnable[op_name].is_set(),
             hold_prepare_token=self._should_hold_prepare_pending_token,
+            credit_blocked=self._credit_step_blocked,
             async_lag_blocked=self._async_lag_limit_reached,
             phase_order_blocked=self._phase_order_step_blocked,
             can_start=self._can_start_local_plan,
@@ -936,7 +946,12 @@ class SPMDWorker:
         self._user_callable_executor = user_callable_executor
         self._local_step_plan_executor = (
             self._profiler_runtime.local_step_plan_executor(
-                LocalStepPlanExecutor(user_callable_executor)
+                LocalStepPlanExecutor(
+                    user_callable_executor,
+                    state_lock_span=self._profiler_runtime.recorder.state_lock_span
+                    if self._profiler_runtime.enabled
+                    else None,
+                )
             )
         )
         self._input_prepare_runtime = LocalInputPrepareRuntime(
@@ -1240,6 +1255,20 @@ class SPMDWorker:
             self.node_rank = node_rank
             self.num_nodes = num_nodes
             self.rank0_address = rank0_address
+            self._worker_env_previous = apply_worker_process_env_vars(
+                build_worker_rank_env_vars(
+                    mode=self.config.worker_env_mode,
+                    spmd_id=self.spmd_id,
+                    rank=self.rank,
+                    world_size=self._world_size,
+                    local_rank=local_rank,
+                    local_world_size=local_world_size,
+                    node_rank=node_rank,
+                    num_nodes=num_nodes,
+                    rank0_address=rank0_address,
+                ),
+                user_runtime_env=self.config.runtime_env,
+            )
             static_args = self.config.static_args
 
             preinstantiate_kwargs = {
@@ -1284,10 +1313,8 @@ class SPMDWorker:
                 self.spmd_id,
                 **manager_kwargs,
             )
-            self._local_step_plan_cache = {
-                op_name: self._compile_operator_local_plan(op_name)
-                for op_name in self._graph_view.operator_ids
-            }
+            self._local_step_plan_cache = compile_operator_plans(self._graph_view)
+            self._local_node_registry = OperatorLocalNodeRegistry(self)
             logger.debug(
                 "setup_and_start_operator_manager_complete spmd_id=%s rank=%s",
                 self.spmd_id,
@@ -1502,7 +1529,12 @@ class SPMDWorker:
             )
             self._execution_lifecycle.topology_ready()
 
-    def activate_execution(self) -> None:
+    def activate_execution(
+        self, credits: dict[str, tuple[int, int]] | None = None
+    ) -> None:
+        if credits:
+            for name, (limit, epoch) in credits.items():
+                self._install_credit(name, limit, epoch)
         if not self._execution_lifecycle.activate():
             return
 
@@ -1605,6 +1637,7 @@ class SPMDWorker:
                 continue
             break
         await self._delivery_runtime.drain("worker_drain_outbound")
+        await CudaStreamLeaseReleaser.drain_default_if_initialized()
         await self._source_acknowledgements.flush()
         if self._failure is not None:
             raise RuntimeError(f"Worker execution failed: {self._failure}")
@@ -1655,6 +1688,48 @@ class SPMDWorker:
     def is_op_blocked(self, op_name: str) -> bool:
         """Check if an operator is blocked."""
         return not self._op_runnable[op_name].is_set()
+
+    def _credit_step_blocked(self, op_name: str, step: int) -> bool:
+        """Synchronous worker-local credit gate preventing step lookahead races."""
+        limit = self._allowed_steps.get(op_name)
+        return limit is not None and step > limit
+
+    async def set_allowed_step(
+        self,
+        op_name: str,
+        allowed_step: int,
+        credit_epoch: int = 0,
+    ) -> None:
+        """Install or advance the worker-local allowed step ceiling for an operator."""
+        if self._install_credit(op_name, allowed_step, credit_epoch):
+            await self._admission_state.release_credit(self._enqueue, op_name=op_name)
+
+    def _install_credit(
+        self, op_name: str, allowed_step: int, credit_epoch: int
+    ) -> bool:
+        if op_name not in self._allowed_steps:
+            raise ValueError(f"Unknown credit operator {op_name!r}")
+        if type(allowed_step) is not int or allowed_step < 0:
+            raise ValueError(
+                f"allowed_step must be a non-negative int for op={op_name!r}, "
+                f"got {allowed_step!r}."
+            )
+        if type(credit_epoch) is not int or credit_epoch < 0:
+            raise ValueError(
+                f"credit_epoch must be a non-negative int for op={op_name!r}, "
+                f"got {credit_epoch!r}."
+            )
+        current_epoch = self._allowed_step_epochs.get(op_name, -1)
+        current_allowed = self._allowed_steps[op_name]
+        if credit_epoch < current_epoch or (
+            credit_epoch == current_epoch
+            and current_allowed is not None
+            and allowed_step <= current_allowed
+        ):
+            return False
+        self._allowed_step_epochs[op_name] = credit_epoch
+        self._allowed_steps[op_name] = allowed_step
+        return True
 
     # =========================================================================
     # Data Reception
@@ -1758,23 +1833,38 @@ class SPMDWorker:
             self._profiler_runtime.recorder if self._profiler_runtime.enabled else None
         )
         watermarks = []
-        if recorder is None:
-            for frame in frames:
-                watermarks.append(await self._receive_transport_frame_envelope(frame))
-        else:
-            async with recorder.data_plane_receiver_batch(frame_count=len(frames)):
-                for frame in frames:
-                    watermarks.append(
-                        await self._receive_transport_frame_envelope(frame)
-                    )
+        async with (
+            recorder.data_plane_receiver_batch(frame_count=len(frames))
+            if recorder is not None
+            else nullcontext()
+        ):
+            resolved_frames = await resolve_ray_object_ref_segments(frames)
+            for frame in resolved_frames:
+                watermarks.append(
+                    await self._receive_transport_frame_envelope(frame, _resolved=True)
+                )
         return tuple(watermarks)
 
     async def _receive_transport_frame_envelope(
         self,
         envelope: TransportFrameEnvelope,
+        *,
+        _resolved: bool = False,
     ) -> int:
+        if not _resolved and any(
+            isinstance(seg, RayObjectRefSegment) for seg in envelope.payload_segments
+        ):
+            (envelope,) = await resolve_ray_object_ref_segments((envelope,))
         header = envelope.header
-        payload_iovs = envelope.payload_segments
+        payload_iovs = tuple(
+            seg
+            for seg in envelope.payload_segments
+            if not isinstance(seg, RayObjectRefSegment)
+        )
+        if len(payload_iovs) != len(envelope.payload_segments):
+            raise TypeError(
+                "Unresolved RayObjectRefSegment reached transport frame assembly."
+            )
         if not isinstance(header, TransportFrameHeader):
             raise TypeError(
                 f"header must be TransportFrameHeader, got {type(header).__name__}."
@@ -2531,29 +2621,7 @@ class SPMDWorker:
             await self._enqueue(op_name, step)
 
     def _scheduler_knows_step(self, op_name: str, step: int) -> bool:
-        completed = self._completed_step_count[op_name]
-        if step < completed:
-            return False
-        scheduled = self._scheduled_step_count[op_name]
-        if step < scheduled:
-            return True
-        if (op_name, step) in self._in_op_step_queue:
-            return True
-        if step in self._pending_future_steps[op_name]:
-            return True
-        if step in self._pending_async_lag_steps[op_name]:
-            return True
-        if step in self._pending_phase_order_steps[op_name]:
-            return True
-        if step in self._ready_pending_pipeline_steps[op_name]:
-            return True
-        if step in self._mailbox_ready_steps[op_name]:
-            return True
-        if step in self._running_plan_steps[op_name]:
-            return True
-        if step in self._finished_plan_steps[op_name]:
-            return True
-        return False
+        return self._admission_state.knows_step(op_name, step)
 
     async def _enqueue(self, op_name: str, step: int) -> None:
         """Enqueue a task for execution."""
@@ -2640,64 +2708,26 @@ class SPMDWorker:
     ) -> tuple[int, int, int, str]:
         meta = self.op_manager._get_operator_spec(op_name)
         policy = meta.runtime_policy.schedule
-        base_priority = meta.runtime_policy.priority
         kind = policy.kind
         prepare_state = self._prepare_schedule_state(op_name, step)
+        static_priority = compute_operator_static_priority(meta)
         if kind == "deadline_boost":
-            effective_priority = base_priority
+            effective_priority = static_priority
             if self._deadline_boost_active(op_name, step):
                 effective_priority += policy.boost_priority
-            if self._uses_lane_aware_phase_priority(policy):
-                effective_priority += self._lane_priority(policy, policy.lane)
             return (-effective_priority, prepare_state, step, op_name)
         if kind in ("phase_order", "phase_graph"):
-            phase_order = policy.phase_ordering
-            phase = policy.phase
-            if phase is None or not phase_order or phase not in phase_order:
-                raise ValueError(
-                    f"{kind} schedule for op={op_name} has invalid phase={phase!r} "
-                    f"phase_order={phase_order!r}."
-                )
-            phase_index = phase_order.index(phase)
-            if self._uses_lane_aware_phase_priority(policy):
-                lane = policy.lane
-                lane_priority = self._lane_priority(policy, lane)
-                phase_priority = self._phase_priority(policy, phase)
-                return (
-                    -base_priority - lane_priority - phase_priority,
-                    prepare_state,
-                    step,
-                    op_name,
-                )
+            if uses_lane_aware_phase_priority(policy):
+                return (-static_priority, prepare_state, step, op_name)
             return (
-                step * len(phase_order) + phase_index - base_priority,
+                step * len(policy.phase_ordering) - static_priority,
                 prepare_state,
                 step,
                 op_name,
             )
         if kind != "fifo":
             raise ValueError(f"Unsupported schedule policy {kind!r} for op={op_name}.")
-        if self._uses_lane_aware_phase_priority(policy):
-            lane_priority = self._lane_priority(policy, policy.lane)
-            return (-base_priority - lane_priority, prepare_state, step, op_name)
-        return (-base_priority, prepare_state, step, op_name)
-
-    @staticmethod
-    def _uses_lane_aware_phase_priority(policy: SchedulePolicy) -> bool:
-        return bool(
-            policy.lane
-            or policy.lane_ordering
-            or policy.lane_priorities
-            or policy.phase_priorities
-        )
-
-    @staticmethod
-    def _lane_priority(policy: SchedulePolicy, lane: str | None) -> int:
-        return compute_lane_priority(policy, lane)
-
-    @staticmethod
-    def _phase_priority(policy: SchedulePolicy, phase: str) -> int:
-        return policy.phase_priorities.get(phase, 0)
+        return (-static_priority, prepare_state, step, op_name)
 
     def _prepare_schedule_state(self, op_name: str, step: int) -> int:
         runtime = getattr(self, "_input_prepare_runtime", None)
@@ -3087,6 +3117,14 @@ class SPMDWorker:
                 close()
             except Exception as error:
                 shutdown_errors.append(error)
+        try:
+            await CudaStreamLeaseReleaser.drain_default_if_initialized()
+        except Exception as error:
+            shutdown_errors.append(error)
+        previous_env = getattr(self, "_worker_env_previous", None)
+        if previous_env is not None:
+            restore_worker_process_env_vars(previous_env)
+            self._worker_env_previous = None
         for tensors in self._coherence_input_tensors.values():
             for tensor in tensors:
                 tensor._invalidate_runtime_access()
@@ -3366,64 +3404,6 @@ class SPMDWorker:
             return False
         return gate.is_blocked(self._completed_step_count, step=step)
 
-    def _state_resource_id(self, op_name: str) -> int:
-        meta = self.op_manager.get_operator_spec(op_name)
-        is_stateful = bool(meta.owner_class_qualname)
-        if not is_stateful:
-            return -1
-        state_access = meta.runtime_policy.state_access
-        if state_access == "thread_safe":
-            return -1
-        if state_access != "exclusive":
-            raise ValueError(
-                f"state_access for op={op_name} must be 'exclusive' or 'thread_safe', "
-                f"got {state_access!r}."
-            )
-        state_resource = meta.runtime_policy.state_resource
-        owner_key = (
-            f"{meta.owner_class_module}."
-            f"{meta.owner_class_qualname}:"
-            f"{state_resource or '__owner__'}"
-        )
-        from fluxway.profiler.record import stable_u64
-
-        return stable_u64(self.spmd_id, owner_key) % ((1 << 31) - 1)
-
-    def _commit_resource_id(self, op_name: str) -> int:
-        from fluxway.profiler.record import stable_u64
-
-        return stable_u64(self.spmd_id, _COMMIT_STEP_RESOURCE_SALT, op_name) % (
-            (1 << 31) - 1
-        )
-
-    def _compile_operator_local_plan(self, op_name: str) -> LocalStepPlan:
-        return LocalStepPlan(
-            node_kinds=(
-                int(LocalStepNodeKind.WAIT),
-                int(LocalStepNodeKind.CALL),
-                int(LocalStepNodeKind.SEND),
-                int(LocalStepNodeKind.AWAIT_SEND),
-                int(LocalStepNodeKind.BARRIER),
-            ),
-            callable_ids=(
-                _WAIT_INPUTS_CALLABLE,
-                _CALL_USER_OP_CALLABLE,
-                _SEND_OUTPUT_CALLABLE,
-                _AWAIT_SEND_CALLABLE,
-                _COMMIT_STEP_CALLABLE,
-            ),
-            resource_ids=(
-                _WAIT_INPUTS_RESOURCE,
-                self._state_resource_id(op_name),
-                _SEND_OUTPUT_RESOURCE,
-                _AWAIT_SEND_RESOURCE,
-                self._commit_resource_id(op_name),
-            ),
-            dependency_offsets=(0, 0, 1, 3, 4, 5),
-            dependencies=(0, 0, 1, 2, 3),
-            result_node=4,
-        )
-
     def _record_execution_phase(
         self,
         phase: str,
@@ -3464,78 +3444,16 @@ class SPMDWorker:
             raise RuntimeError(
                 f"Operator {op_name!r} has no installed local step plan."
             ) from exc
-        registry = self._operator_local_node_registry(op_name, step)
         context = LocalStepContext(op_name=op_name, step=step)
         try:
             result = await self._local_step_plan_executor.execute(
-                plan, registry, context
+                plan, self._local_node_registry, context
             )
         except BaseException:
             self._record_execution_phase("local_plan.error", op_name=op_name, step=step)
             raise
         self._record_execution_phase("local_plan.end", op_name=op_name, step=step)
         return result
-
-    def _operator_local_node_registry(
-        self, op_name: str, step: int
-    ) -> MappingCallableRegistry:
-        worker_self = self
-
-        class OperatorLocalNodeRegistry(MappingCallableRegistry):
-            def __init__(self) -> None:
-                super().__init__({})
-
-            def spec_for(
-                self,
-                kind: LocalStepNodeKind,
-                callable_id: str,
-                resource_id: int,
-                step_context: LocalStepContext = LocalStepContext(),
-            ) -> LocalNodeSpec:
-                del resource_id, step_context
-                if callable_id == _WAIT_INPUTS_CALLABLE:
-                    return LocalNodeSpec(
-                        callable_id=callable_id,
-                        fn=lambda: worker_self._local_plan_wait_inputs(op_name, step),
-                    )
-                if callable_id == _CALL_USER_OP_CALLABLE:
-                    return LocalNodeSpec(
-                        callable_id=callable_id,
-                        user_runner=lambda dependency_results: (
-                            worker_self._local_plan_call_user(
-                                op_name,
-                                step,
-                                dependency_results[0],
-                            )
-                        ),
-                    )
-                if callable_id == _SEND_OUTPUT_CALLABLE:
-                    return LocalNodeSpec(
-                        callable_id=callable_id,
-                        fn=lambda prepared_input, op_result: (
-                            worker_self._local_plan_send_output(
-                                op_name,
-                                step,
-                                prepared_input,
-                                op_result,
-                            )
-                        ),
-                    )
-                if callable_id == _COMMIT_STEP_CALLABLE:
-                    return LocalNodeSpec(
-                        callable_id=callable_id,
-                        fn=lambda result: worker_self._local_plan_commit(
-                            op_name, step, result
-                        ),
-                    )
-                if callable_id == _AWAIT_SEND_CALLABLE:
-                    return LocalNodeSpec(
-                        callable_id=callable_id,
-                        fn=worker_self._local_plan_await_send,
-                    )
-                raise KeyError(f"Unknown local plan callable_id {callable_id!r}.")
-
-        return OperatorLocalNodeRegistry()
 
     async def _local_plan_wait_inputs(self, op_name: str, step: int) -> Any:
         recorder = (
@@ -3579,7 +3497,13 @@ class SPMDWorker:
             self._profiler_runtime.recorder if self._profiler_runtime.enabled else None
         )
         try:
-            if recorder is None:
+            async with (
+                recorder.local_step_node(
+                    spec=LOCAL_STEP_CALL_USER, op_name=op_name, step=step
+                )
+                if recorder is not None
+                else nullcontext()
+            ):
                 spec = self._operator_user_callable_spec(
                     op_name,
                     step,
@@ -3591,21 +3515,6 @@ class SPMDWorker:
                         spec
                     )
                 )
-            else:
-                async with recorder.local_step_node(
-                    spec=LOCAL_STEP_CALL_USER,
-                    op_name=op_name,
-                    step=step,
-                ):
-                    spec = self._operator_user_callable_spec(
-                        op_name,
-                        step,
-                        operator_input,
-                        source_work_items=input_data.source_work_items,
-                    )
-                    result = await self._local_step_plan_executor.user_callable_executor.execute(
-                        spec
-                    )
             normalized = self._normalize_interleaved_source_result(
                 op_name, step, result
             )
@@ -4597,15 +4506,6 @@ class SPMDWorker:
         for step in tuple(finished):
             if step >= terminal_step:
                 finished.pop(step)
-        pending_steps_by_name = (
-            self._pending_blocked[op_name],
-            self._pending_future_steps[op_name],
-            self._ready_pending_pipeline_steps[op_name],
-            self._pending_async_lag_steps[op_name],
-            self._pending_phase_order_steps[op_name],
-        )
-        for pending_steps in pending_steps_by_name:
-            pending_steps[:] = [step for step in pending_steps if step < terminal_step]
         self._admission_state.discard_at_or_after(op_name, terminal_step)
         running_steps = self._running_plan_steps[op_name]
         for task, (task_op_name, task_step) in tuple(self._plan_task_steps.items()):
@@ -4626,10 +4526,6 @@ class SPMDWorker:
                 )
         running_steps.difference_update(
             step for step in tuple(running_steps) if step >= terminal_step
-        )
-        mailbox_ready_steps = self._mailbox_ready_steps[op_name]
-        mailbox_ready_steps.difference_update(
-            step for step in tuple(mailbox_ready_steps) if step >= terminal_step
         )
         direct_mailbox_ready_steps = self._direct_local_ready_steps.get(op_name)
         if direct_mailbox_ready_steps is not None:
@@ -4737,7 +4633,6 @@ class SPMDWorker:
                 if operator_is_coroutine_function
                 else execute_regular_operator
             ),
-            resource_id=self._state_resource_id(op_name),
             operator_lane=(
                 _EXECUTION_DEFAULT_LANE
                 if meta.runtime_policy.schedule.lane is None
@@ -4849,6 +4744,7 @@ class SPMDWorker:
                 state_count=len(state_args),
             ):
                 assembled_list = await assemble_tensors()
+        writable_transfer_codes = self._writable_transfer_codes(meta, parameter_codes)
         for transfer_code, assembled in zip(
             transfer_codes, assembled_list, strict=True
         ):
@@ -4860,6 +4756,8 @@ class SPMDWorker:
                     sender_rank,
                 )
             if isinstance(assembled, TransportTensor):
+                if transfer_code in writable_transfer_codes:
+                    assembled._ensure_physically_writable()
                 assembled.source_step = transfer_to_source_step[transfer_code]
                 instances = tuple(
                     CoherenceInstance(grant.subject, grant.epoch)
@@ -4915,6 +4813,24 @@ class SPMDWorker:
             tensor_bindings=tensor_bindings,
         )
 
+    @staticmethod
+    def _writable_transfer_codes(
+        meta: OperatorSpec,
+        parameter_codes: Mapping[str, list[int | None]],
+    ) -> set[int]:
+        return {
+            code
+            for parameter, codes in parameter_codes.items()
+            for port, code in zip(
+                meta.input_param_map.get(parameter, (parameter,)),
+                codes,
+                strict=True,
+            )
+            if code is not None
+            and meta.tensor_access.get(port, TensorAccessIntent.READONLY)
+            in (TensorAccessIntent.WRITABLE, TensorAccessIntent.DONATE)
+        }
+
     def _assemble_direct_local_input(
         self, op_name: str, step: int
     ) -> _PreparedOperatorInput:
@@ -4927,11 +4843,16 @@ class SPMDWorker:
                 f"Direct local assemble invoked for operator without DirectLocalMailbox: op={op_name}"
             )
         step_slots = mailbox.get_step_slots(step)
+        writable_transfer_codes = self._writable_transfer_codes(meta, parameter_codes)
 
         transfer_to_assembled = {
             transfer_code: slot.tensor for transfer_code, slot in step_slots.items()
         }
         for transfer_code, slot in step_slots.items():
+            if transfer_code in writable_transfer_codes and isinstance(
+                slot.tensor, TransportTensor
+            ):
+                slot.tensor._ensure_physically_writable()
             self._local_input_origins[(op_name, step, transfer_code)] = (
                 slot.sender_id,
                 slot.rank,
@@ -5116,7 +5037,10 @@ class SPMDWorker:
             raise ValueError("Cannot concatenate an empty shard list.")
 
         if count == 1:
-            return backend.as_tensor(force_writable(tensor_list[0]))
+            shard = tensor_list[0]
+            if isinstance(shard, np.ndarray) and not shard.flags.writeable:
+                return backend.asarray(shard, device=backend.default_device)
+            return backend.as_tensor(force_writable(shard))
 
         # Find the archetype (first non-empty tensor with proper rank)
         prototype = None
@@ -7103,17 +7027,7 @@ class SPMDWorker:
         pending_plan_tasks = sum(1 for task in self._plan_tasks if not task.done())
         pending_send_tasks = sum(1 for task in self._send_tasks if not task.done())
         pending_input_prepare_tasks = self._input_prepare_runtime.pending_count()
-        pending_admission = any(
-            steps
-            for pending_by_op in (
-                self._pending_blocked,
-                self._pending_future_steps,
-                self._pending_async_lag_steps,
-                self._pending_phase_order_steps,
-                self._ready_pending_pipeline_steps,
-            )
-            for steps in pending_by_op.values()
-        ) or any(self._mailbox_ready_steps.values())
+        pending_admission = self._admission_state.has_pending_admission()
         execution_phase = getattr(self, "_execution_phase", None)
         execution_phase_active = bool(getattr(self, "_execution_phase_active", False))
         execution_phase_age_s = (
@@ -7205,6 +7119,11 @@ class SPMDWorker:
             "pending_async_lag_steps": {
                 op_name: list(steps)
                 for op_name, steps in sorted(self._pending_async_lag_steps.items())
+                if steps
+            },
+            "pending_credit_steps": {
+                op_name: list(steps)
+                for op_name, steps in sorted(self._pending_credit_steps.items())
                 if steps
             },
             "checkpoint_phase": checkpoint_activity.phase.value,
@@ -7626,6 +7545,12 @@ class SPMDWorker:
                     for op_name, steps in sorted(self._pending_async_lag_steps.items())
                     if steps
                 },
+                "pending_credit_steps": {
+                    op_name: list(steps)
+                    for op_name, steps in sorted(self._pending_credit_steps.items())
+                    if steps
+                },
+                "allowed_steps": dict(sorted(self._allowed_steps.items())),
                 "ready_pending_pipeline_steps": {
                     op_name: list(steps)
                     for op_name, steps in sorted(
@@ -7674,9 +7599,35 @@ class SPMDWorker:
             },
         }
 
-    async def export_profiler_snapshot(self) -> ProfilerSnapshot | None:
-        await self._drain_outbound_tasks()
+    async def export_profiler_snapshot(
+        self, *, best_effort: bool = False
+    ) -> ProfilerSnapshot | None:
+        if not best_effort:
+            await self._drain_outbound_tasks()
         return self._profiler_runtime.snapshot()
+
+    def set_profiler_recording(
+        self, change: RecordingChange
+    ) -> ProfilerSnapshot | None:
+        runtime = self._profiler_runtime
+        if change.enabled and not runtime.enabled:
+            runtime.attach()
+            for routes in (self._predecessor_handlers, self._successor_handlers):
+                for sid, handlers in routes.items():
+                    routes[sid] = runtime.wrap_data_plane_handlers(sid, handlers)
+            self._operator_send_context_cache.clear()
+            self._data_plane_executor = runtime.data_plane_backend_executor(
+                self._data_plane_executor
+            )
+            self._user_callable_executor = runtime.user_callable_executor(
+                self._user_callable_executor
+            )
+            plan = self._local_step_plan_executor
+            plan.install_instrumentation(
+                self._user_callable_executor, runtime.recorder.state_lock_span
+            )
+            self._local_step_plan_executor = runtime.local_step_plan_executor(plan)
+        return runtime.transition(change)
 
     # =========================================================================
     # Utility

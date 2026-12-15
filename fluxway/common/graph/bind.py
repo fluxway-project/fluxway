@@ -1,6 +1,27 @@
+import inspect
 from typing import Any
 
-from fluxway.common.graph.decorators import operator, spmd, spmd_source
+from fluxway.common.graph.decorators import (
+    _OperatorWrapper,
+    operator,
+    spmd,
+    spmd_source,
+)
+from fluxway.common.runtime.transport import DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES
+from fluxway.common.runtime.worker_env import WorkerEnvMode
+
+
+def _operator_function(owner: type, name: str):
+    descriptor = inspect.getattr_static(owner, name, None)
+    if descriptor is None:
+        raise ValueError(
+            f"Cannot bind operator '{name}': method not found on class '{owner.__name__}'"
+        )
+    if isinstance(descriptor, _OperatorWrapper):
+        return descriptor.func
+    if isinstance(descriptor, (staticmethod, classmethod)):
+        return descriptor.__func__
+    return descriptor
 
 
 def _apply_operator_configs(
@@ -56,19 +77,7 @@ def _apply_operator_configs(
                 updates["output_param_map"] = output_param_map
             spmd_config.operator_specs[op_name] = existing_spec.updated(**updates)
         else:
-            method = getattr(spmd_class, op_name, None)
-            if method is None:
-                raise ValueError(
-                    f"Cannot register operator '{op_name}': "
-                    f"method not found on class '{spmd_class.__name__}'"
-                )
-
-            raw_func = method
-            if hasattr(method, "func"):
-                raw_func = method.func
-            elif hasattr(method, "__func__"):
-                raw_func = method.__func__
-
+            raw_func = _operator_function(spmd_class, op_name)
             decorated = operator(name=op_name, **op_cfg)(raw_func)
             spec = decorated._fluxway_operator_spec
 
@@ -92,6 +101,8 @@ def bind_spmd(
     execution_progress_warning_s: float = 90.0,
     heartbeat_timeout_s: float = 90.0,
     max_rank_step_skew: int = 0,
+    worker_env_mode: WorkerEnvMode | str = WorkerEnvMode.FLUXWAY_ONLY,
+    data_plane_ray_object_store_threshold_bytes: int = DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
     **operator_configs: dict[str, Any],
 ) -> type:
     dynamic_cls = type(
@@ -102,19 +113,7 @@ def bind_spmd(
     source_descriptor: Any | None = None
 
     for op_name, op_cfg in operator_configs.items():
-        original_method = getattr(cls, op_name, None)
-        if original_method is None:
-            raise ValueError(
-                f"Cannot bind operator '{op_name}': "
-                f"method not found on class '{cls.__name__}'"
-            )
-
-        raw_func = original_method
-        if hasattr(original_method, "func"):
-            raw_func = original_method.func
-        elif hasattr(original_method, "__func__"):
-            raw_func = original_method.__func__
-
+        raw_func = _operator_function(cls, op_name)
         effective_op_config = dict(op_cfg)
         if is_source:
             if effective_op_config.get("is_source") is False:
@@ -133,34 +132,28 @@ def bind_spmd(
         decorated = operator(name=op_name, **effective_op_config)(raw_func)
         setattr(dynamic_cls, op_name, decorated)
 
+    common_kwargs: dict[str, Any] = {
+        "resource_profile": resource_profile,
+        "mesh_axis_names": mesh_axis_names,
+        "mesh_axis_shapes": mesh_axis_shapes,
+        "max_rank_step_skew": max_rank_step_skew,
+        "runtime_env": runtime_env,
+        "driver_runtime_env": driver_runtime_env,
+        "worker_env_mode": worker_env_mode,
+        "data_plane_ray_object_store_threshold_bytes": data_plane_ray_object_store_threshold_bytes,
+        "checkpoint_components": checkpoint_components,
+        "heartbeat_interval_s": heartbeat_interval_s,
+        "execution_progress_warning_s": execution_progress_warning_s,
+        "heartbeat_timeout_s": heartbeat_timeout_s,
+    }
     if is_source:
         spmd_dec = spmd_source(
-            resource_profile=resource_profile,
-            mesh_axis_names=mesh_axis_names,
-            mesh_axis_shapes=mesh_axis_shapes,
-            max_rank_step_skew=max_rank_step_skew,
             interleaved=interleaved,
             interleave_unit_size=interleave_unit_size,
             source=source_descriptor,
-            runtime_env=runtime_env,
-            driver_runtime_env=driver_runtime_env,
-            checkpoint_components=checkpoint_components,
-            heartbeat_interval_s=heartbeat_interval_s,
-            execution_progress_warning_s=execution_progress_warning_s,
-            heartbeat_timeout_s=heartbeat_timeout_s,
+            **common_kwargs,
         )
     else:
-        spmd_dec = spmd(
-            resource_profile=resource_profile,
-            mesh_axis_names=mesh_axis_names,
-            mesh_axis_shapes=mesh_axis_shapes,
-            max_rank_step_skew=max_rank_step_skew,
-            runtime_env=runtime_env,
-            driver_runtime_env=driver_runtime_env,
-            checkpoint_components=checkpoint_components,
-            heartbeat_interval_s=heartbeat_interval_s,
-            execution_progress_warning_s=execution_progress_warning_s,
-            heartbeat_timeout_s=heartbeat_timeout_s,
-        )
+        spmd_dec = spmd(**common_kwargs)
 
     return spmd_dec(dynamic_cls)

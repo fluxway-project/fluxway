@@ -11,17 +11,27 @@ from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.common.coherence import CoherenceStateTransitionError
 
 
-def test_prepare_dlpack_input_preserves_readonly_zero_copy_storage():
+def test_prepare_dlpack_input_isolates_readonly_storage():
     source = np.arange(8, dtype=np.int64)
     source.flags.writeable = False
 
     prepared = prepare_dlpack_input(source)
 
     assert prepared.flags.writeable
-    assert (
-        prepared.__array_interface__["data"][0] == source.__array_interface__["data"][0]
-    )
+    assert not np.shares_memory(prepared, source)
+    assert not source.flags.writeable
     np.testing.assert_array_equal(prepared, source)
+
+
+def test_jax_cpu_selection_respects_explicit_device_scope(jax_cpu_pair):
+    import jax
+
+    backend = JaxBackend()
+    second = jax_cpu_pair[1]
+    with jax.default_device(second):
+        assert backend.zeros((1,), device="cpu").devices() == {second}
+    with pytest.raises(ValueError, match="exactly one device"):
+        backend.zeros((1,), device="cpu")
 
 
 def test_jax_dlpack_import_preserves_uint64_with_local_scope():

@@ -15,14 +15,16 @@ The Controller orchestrates the training job by coordinating:
 Implemented as a Ray Actor for async operation.
 """
 
+import os
 import asyncio
 import functools
 import inspect
-import os
+import time
 from pathlib import Path
 from typing import Any, TypeVar
 from collections.abc import Callable, Mapping, Sequence
 
+from fluxway.common.graph import GraphExecutionMode
 from fluxway.common.ingestion import (
     CompiledSegment,
     SourceWorkAcknowledgement,
@@ -30,33 +32,37 @@ from fluxway.common.ingestion import (
     WorkerLayoutDescriptor,
 )
 
-import numpy as np
 import ray
 
 from fluxway.common.types import (
-    CheckpointObjectRef,
     AsyncStepConfig,
+    CheckpointAssembly,
     CheckpointCommitPermit,
+    CheckpointConfig,
     CheckpointCut,
-    checkpoint_position,
+    CheckpointDeadline,
+    CheckpointHold,
+    CheckpointManifest,
+    CheckpointObjectRef,
     ControllerEvent,
     ControllerState,
+    DEFAULT_SNAPSHOT_TIMEOUT_SECS,
+    DEFAULT_SOURCE_MAX_IN_FLIGHT_STEPS,
+    DrainBoundary,
+    DrainEvent,
+    DrainEventKind,
+    DrainPhase,
     DriverHeartbeat,
     ExecutionFailure,
     FlowControlState,
     Graph,
     HeartbeatConfig,
-    CheckpointAssembly,
-    CheckpointManifest,
+    RestoreOptions,
+    SourceControlConfig,
     SpmdCheckpoint,
     StepReference,
-    CheckpointHold,
-    DrainBoundary,
-    DrainEvent,
-    DrainEventKind,
-    DrainPhase,
+    checkpoint_position,
     reduce_drain_boundary,
-    RestoreOptions,
 )
 from fluxway.common.core import ensure_logging_configured
 from fluxway.common.core.logging import get_logger
@@ -83,13 +89,6 @@ from fluxway.control_plane.ingestion import (
 )
 from fluxway.control_plane.checkpointer.repository import validate_checkpoint_value
 from fluxway.control_plane.errors import ExecutionFailedError
-from fluxway.common.types import (
-    CheckpointConfig,
-    CheckpointDeadline,
-    DEFAULT_SNAPSHOT_TIMEOUT_SECS,
-    DEFAULT_SOURCE_MAX_IN_FLIGHT_STEPS,
-    SourceControlConfig,
-)
 from fluxway.control_plane.source_control import SourceControlRuntime
 from fluxway.control_plane.source_progress import SourceProgressSupervisor
 from fluxway.common.types.drain import (
@@ -99,7 +98,13 @@ from fluxway.common.types.drain import (
 )
 from fluxway.rpc.protocol import DataPlaneRegistry
 from fluxway.profiler import ProfilerRuntimeFactory
-from fluxway.profiler.record import ProfilerSnapshot
+from fluxway.profiler.snapshots import (
+    apply_recording_change,
+    collect_snapshots,
+    merge_profiler_snapshots,
+)
+from fluxway.profiler.record import ProfilerSnapshot, RecordingChange
+from fluxway.profiler.analysis import ParsedTrace, load_trace_from_snapshots
 from fluxway.placement import (
     PlacementContractError,
     PlacementError,
@@ -334,6 +339,8 @@ class ControllerActor:
         self._checkpoint_config = checkpoint_config
         self._transport_config = transport_config or {}
         self._profiler_config = profiler_config
+        self._profiler_lock = asyncio.Lock()
+        self._recording_before_window: bool | None = None
         self._profiler_runtime = ProfilerRuntimeFactory.from_config(
             profiler_config,
             process_name="controller",
@@ -428,13 +435,6 @@ class ControllerActor:
             )
         )
 
-        # Track source nodes (entry points)
-        self._source_nodes = (
-            self._graph.source_nodes
-            if self._graph.source_nodes
-            else self._find_source_nodes()
-        )
-
         self._spmd_manager: SPMDManager | None = None
         self._heartbeat_manager: HeartbeatManager | None = None
         self._checkpointer = None
@@ -442,10 +442,6 @@ class ControllerActor:
         self._ready_event = asyncio.Event()
 
         logger.debug(f"ControllerActor created with {len(self._graph.nodes)} nodes")
-
-    def _find_source_nodes(self) -> list[str]:
-        """Find nodes with no predecessors (source nodes)."""
-        return list(self._graph.require_compiled_graph().source_spmd_ids)
 
     def get_resource_allocation_summary(self) -> dict[str, Any]:
         """Expose scheduler resource summaries for debugging and inspection."""
@@ -1377,28 +1373,6 @@ class ControllerActor:
     async def _resume_and_schedule_next_drain(self) -> None:
         await self._execution_lifecycle.resume()
 
-    @require_spmd_manager
-    async def _lock_spmd_op(self, spmd_id: str, op_name: str) -> None:
-        """Lock an SPMD's operation."""
-        driver = self.spmd_manager.get_driver_handle(spmd_id)
-        if driver is not None:
-            try:
-                await driver.block_op.remote(op_name)
-                # logger.debug(f"Locked {spmd_id} {op_name}")
-            except Exception as e:
-                logger.error(f"Failed to lock {spmd_id} {op_name}: {e}")
-
-    @require_spmd_manager
-    async def _unlock_spmd_op(self, spmd_id: str, op_name: str) -> None:
-        """Unlock an SPMD's operation."""
-        driver = self.spmd_manager.get_driver_handle(spmd_id)
-        if driver is not None:
-            try:
-                await driver.unblock_op.remote(op_name)
-                # logger.debug(f"Unlocked {spmd_id} {op_name}")
-            except Exception as e:
-                logger.error(f"Failed to unlock {spmd_id} {op_name}: {e}")
-
     # =====================================================================
     # State Argument Transport
     # =====================================================================
@@ -1716,11 +1690,31 @@ class ControllerActor:
             raise RuntimeError(
                 "current Controller restore requires a durable checkpoint position"
             )
+        compiled_graph = self._graph.require_compiled_graph()
+        if compiled_graph.execution_mode is GraphExecutionMode.STRICT_SYNC:
+            expected_spmds = {
+                view.spmd_id for view in compiled_graph.spmds if view.operators
+            }
+            missing_spmds = expected_spmds.difference(manifest.spmds)
+            if missing_spmds:
+                raise ValueError(
+                    "STRICT_SYNC checkpoint restore requires all active SPMDs in "
+                    f"manifest.spmds; missing {sorted(missing_spmds)!r}."
+                )
+            restored_positions = {
+                spmd_id: checkpoint_position(manifest.spmds[spmd_id].runtime_state)
+                for spmd_id in sorted(expected_spmds)
+            }
+            if len(set(restored_positions.values())) > 1:
+                raise ValueError(
+                    "STRICT_SYNC checkpoint restore requires uniform checkpoint "
+                    f"positions across all SPMDs, got {restored_positions!r}."
+                )
         if self.heartbeat_manager is not None:
             restore_timeout = (
                 self._checkpoint_config.snapshot_timeout_s
                 if self._checkpoint_config is not None
-                else int(os.environ.get("FLUXWAY_SNAPSHOT_TIMEOUT_SECS", "600"))
+                else self.snapshot_timeout_s
             )
             ready = await self.heartbeat_manager.wait_until_all_drivers_ready(
                 timeout=restore_timeout
@@ -1851,137 +1845,261 @@ class ControllerActor:
     @require_spmd_manager
     async def capture_profiler_snapshots(
         self,
-    ) -> dict[str, dict[int, ProfilerSnapshot | None]]:
-        tasks: dict[str, Any] = {}
+        *,
+        timeout_s: float | None = None,
+        best_effort: bool = False,
+    ) -> dict[str, dict[int | str, ProfilerSnapshot | None]]:
+        # Split the caller's total timeout budget between the inner driver->worker
+        # fan-out (75%) and the outer controller->driver collection (100%) so the
+        # outer call never exceeds timeout_s.
+        inner_timeout_s = None if timeout_s is None else timeout_s * 0.75
+        requests = {}
         for spmd_id in self.spmd_manager.get_all_spmd_ids():
             driver = self.spmd_manager.get_driver_handle(spmd_id)
             if driver is not None:
-                tasks[spmd_id] = driver.export_profiler_snapshots.remote()
-        if not tasks:
+                call = driver.export_profiler_snapshots.remote
+                requests[spmd_id] = (
+                    functools.partial(
+                        call,
+                        timeout_s=inner_timeout_s,
+                        best_effort=best_effort,
+                    )
+                    if (best_effort or inner_timeout_s is not None)
+                    else call
+                )
+        if not requests and not best_effort:
             raise RuntimeError("No SPMD drivers are available for profiler export.")
-
-        results = await asyncio.gather(*tasks.values())
-        return dict(zip(tasks.keys(), results, strict=True))
+        return await collect_snapshots(
+            requests,
+            best_effort=best_effort,
+            timeout_s=timeout_s,
+            owner="driver",
+        )
 
     async def capture_profiler_snapshots_if_enabled(
         self,
-    ) -> dict[str, dict[int, ProfilerSnapshot | None]] | None:
+        *,
+        timeout_s: float | None = None,
+        best_effort: bool = False,
+    ) -> dict[str, dict[int | str, ProfilerSnapshot | None]] | None:
         if self._profiler_config is None:
             return None
-        return await self.capture_profiler_snapshots()
+        return await self.capture_profiler_snapshots(
+            timeout_s=timeout_s,
+            best_effort=best_effort,
+        )
+
+    def is_profiler_recording_enabled(self) -> bool:
+        return (
+            self._profiler_runtime.enabled
+            and self._profiler_runtime.recorder.recording_enabled
+        )
+
+    async def _change_recording(
+        self, change: RecordingChange, *, restore: bool
+    ) -> list[ProfilerSnapshot | None]:
+        drivers = {
+            sid: self.spmd_manager.get_driver_handle(sid)
+            for sid in self.spmd_manager.get_all_spmd_ids()
+        }
+        if not drivers or any(driver is None for driver in drivers.values()):
+            raise RuntimeError("Profiler recording requires all SPMD drivers.")
+        try:
+            responses = await apply_recording_change(drivers, change, owner="driver")
+            local = self._profiler_runtime.transition(change)
+        except BaseException as error:
+            # Even a failed driver may have changed a subset of its workers.
+            rollback = RecordingChange(restore)
+            self._profiler_runtime.transition(rollback)
+            try:
+                await apply_recording_change(drivers, rollback, owner="driver")
+            except BaseException as failure:
+                raise BaseExceptionGroup(
+                    "Profiler transition and recovery failed", [error, failure]
+                ) from None
+            raise
+        if change.window != "capture":
+            return []
+        return [
+            local,
+            *(item for group in responses.values() for item in group.values()),
+        ]
+
+    @require_spmd_manager
+    async def set_profiler_recording(
+        self, enabled: bool, *, clear_buffer: bool = False, begin_window: bool = False
+    ) -> int:
+        change = RecordingChange(
+            enabled, clear_buffer, "begin" if begin_window else None
+        )
+        async with self._profiler_lock:
+            if self._recording_before_window is not None:
+                raise RuntimeError(
+                    "A profiler window is already active on this execution."
+                )
+            previous = self.is_profiler_recording_enabled()
+            start = time.time_ns()
+            await self._change_recording(change, restore=previous)
+            if begin_window:
+                self._recording_before_window = previous
+            return start if enabled else time.time_ns()
+
+    @require_spmd_manager
+    async def finish_profiler_window(
+        self,
+        *,
+        stop_recording_on_exit: bool | None,
+        capture: bool,
+        output_path: str | None,
+    ) -> ParsedTrace | None:
+        async with self._profiler_lock:
+            previous = self._recording_before_window
+            if previous is None:
+                raise RuntimeError("No profiler window is active.")
+            enabled = (
+                previous
+                if stop_recording_on_exit is None
+                else not stop_recording_on_exit
+            )
+            try:
+                snapshots = await self._change_recording(
+                    RecordingChange(enabled, window="capture" if capture else None),
+                    restore=previous,
+                )
+            finally:
+                self._recording_before_window = None
+        if not capture:
+            return None
+        return await asyncio.to_thread(
+            self._process_profiler_snapshots, snapshots, output_path, parse=True
+        )
 
     @require_spmd_manager
     async def export_profiler_trace(self, path: str) -> str:
         snapshots_by_spmd = await self.capture_profiler_snapshots()
-        return await self.write_profiler_trace(path, snapshots_by_spmd)
+        written = await self.write_profiler_trace(path, snapshots_by_spmd)
+        assert written is not None
+        return written
+
+    @require_spmd_manager
+    async def capture_parsed_profiler_trace(
+        self, *, output_path: str | None = None
+    ) -> ParsedTrace:
+        if not self._profiler_runtime.enabled:
+            raise RuntimeError("Start profiler recording before capturing a trace.")
+        async with self._profiler_lock:
+            snapshots = await self.capture_profiler_snapshots()
+            batch = self._collect_profiler_records(snapshots)
+        return await asyncio.to_thread(
+            self._process_profiler_snapshots, batch, output_path, parse=True
+        )
+
+    def _collect_profiler_records(
+        self, snapshots_by_spmd: dict[str, dict[int | str, ProfilerSnapshot | None]]
+    ) -> list[ProfilerSnapshot | None]:
+        return [
+            self._profiler_runtime.snapshot(),
+            *(
+                snapshot
+                for group in snapshots_by_spmd.values()
+                for snapshot in group.values()
+            ),
+        ]
+
+    def _process_profiler_snapshots(
+        self,
+        snapshots: list[ProfilerSnapshot | None],
+        path: str | None,
+        *,
+        parse: bool = False,
+        best_effort: bool = False,
+        automatic: bool = False,
+    ) -> Any:
+        from fluxway.profiler.perfetto_writer import PerfettoTraceWriter
+        from fluxway.profiler.filtering import filter_steady_state_records
+        from fluxway.profiler.graph_symbols import GraphTraceSymbols
+
+        merged = merge_profiler_snapshots(snapshots, process_name="controller")
+        if (
+            merged is not None
+            and not best_effort
+            and getattr(self._profiler_config, "steady_state_only", False)
+        ):
+            merged["records"] = filter_steady_state_records(
+                merged["records"], merged["metadata"]
+            )
+        if merged is None or not len(merged["records"]):
+            if best_effort or automatic:
+                logger.info(
+                    "Skipping automatic profiler export with no matching events."
+                )
+                return None
+            if path is not None:
+                raise RuntimeError("No profiler records match the export filters.")
+            return load_trace_from_snapshots([])
+        symbols = GraphTraceSymbols.from_compiled_graph(
+            self._graph.require_compiled_graph()
+        )
+        if path is not None:
+            PerfettoTraceWriter().write(
+                merged["records"],
+                Path(path),
+                metadata=merged["metadata"],
+                graph_symbols=symbols,
+            )
+        if parse:
+            return load_trace_from_snapshots(
+                merged, graph_symbols=symbols, path=path or "<live>"
+            )
+        return path
 
     async def write_profiler_trace(
         self,
         path: str,
-        snapshots_by_spmd: dict[str, dict[int, ProfilerSnapshot | None]],
-    ) -> str:
-        records = []
-        names_by_id: dict[int, str] = {}
-        payload_fields_by_name_id: dict[int, tuple[str, ...]] = {}
-
-        for rank_snapshots in snapshots_by_spmd.values():
-            for snapshot in rank_snapshots.values():
-                if snapshot is None:
-                    continue
-                records_array = snapshot["records"].copy()
-                records_array[:, 1] += snapshot["monotonic_to_epoch_offset_ns"]
-                if len(records_array) > 0:
-                    records.append(records_array)
-                metadata = snapshot["metadata"]
-                names_by_id.update(metadata.names_by_id)
-                payload_fields_by_name_id.update(metadata.payload_fields_by_name_id)
-
+        snapshots_by_spmd: dict[str, dict[int | str, ProfilerSnapshot | None]],
+        *,
+        best_effort: bool = False,
+        automatic: bool = False,
+    ) -> str | None:
         if self._profiler_runtime.enabled:
+            count = sum(
+                len(item["records"])
+                for group in snapshots_by_spmd.values()
+                for item in group.values()
+                if item is not None
+            )
             async with self._profiler_runtime.recorder.controller_profiler_export(
-                spmd_count=len(snapshots_by_spmd),
-                record_count=sum(len(record_array) for record_array in records),
+                spmd_count=len(snapshots_by_spmd), record_count=count
             ):
                 pass
-            controller_snapshot = self._profiler_runtime.snapshot()
-            if controller_snapshot is not None:
-                from fluxway.profiler.record import TraceMetadata
-
-                records_obj = controller_snapshot["records"]
-                assert isinstance(records_obj, np.ndarray)
-                records_array = records_obj.copy()
-
-                offset_obj = controller_snapshot["monotonic_to_epoch_offset_ns"]
-                assert isinstance(offset_obj, int)
-                records_array[:, 1] += offset_obj
-
-                if len(records_array) > 0:
-                    records.append(records_array)
-
-                metadata = controller_snapshot["metadata"]
-                assert isinstance(metadata, TraceMetadata)
-                names_by_id.update(metadata.names_by_id)
-                payload_fields_by_name_id.update(metadata.payload_fields_by_name_id)
-
-        if not records:
-            raise RuntimeError(
-                "Profiler is enabled but no trace records were captured."
-            )
-
-        from fluxway.profiler.perfetto_writer import PerfettoTraceWriter
-        from fluxway.profiler.record import TraceMetadata
-        from fluxway.profiler.filtering import filter_steady_state_records
-        from fluxway.profiler.graph_symbols import GraphTraceSymbols
-
-        merged = np.vstack(records)
-        metadata = TraceMetadata(
-            names_by_id=names_by_id,
-            payload_fields_by_name_id=payload_fields_by_name_id,
+        batch = self._collect_profiler_records(snapshots_by_spmd)
+        return await asyncio.to_thread(
+            self._process_profiler_snapshots,
+            batch,
+            path,
+            best_effort=best_effort,
+            automatic=automatic,
         )
-        if bool(getattr(self._profiler_config, "steady_state_only", False)):
-            merged = filter_steady_state_records(merged, metadata)
-            if len(merged) == 0:
-                raise RuntimeError(
-                    "Profiler steady-state filtering removed all trace records."
-                )
-        output = Path(path)
-        PerfettoTraceWriter().write(
-            merged,
-            output,
-            metadata=metadata,
-            graph_symbols=GraphTraceSymbols.from_compiled_graph(
-                self._graph.require_compiled_graph()
-            ),
-        )
-        return str(output)
 
     async def write_profiler_trace_if_enabled(
-        self, snapshots_by_spmd: dict[str, dict[int, ProfilerSnapshot | None]] | None
+        self,
+        snapshots_by_spmd: dict[str, dict[int | str, ProfilerSnapshot | None]] | None,
+        *,
+        best_effort: bool = False,
     ) -> str | None:
         if self._profiler_config is None:
             return None
         if snapshots_by_spmd is None:
-            snapshots_by_spmd = await self.capture_profiler_snapshots()
+            snapshots_by_spmd = await self.capture_profiler_snapshots(
+                best_effort=best_effort,
+            )
             assert snapshots_by_spmd is not None
-        output_path = getattr(self._profiler_config, "output_path", None)
-        if output_path is None:
-            output_path = (
-                Path(self._profiler_config.trace_dir)
-                / str(self._profiler_config.run_id)
-                / "trace.pftrace"
-            )
-        return await self.write_profiler_trace(str(output_path), snapshots_by_spmd)
-
-    async def export_profiler_trace_if_enabled(self) -> str | None:
-        if self._profiler_config is None:
-            return None
-        output_path = getattr(self._profiler_config, "output_path", None)
-        if output_path is None:
-            output_path = (
-                Path(self._profiler_config.trace_dir)
-                / str(self._profiler_config.run_id)
-                / "trace.pftrace"
-            )
-        return await self.export_profiler_trace(str(output_path))
+        return await self.write_profiler_trace(
+            str(self._profiler_config.output_path),
+            snapshots_by_spmd,
+            best_effort=best_effort,
+            automatic=True,
+        )
 
     # =====================================================================
     # SPMD Error Handling
@@ -2138,15 +2256,46 @@ class ControllerActor:
                     f"spmd_ids={spmd_ids_to_fetch!r}"
                 ) from e
 
-        def _get_transport_type(checkpoint_object_spmd_id: str) -> str:
-            if checkpoint_object_spmd_id in self._transport_config:
-                return self._transport_config[checkpoint_object_spmd_id]
+        def _get_transport_type(spmd_id: str) -> str:
+            if spmd_id in self._transport_config:
+                return self._transport_config[spmd_id]
             if "*" in self._transport_config:
                 return self._transport_config["*"]
-            node = self._graph.nodes.get(checkpoint_object_spmd_id)
+            node = self._graph.nodes.get(spmd_id)
             if node and node.spmd_config:
                 return getattr(node.spmd_config, "transport_type", "ray")
             return "ray"
+
+        def _get_ray_object_store_threshold(sender_spmd_id: str) -> int | None:
+            node = self._graph.nodes.get(sender_spmd_id)
+            if node and node.spmd_config:
+                return getattr(
+                    node.spmd_config,
+                    "data_plane_ray_object_store_threshold_bytes",
+                    None,
+                )
+            return None
+
+        def _build_peer_handlers(
+            peer_spmd_ids: Sequence[str],
+            *,
+            sender_spmd_id: str,
+        ) -> dict[str, dict[int, Any]]:
+            sender_code = spmd_code_by_id[sender_spmd_id]
+            sender_threshold = _get_ray_object_store_threshold(sender_spmd_id)
+            return {
+                peer_id: {
+                    rank: DataPlaneRegistry.create(
+                        _get_transport_type(peer_id),
+                        handle,
+                        sender_spmd_code=sender_code,
+                        object_store_threshold_bytes=sender_threshold,
+                    )
+                    for rank, handle in all_worker_handles[peer_id].items()
+                }
+                for peer_id in peer_spmd_ids
+                if peer_id in all_worker_handles
+            }
 
         # Wrap raw handles with DataPlaneCallable after predecessor/successor
         # direction is known, so each sender-side adapter can bind sender_id
@@ -2180,30 +2329,8 @@ class ControllerActor:
             )
 
             # Build predecessor/successor worker handle maps: {spmd_id: {rank: handle}}
-            succ_handlers = {
-                s: {
-                    rank: DataPlaneRegistry.create(
-                        _get_transport_type(s),
-                        handle,
-                        sender_spmd_code=spmd_code_by_id[spmd_id],
-                    )
-                    for rank, handle in all_worker_handles[s].items()
-                }
-                for s in successors
-                if s in all_worker_handles
-            }
-            pred_handlers = {
-                p: {
-                    rank: DataPlaneRegistry.create(
-                        _get_transport_type(p),
-                        handle,
-                        sender_spmd_code=spmd_code_by_id[p],
-                    )
-                    for rank, handle in all_worker_handles[p].items()
-                }
-                for p in predecessors
-                if p in all_worker_handles
-            }
+            succ_handlers = _build_peer_handlers(successors, sender_spmd_id=spmd_id)
+            pred_handlers = _build_peer_handlers(predecessors, sender_spmd_id=spmd_id)
 
             logger.debug(f"  - pred_handlers keys: {list(pred_handlers.keys())}")
             logger.debug(f"  - succ_handlers keys: {list(succ_handlers.keys())}")
@@ -2221,12 +2348,8 @@ class ControllerActor:
                     upstream_edges,
                     downstream_edges,
                     self._flow_control_manager.epoch,
+                    self._flow_control_manager.initial_windows_for_driver(spmd_id),
                 )
-                initial_windows = self._flow_control_manager.initial_windows_for_driver(
-                    spmd_id
-                )
-                if initial_windows:
-                    await driver.apply_credit_window.remote(initial_windows)
                 await driver.register_topology.remote(
                     pred_handlers,
                     succ_handlers,
@@ -2309,7 +2432,12 @@ class ControllerActor:
                 errors.append(error)
         return tuple(errors)
 
-    async def _finalize_runtime(self, *, export_profiler_trace: bool) -> None:
+    async def _finalize_runtime(
+        self,
+        *,
+        export_profiler_trace: bool,
+        best_effort_profiler_export: bool = False,
+    ) -> None:
         cleanup_errors: list[Exception] = []
         profiler_snapshots = None
         profiler_capture_succeeded = False
@@ -2325,15 +2453,45 @@ class ControllerActor:
             except Exception as error:
                 cleanup_errors.append(error)
         if export_profiler_trace:
+            if self._spmd_manager is None:
+                if best_effort_profiler_export:
+                    profiler_snapshots = {}
+                    profiler_capture_succeeded = True
+            else:
+                try:
+                    timeout_s = (
+                        float(self._profiler_config.failure_export_timeout_s)
+                        if best_effort_profiler_export
+                        and self._profiler_config is not None
+                        else None
+                    )
+                    profiler_snapshots = (
+                        await self.capture_profiler_snapshots_if_enabled(
+                            timeout_s=timeout_s,
+                            best_effort=best_effort_profiler_export,
+                        )
+                    )
+                    profiler_capture_succeeded = True
+                except Exception as error:
+                    if best_effort_profiler_export:
+                        logger.warning(
+                            "Best-effort failure profiler snapshot capture failed: %s",
+                            error,
+                        )
+                        profiler_snapshots = {}
+                        profiler_capture_succeeded = True
+                    else:
+                        cleanup_errors.append(error)
+        if self._spmd_manager is not None and self._heartbeat_manager is not None:
             try:
-                profiler_snapshots = await self.capture_profiler_snapshots_if_enabled()
-                profiler_capture_succeeded = True
+                await self._reclaim_all_spmds()
             except Exception as error:
                 cleanup_errors.append(error)
-        try:
-            await self._reclaim_all_spmds()
-        except Exception as error:
-            cleanup_errors.append(error)
+        elif self.scheduler.pg_manager.has_job_pg:
+            try:
+                self.scheduler.release_resources()
+            except Exception as error:
+                cleanup_errors.append(error)
         if self._ingestion_planner is not None:
             try:
                 await self._ingestion_planner.close()
@@ -2341,13 +2499,23 @@ class ControllerActor:
                 cleanup_errors.append(error)
         if export_profiler_trace and profiler_capture_succeeded:
             try:
-                await self.write_profiler_trace_if_enabled(profiler_snapshots)
+                await self.write_profiler_trace_if_enabled(
+                    profiler_snapshots,
+                    best_effort=best_effort_profiler_export,
+                )
+            except Exception as error:
+                if best_effort_profiler_export:
+                    logger.warning(
+                        "Best-effort failure profiler trace write failed: %s",
+                        error,
+                    )
+                else:
+                    cleanup_errors.append(error)
+        if self._spmd_manager is not None:
+            try:
+                self._release_stopped_spmd_handles()
             except Exception as error:
                 cleanup_errors.append(error)
-        try:
-            self._release_stopped_spmd_handles()
-        except Exception as error:
-            cleanup_errors.append(error)
         if len(cleanup_errors) == 1:
             raise cleanup_errors[0]
         if cleanup_errors:

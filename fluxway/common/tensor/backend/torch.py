@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager, nullcontext
 from typing import Any
 
 import numpy as np
 
-from fluxway.common.coherence.allocation import AllocationDescriptor, AllocationIdentity
-from fluxway.common.coherence.types import UnsupportedAllocationHandoffError
-from fluxway.common.tensor.backend.base import TensorBackend, _unwrap_ragged
+from fluxway.common.coherence.allocation import AllocationDescriptor
+from fluxway.common.coherence.types import (
+    CoherenceStateTransitionError,
+    TensorAccessIntent,
+)
+from fluxway.common.tensor.backend.base import (
+    TensorBackend,
+    _unwrap_ragged,
+    torch_allocation_descriptor,
+    torch_readonly_view,
+)
+from fluxway.common.tensor.cuda_lease import resolve_cuda_stream_pointer
 from fluxway.common.tensor.dlpack import (
     DLPackObject,
     ensure_cpu_serializable,
@@ -16,7 +27,7 @@ from fluxway.common.tensor.dlpack import (
     torch_from_dlpack,
     torch_to_dlpack,
 )
-from fluxway.common.tensor.dtype import DTypeRegistry
+from fluxway.common.tensor.dtype import DLDeviceType, DTypeRegistry
 
 
 class TorchBackend(TensorBackend):
@@ -40,31 +51,83 @@ class TorchBackend(TensorBackend):
     def allocation_descriptor(self, value: Any) -> AllocationDescriptor:
         if not isinstance(value, self._torch.Tensor):
             return super().allocation_descriptor(value)
-        if not value.is_contiguous():
-            raise UnsupportedAllocationHandoffError(
-                "torch allocation handoff requires a contiguous tensor."
-            )
-        storage = value.untyped_storage()
-        root_address = storage.data_ptr()
-        root_nbytes = storage.nbytes()
-        view_address = value.data_ptr()
-        view_nbytes = value.nelement() * value.element_size()
-        return AllocationDescriptor(
-            AllocationIdentity(
-                "torch",
-                str(value.device),
-                root_address,
-                root_nbytes,
-                view_address,
-                view_nbytes,
-            ),
-            storage,
-        )
+        return torch_allocation_descriptor(value)
 
     def readonly_view(self, value: Any) -> Any:
         if isinstance(value, self._torch.Tensor):
-            return value
+            return torch_readonly_view(value)
         return super().readonly_view(value)
+
+    def consume_tensor(
+        self,
+        tensor: Any,
+        *,
+        access: TensorAccessIntent = TensorAccessIntent.READONLY,
+        stream: Any | None = None,
+    ) -> tuple[Any, Any]:
+        """Acquire a consumer lease and return a safe ``torch.Tensor`` view.
+
+        Note: PyTorch tensors lack an immutable storage flag, so readonly NumPy
+        payloads (e.g. Plasma mappings) are copied into private writable storage
+        while CUDA ``torch.Tensor`` payloads remain zero-copy. Callers must
+        release the returned lease via ``lease.release()`` or
+        ``lease.release_on_cuda_stream(stream)`` once all work on *stream* has
+        been enqueued.
+        """
+        lease = tensor.acquire_consumer_lease()
+        try:
+            if access in (
+                TensorAccessIntent.WRITABLE,
+                TensorAccessIntent.DONATE,
+            ) and getattr(tensor, "is_readonly", False):
+                raise CoherenceStateTransitionError(
+                    "Cannot consume a readonly TransportTensor with writable/donate access."
+                )
+            wait_fn = getattr(tensor, "_wait_producer_event", None)
+            if callable(wait_fn):
+                wait_fn(stream)
+            raw = tensor.flat_values
+            result = self.asarray(raw, stream=stream)
+            return result, lease
+        except BaseException:
+            lease.release()
+            raise
+
+    @contextmanager
+    def consume_cuda_tensor(
+        self,
+        tensor: Any,
+        *,
+        access: TensorAccessIntent = TensorAccessIntent.READONLY,
+        stream: Any | None = None,
+    ) -> Generator[Any, None, None]:
+        """Scoped helper that binds a ``TensorConsumerLease`` to a CUDA stream.
+
+        Yields a ``torch.Tensor`` view and, on block exit, records a CUDA event
+        on *stream* so the lease is released only after all kernels enqueued
+        inside the ``with`` block finish executing.
+        """
+        if stream is not None and not callable(getattr(stream, "record_event", None)):
+            raise TypeError(
+                "consume_cuda_tensor stream must be None, torch.cuda.Stream, or expose "
+                f"record_event(), got {type(stream).__name__}."
+            )
+        context = (
+            self._torch.cuda.stream(stream)
+            if isinstance(stream, self._torch.cuda.Stream)
+            else nullcontext()
+        )
+        with context:
+            torch_tensor, lease = self.consume_tensor(
+                tensor, access=access, stream=stream
+            )
+            try:
+                yield torch_tensor
+            finally:
+                target_stream = stream
+                if target_stream is None and torch_tensor.is_cuda:
+                    target_stream = self._torch.cuda.current_stream(torch_tensor.device)
+                lease.release_on_cuda_stream(target_stream)
 
     def resolve_dtype(self, dtype: Any) -> Any:
         return DTypeRegistry.to_torch_dtype(dtype, self._torch)
@@ -86,63 +149,83 @@ class TorchBackend(TensorBackend):
             return self._torch.device("cuda", 0)
         return target
 
+    def _from_numpy(
+        self, data: np.ndarray, *, copy: bool | None, device: Any, dtype: Any = None
+    ) -> Any:
+        # Torch has neither immutable storage nor negative strides.
+        if copy is not False and (
+            not data.flags.writeable or any(stride < 0 for stride in data.strides)
+        ):
+            data = data.copy()
+            copy = None
+        result = numpy_to_torch_cpu_zerocopy(data, self._torch)
+        if copy is False and device is not None and device != result.device:
+            raise ValueError(
+                "TorchBackend.asarray(copy=False) cannot change device domains."
+            )
+        if dtype is None and device is None and not copy:
+            return result
+        return result.to(dtype=dtype, device=device, copy=bool(copy))
+
     def asarray(
-        self, x: Any, *, copy: bool | None = None, device: str | None = None
+        self,
+        x: Any,
+        *,
+        copy: bool | None = None,
+        device: str | None = None,
+        stream: Any | None = None,
     ) -> Any:
         x = _unwrap_ragged(x)
-        target_device = self._resolve_target_device(device)
-
+        target = self._resolve_target_device(device)
         if isinstance(x, self._torch.Tensor):
-            if target_device is not None and x.device != target_device:
-                if copy is False:
-                    raise ValueError(
-                        "TorchBackend.asarray(copy=False) cannot change device domains."
-                    )
-                return x.to(device=target_device)
-            return x.clone() if copy else x
-        if isinstance(x, np.ndarray):
-            result = numpy_to_torch_cpu_zerocopy(x, self._torch)
-            if target_device is not None and result.device != target_device:
-                if copy is False:
-                    raise ValueError(
-                        "TorchBackend.asarray(copy=False) cannot change device domains."
-                    )
-                return result.to(device=target_device)
-            return result.clone() if copy else result
-        if hasattr(x, "__dlpack__"):
-            result = torch_from_dlpack(x, self._torch)
-            if target_device is not None and result.device != target_device:
-                if copy is False:
-                    raise ValueError(
-                        "TorchBackend.asarray(copy=False) cannot change device domains."
-                    )
-                return result.to(device=target_device)
-            return result.clone() if copy else result
-        if copy is False:
+            result = x
+        elif isinstance(x, np.ndarray):
+            return self._from_numpy(x, copy=copy, device=target)
+        elif hasattr(x, "__dlpack__"):
+            pointer = resolve_cuda_stream_pointer(stream)
+            device_type: int | None = None
+            if hasattr(x, "__dlpack_device__"):
+                device_type, device_id = x.__dlpack_device__()
+                if device_type == DLDeviceType.CUDA:
+                    if pointer is None:
+                        pointer = self._torch.cuda.current_stream(device_id).cuda_stream
+                    # DLPack reserves 1 for the CUDA legacy default stream.
+                    pointer = pointer or 1
+                else:
+                    pointer = None
+            result = torch_from_dlpack(
+                x,
+                self._torch,
+                stream=pointer,
+                allow_readonly_copy=(
+                    copy is not False and device_type == int(DLDeviceType.CPU)
+                ),
+            )
+        elif copy is False:
             raise TypeError(
                 f"torch zero-copy conversion does not support {type(x).__name__}."
             )
-        return self._torch.tensor(x, device=target_device)
+        else:
+            return self._torch.tensor(x, device=target)
+        if target is not None and result.device != target:
+            if copy is False:
+                raise ValueError(
+                    "TorchBackend.asarray(copy=False) cannot change device domains."
+                )
+            return result.to(device=target)
+        return result.clone() if copy else result
 
     def tensor(self, data: Any, dtype: Any = None, device: str | None = None) -> Any:
         resolved_dtype = self.resolve_dtype(dtype)
         if isinstance(data, self._torch.Tensor):
             return data.to(dtype=resolved_dtype, device=device, copy=True)
         if isinstance(data, np.ndarray):
-            needs_host_copy = not data.flags.writeable or any(
-                stride < 0 for stride in data.strides
+            return self._from_numpy(
+                data,
+                copy=True,
+                device=self._resolve_target_device(device),
+                dtype=resolved_dtype,
             )
-            source = np.array(data, copy=True) if needs_host_copy else data
-            converted = numpy_to_torch_cpu_zerocopy(source, self._torch)
-            if needs_host_copy and (
-                (resolved_dtype is None or converted.dtype == resolved_dtype)
-                and (
-                    device is None
-                    or self._resolve_target_device(device) == converted.device
-                )
-            ):
-                return converted
-            return converted.to(dtype=resolved_dtype, device=device, copy=True)
         return self._torch.tensor(data, dtype=resolved_dtype, device=device)
 
     def as_tensor(self, data: Any, dtype: Any = None, device: str | None = None) -> Any:
@@ -150,8 +233,12 @@ class TorchBackend(TensorBackend):
         if isinstance(data, self._torch.Tensor):
             return data.to(dtype=resolved_dtype, device=device)
         if isinstance(data, np.ndarray):
-            converted = numpy_to_torch_cpu_zerocopy(data, self._torch)
-            return converted.to(dtype=resolved_dtype, device=device)
+            return self._from_numpy(
+                data,
+                copy=None,
+                device=self._resolve_target_device(device),
+                dtype=resolved_dtype,
+            )
         return self._torch.as_tensor(data, dtype=resolved_dtype, device=device)
 
     def to_numpy(self, tensor: Any) -> Any:

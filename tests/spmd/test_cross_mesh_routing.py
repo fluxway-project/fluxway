@@ -17,13 +17,10 @@ Test scenarios
 from __future__ import annotations
 
 import unittest
-import jax
-import pytest
-from fluxway.common.tensor.backend import use_backend
 from types import SimpleNamespace
 
-import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from fluxway.common.tensor.backend import get_backend
 from fluxway.common.tensor.mesh import DeviceMesh
@@ -50,13 +47,12 @@ from fluxway.spmd.worker.worker import (
 )
 from fluxway.spmd.worker.assembly import CompiledAssemblePlan
 
+jnp = pytest.importorskip("jax.numpy")
+
 SPMDWorker = getattr(RaySPMDWorker, "__ray_actor_class__", RaySPMDWorker)  # type: ignore
 
 
-@pytest.fixture(autouse=True)
-def cpu_transport_backend():
-    with use_backend("hybrid"), jax.default_device(jax.devices("cpu")[0]):
-        yield
+pytestmark = pytest.mark.usefixtures("hybrid_cpu_backend")
 
 
 # ─── Helper: build a minimal TransportTensor ─────────────────────────────────
@@ -329,30 +325,29 @@ class TestDynamicToStaticAssembly(unittest.TestCase):
         )
 
     def test_hybrid_routing_dim_one_dynamic_to_static_uses_unpadded_nonzero(self):
-        with use_backend("hybrid"):
-            backend = get_backend()
-            mask = backend.tensor([True, True, False, False])
-            indices_to_take = _nonzero_1d_indices(backend, mask)
-            all_values = backend.tensor(
-                [
-                    [10, 11, 12, 13],
-                    [20, 21, 22, 23],
-                ],
-                dtype=backend.float32(),
-            )
+        backend = get_backend()
+        mask = backend.tensor([True, True, False, False])
+        indices_to_take = _nonzero_1d_indices(backend, mask)
+        all_values = backend.tensor(
+            [
+                [10, 11, 12, 13],
+                [20, 21, 22, 23],
+            ],
+            dtype=backend.float32(),
+        )
 
-            idx_tuple = [slice(None), indices_to_take]
-            local_values = all_values[tuple(idx_tuple)]
-            assembled_data = backend.zeros((2, 2), dtype=all_values.dtype)
-            assembled_data = backend.index_update(
-                assembled_data,
-                (slice(None), backend.tensor([0, 1], dtype=backend.int32())),
-                local_values,
-            )
+        idx_tuple = [slice(None), indices_to_take]
+        local_values = all_values[tuple(idx_tuple)]
+        assembled_data = backend.zeros((2, 2), dtype=all_values.dtype)
+        assembled_data = backend.index_update(
+            assembled_data,
+            (slice(None), backend.tensor([0, 1], dtype=backend.int32())),
+            local_values,
+        )
 
-            data = np.asarray(assembled_data)
-            self.assertEqual(data.shape, (2, 2))
-            np.testing.assert_array_equal(data, [[10, 11], [20, 21]])
+        data = np.asarray(assembled_data)
+        self.assertEqual(data.shape, (2, 2))
+        np.testing.assert_array_equal(data, [[10, 11], [20, 21]])
 
     def test_unequal_shard_sizes(self):
         """
@@ -377,7 +372,7 @@ class TestDynamicToStaticAssembly(unittest.TestCase):
         total = 0
         for rank in range(4):
             result = self._run_rank(rank, all_shards, world_size=4, has_mirror=False)
-            n = int(np.array(result.flat_values).shape[0])
+            n = np.array(result.flat_values).shape[0]
             total += n
         # All 12 items should be distributed without loss
         self.assertEqual(total, 12)

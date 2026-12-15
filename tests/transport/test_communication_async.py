@@ -1,14 +1,11 @@
 import asyncio
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.coherence import CoherenceSubject, CoherenceInstance
 from fluxway.common.tensor.ragged import ragged_level_count
-from fluxway.common.tensor.backend import use_backend
 from fluxway.common.tensor.sharding import P, ShardingSpec
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
@@ -31,11 +28,10 @@ from fluxway.transport.manifest import (
     TensorEntryKind,
 )
 
+jnp = pytest.importorskip("jax.numpy")
 
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    with use_backend("jax"), jax.default_device(jax.devices("cpu")[0]):
-        yield
+
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 
 async def _capture_frame(distributor, **kwargs):

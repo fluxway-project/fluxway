@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar, Token
-from typing import Any, Optional
+from typing import Any
 
+from fluxway.common.graph.policy import ArgumentType, GraphExecutionMode
 from fluxway.common.graph.transfer import UnitRouting
 from fluxway.common.types import Graph
 from fluxway.control_plane.graph.builder import Builder
@@ -20,7 +23,7 @@ class OpHandle:
         self,
         node_id: str,
         op_name: str,
-        graph: "FunctionalGraph",
+        graph: FunctionalGraph,
         output_name: str | None = None,
     ):
         self.node_id = node_id
@@ -28,8 +31,10 @@ class OpHandle:
         self._graph = graph
         self.output_name = output_name
 
-    def __getattr__(self, name: str) -> "OpHandle":
+    def __getattr__(self, name: str) -> OpHandle:
         """Allows selecting a specific output field, e.g. h_proc.unique_ids1"""
+        if name.startswith("_"):
+            raise AttributeError(name)
         return OpHandle(
             self.node_id,
             self.op_name,
@@ -52,7 +57,7 @@ class NodeProxy:
     with OpHandles, registers a dependency edge in the underlying Graph Builder.
     """
 
-    def __init__(self, node_id: str, graph: "FunctionalGraph"):
+    def __init__(self, node_id: str, graph: FunctionalGraph):
         self.node_id = node_id
         self._graph = graph
 
@@ -64,26 +69,42 @@ class NodeProxy:
     def spmd_class(self) -> type:
         return self._graph._builder._nodes[self.node_id].spmd_class
 
+    def _infer_source_output(self, in_handle: OpHandle) -> str | None:
+        if in_handle.output_name is not None:
+            return in_handle.output_name
+        src_node = self._graph._builder._nodes.get(in_handle.node_id)
+        if src_node is None:
+            return None
+        src_meta = src_node.spmd_config.operator_specs.get(in_handle.op_name)
+        if src_meta is None:
+            return None
+        src_output_names = src_meta.get_arguments(
+            is_output=True, arg_type=ArgumentType.DATA
+        )
+        if len(src_output_names) == 1:
+            return src_output_names[0]
+        return None
+
     def __getattr__(self, op_name: str) -> Callable[..., OpHandle]:
         """
         Intercepts method calls to dynamically construct graph edges.
         """
+        if op_name.startswith("_"):
+            raise AttributeError(op_name)
 
         def _call_op(
             *args: OpHandle,
             condition_fn: Callable[..., bool | Awaitable[bool]] | None = None,
             local: bool = False,
             unit_routing: UnitRouting | None = None,
-            **kwargs,
+            **kwargs: OpHandle,
         ) -> OpHandle:
             # Fetch target arguments to map positional args
             target_node = self._graph._builder._nodes.get(self.node_id)
-            all_target_args = []
+            all_target_args: list[str] = []
             if target_node:
                 target_meta = target_node.spmd_config.operator_specs.get(op_name)
                 if target_meta:
-                    from fluxway.common.graph.policy import ArgumentType
-
                     data_args = target_meta.get_arguments(
                         is_output=False, arg_type=ArgumentType.DATA
                     )
@@ -100,24 +121,7 @@ class NodeProxy:
                         f"for arg to {self.node_id}.{op_name}"
                     )
 
-                # Fetch the source argument names from the source operator
-                src_node = self._graph._builder._nodes.get(in_handle.node_id)
-                src_output_names = []
-                if src_node:
-                    src_meta = src_node.spmd_config.operator_specs.get(
-                        in_handle.op_name
-                    )
-                    if src_meta:
-                        from fluxway.common.graph.policy import ArgumentType
-
-                        src_output_names = src_meta.get_arguments(
-                            is_output=True, arg_type=ArgumentType.DATA
-                        )
-
-                # If specific output field is not selected, and source has exactly one tensor output, infer it.
-                inferred_source_output = in_handle.output_name
-                if inferred_source_output is None and len(src_output_names) == 1:
-                    inferred_source_output = src_output_names[0]
+                inferred_source_output = self._infer_source_output(in_handle)
 
                 # Map positional target arguments, but if the user passed a single
                 # handle for an operator with multiple inputs, treat it as a bundle (intersection).
@@ -147,27 +151,12 @@ class NodeProxy:
             # Register edges for keyword arguments (with explicit target mapping)
             for target_arg, in_handle in kwargs.items():
                 if not isinstance(in_handle, OpHandle):
-                    # Allow non-OpHandle kwargs (passed as static args maybe? No, builder doesn't support it here)
-                    continue
-
-                # Fetch the source argument names from the source operator
-                src_node = self._graph._builder._nodes.get(in_handle.node_id)
-                src_output_names = []
-                if src_node:
-                    src_meta = src_node.spmd_config.operator_specs.get(
-                        in_handle.op_name
+                    raise TypeError(
+                        f"Keyword inputs must be OpHandle instances. Got {type(in_handle)} "
+                        f"for {target_arg!r} on {self.node_id}.{op_name}"
                     )
-                    if src_meta:
-                        from fluxway.common.graph.policy import ArgumentType
 
-                        src_output_names = src_meta.get_arguments(
-                            is_output=True, arg_type=ArgumentType.DATA
-                        )
-
-                # If specific output field is not selected, and source has exactly one tensor output, infer it.
-                inferred_source_output = in_handle.output_name
-                if inferred_source_output is None and len(src_output_names) == 1:
-                    inferred_source_output = src_output_names[0]
+                inferred_source_output = self._infer_source_output(in_handle)
 
                 self._graph._builder.add_func_edge(
                     source_node=in_handle.node_id,
@@ -208,7 +197,7 @@ class FunctionalGraph:
             task_graph = graph.build()
     """
 
-    _current: ContextVar[Optional["FunctionalGraph"]] = ContextVar(
+    _current: ContextVar[FunctionalGraph | None] = ContextVar(
         "FunctionalGraph._current", default=None
     )
 
@@ -218,7 +207,7 @@ class FunctionalGraph:
         self._tokens: list[Token] = []
 
     @classmethod
-    def current(cls) -> Optional["FunctionalGraph"]:
+    def current(cls) -> FunctionalGraph | None:
         return cls._current.get()
 
     def __enter__(self):
@@ -308,5 +297,13 @@ class FunctionalGraph:
         )
         return target
 
-    def build(self, graph_name: str | None = None) -> Graph:
-        return self._builder.build(name=graph_name or self.name)
+    def build(
+        self,
+        graph_name: str | None = None,
+        *,
+        execution_mode: GraphExecutionMode = GraphExecutionMode.PIPELINED,
+    ) -> Graph:
+        return self._builder.build(
+            name=graph_name or self.name,
+            execution_mode=execution_mode,
+        )

@@ -276,12 +276,18 @@ class OperatorManager:
                 raise ValueError(
                     f"operator {self._spmd_id}.{op_name} has no owner class"
                 )
-            op_func = getattr(owner_cls, spec.method_name)
-            if not hasattr(op_func, "_fluxway_operator_spec"):
-                from fluxway.common.graph.decorators import _OperatorWrapper
+            from fluxway.common.graph.decorators import _OperatorWrapper
 
-                op_func = _OperatorWrapper(op_func, spec).__get__(None, owner_cls)
-            self._operators[op_name] = op_func
+            descriptor = _inspect.getattr_static(owner_cls, spec.method_name)
+            if not isinstance(descriptor, _OperatorWrapper):
+                descriptor = _OperatorWrapper(
+                    getattr(owner_cls, spec.method_name), spec
+                )
+            self._operators[op_name] = descriptor.bind(
+                owner_cls,
+                scheduled=True,
+                lock_keys=spec.shard_lock_order,
+            )
             self._compiled_operators[op_name] = compiled_operator
             self._operator_is_coroutine_function[op_name] = spec.is_coroutine_function
 
@@ -1183,7 +1189,6 @@ class OperatorManager:
                 return await worker_process_runtime.submit(
                     target,
                     callable_id=f"{self._spmd_id}.{op_name}.lane.{lane}",
-                    resource_id=0,
                     execution_lane=lane,
                 )
 

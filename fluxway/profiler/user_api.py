@@ -61,6 +61,7 @@ class UserScopeContext:
         "_name",
         "_attrs_json",
         "_start_ns",
+        "_generation",
         "_launched",
         "_completed",
     )
@@ -88,6 +89,7 @@ class UserScopeContext:
         self._completed = False
 
     def __enter__(self) -> UserScopeContext:
+        self._generation = self._recorder.arena.generation
         self._start_ns = time.perf_counter_ns()
         return self
 
@@ -97,7 +99,12 @@ class UserScopeContext:
         exc: BaseException | None,
         traceback: Any,
     ) -> bool:
-        self.complete()
+        try:
+            self.complete()
+        except Exception as recording_error:
+            if exc is None:
+                raise
+            exc.add_note(f"Profiler scope {self._name!r} failed: {recording_error!r}")
         return False
 
     async def __aenter__(self) -> UserScopeContext:
@@ -133,6 +140,7 @@ class UserScopeContext:
             attrs_json=self._attrs_json,
             start_ns=start_ns,
             dur_ns=dur_ns,
+            expected_generation=self._generation,
         )
 
 
@@ -157,6 +165,26 @@ class UserProfilerHandle:
     @property
     def enabled(self) -> bool:
         return self._recorder.is_step_profiled(self._step)
+
+    @property
+    def recorder(self) -> TraceRecorder:
+        return self._recorder
+
+    @property
+    def op_name(self) -> str:
+        return self._op_name
+
+    @property
+    def step(self) -> int:
+        return self._step
+
+    @property
+    def rank(self) -> int:
+        return self._rank
+
+    @property
+    def execution_mode(self) -> str:
+        return self._execution_mode
 
     def scope(self, name: str, attrs: dict[str, Any]) -> UserScopeContext:
         event_name = _event_name(name)
@@ -195,6 +223,11 @@ class UserProfilerHandle:
         ctx = self.scope(name, attrs)
         ctx.__enter__()
         return ctx
+
+
+def get_active_user_profiler() -> UserProfilerHandle | None:
+    """Return the active ``UserProfilerHandle`` in the current context, if any."""
+    return _ACTIVE_USER_PROFILER.get()
 
 
 def enabled() -> bool:
@@ -244,7 +277,7 @@ def activate_user_profiler(
     step: int,
     rank: int,
     execution_mode: str,
-) -> Generator[None, None, None]:
+) -> Generator[UserProfilerHandle, None, None]:
     handle = UserProfilerHandle(
         recorder=recorder,
         op_name=op_name,
@@ -254,7 +287,7 @@ def activate_user_profiler(
     )
     token = _ACTIVE_USER_PROFILER.set(handle)
     try:
-        yield
+        yield handle
     finally:
         _ACTIVE_USER_PROFILER.reset(token)
 

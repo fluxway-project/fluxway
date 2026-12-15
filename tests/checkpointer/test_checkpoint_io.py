@@ -102,6 +102,7 @@ async def test_safetensors_component_uses_transaction_context(tmp_path):
     )
     await component.close()
 
+    assert isinstance(restored[0]["value"], np.ndarray)
     np.testing.assert_array_equal(restored[0]["value"], np.array([5]))
 
 
@@ -178,3 +179,37 @@ def test_safetensors_rejects_reserved_dtype_metadata_key(tmp_path):
             str(tmp_path / "state.safetensors"),
             str(tmp_path / "state.meta.json"),
         )
+
+
+def test_safetensors_missing_tensors_stale_overwrite_and_bytes_rejected(tmp_path):
+    tensors = tmp_path / "state.safetensors"
+    metadata = tmp_path / "state.meta.json"
+
+    with pytest.raises(ValueError, match="__fluxway_has_tensors__"):
+        save_worker_state(
+            {"__fluxway_has_tensors__": True}, str(tensors), str(metadata)
+        )
+    with pytest.raises(TypeError, match="non-serializable"):
+        save_worker_state({"raw": b"abc"}, str(tensors), str(metadata))
+
+    # Save with tensor -> unlink tensors file -> load must fail fast (not silently return {})
+    save_worker_state(
+        {"w": np.arange(4, dtype=np.float32), "step": 3},
+        str(tensors),
+        str(metadata),
+    )
+    assert tensors.exists()
+    tensors.unlink()
+    with pytest.raises(FileNotFoundError, match="tensors file not found"):
+        load_worker_state(str(tensors), str(metadata))
+
+    # Overwriting a tensor checkpoint with metadata-only state must unlink stale .safetensors
+    save_worker_state(
+        {"w": np.arange(4, dtype=np.float32), "step": 4},
+        str(tensors),
+        str(metadata),
+    )
+    assert tensors.exists()
+    save_worker_state({"step": 5}, str(tensors), str(metadata))
+    assert not tensors.exists()
+    assert load_worker_state(str(tensors), str(metadata)) == {"step": 5}

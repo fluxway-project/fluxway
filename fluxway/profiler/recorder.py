@@ -6,17 +6,23 @@ from contextlib import (
     AbstractContextManager,
     asynccontextmanager,
     contextmanager,
+    nullcontext,
 )
 import time
+
 import threading
 from collections.abc import AsyncGenerator, Generator
 from typing import Any, TYPE_CHECKING
 
+import numpy as np
+
 from fluxway.profiler.record import (
     EMPTY_TRACE_PAYLOAD,
     ProfilerSnapshot,
+    RecordingChange,
     TraceArena,
     TraceCarrier,
+    TraceCursor,
     TraceEventKind,
     TraceMetadata,
     stable_u64,
@@ -375,6 +381,20 @@ LOCAL_STEP_AWAIT_SEND = TraceEventSpec(
     ("op_id", "step", "source_spmd_code", "source_rank"),
     "step",
 )
+STATE_LOCK_WAIT = TraceEventSpec(
+    "state_lock.wait",
+    "compute/state_lock",
+    ("op_id", "step", "resource_id"),
+    "step",
+    level=ProfilerLevel.STANDARD,
+)
+STATE_LOCK_HOLD = TraceEventSpec(
+    "state_lock.hold",
+    "compute/state_lock",
+    ("op_id", "step", "resource_id"),
+    "step",
+    level=ProfilerLevel.STANDARD,
+)
 LOCAL_STEP_COMMIT = TraceEventSpec(
     "local_step.commit",
     "compute/local_plan",
@@ -421,23 +441,23 @@ USER_CUSTOM_PAYLOAD_FIELDS = (
 WORKER_PROCESS_CALL_SUBMIT = TraceEventSpec(
     "worker_process_call.submit",
     "compute/user_callable_runtime",
-    ("callable_id", "resource_id", "pending_call_count"),
+    ("callable_id", "pending_call_count"),
 )
 WORKER_PROCESS_CALL_QUEUE_WAIT = TraceEventSpec(
     "worker_process_call.queue_wait",
     "compute/user_callable_runtime",
-    ("callable_id", "resource_id", "pending_call_count"),
+    ("callable_id", "pending_call_count"),
 )
 WORKER_PROCESS_CALL_THREAD_RUN = TraceEventSpec(
     "worker_process_call.thread_run",
     "compute/user_callable_runtime",
-    ("callable_id", "resource_id"),
+    ("callable_id",),
     level=ProfilerLevel.STANDARD,
 )
 WORKER_PROCESS_CALL_FUTURE_WAIT = TraceEventSpec(
     "worker_process_call.future_wait",
     "compute/user_callable_runtime",
-    ("callable_id", "resource_id", "pending_call_count"),
+    ("callable_id", "pending_call_count"),
 )
 USER_CALLABLE_SNAPSHOT_HOOK = TraceEventSpec(
     "user_callable.snapshot_hook",
@@ -753,16 +773,20 @@ class TraceRecorder:
         clock_calibration: ClockCalibration | None = None,
         step_filter: StepFilter | None = None,
         level: ProfilerLevel = ProfilerLevel.DEBUG,
+        recording_enabled: bool = True,
     ) -> None:
         if step_filter is not None and not isinstance(step_filter, StepFilter):
             raise TypeError("step_filter must be a StepFilter or None.")
         if not isinstance(level, ProfilerLevel):
             raise TypeError("level must be a ProfilerLevel.")
+        if type(recording_enabled) is not bool:
+            raise TypeError("recording_enabled must be a bool.")
         self._arena = arena
         self._run_id = run_id
         self._process_name = process_name
         self._step_filter = StepFilter() if step_filter is None else step_filter
         self._level = level
+        self.set_recording_enabled(recording_enabled)
         self._clock_calibration = clock_calibration or ClockCalibration(
             monotonic_to_epoch_offset_ns=0,
             uncertainty_ns=0,
@@ -770,13 +794,38 @@ class TraceRecorder:
         self._interned: dict[str, int] = {}
         self._names_by_id: dict[int, str] = {}
         self._payload_fields_by_name_id: dict[int, tuple[str, ...]] = {}
+        self._registered_specs: dict[TraceEventSpec, tuple[int, int]] = {}
         self._intern_lock = threading.RLock()
         self._root_carrier = TraceCarrier.root(run_id)
 
+    @property
+    def recording_enabled(self) -> bool:
+        return self._arena.recording_enabled
+
+    def set_recording_enabled(self, enabled: bool) -> None:
+        if type(enabled) is not bool:
+            raise TypeError(f"recording_enabled must be a bool, got {enabled!r}.")
+        self._arena.transition(RecordingChange(enabled))
+
+    def transition(self, change: RecordingChange) -> ProfilerSnapshot | None:
+        records = self._arena.transition(change)
+        return None if records is None else self._snapshot(records)
+
+    def clear(self) -> int:
+        """Clear buffered records while preserving interned metadata."""
+        return self._arena.clear()
+
+    def monotonic_to_epoch_ns(self, monotonic_ns: int) -> int:
+        return monotonic_ns + self._clock_calibration.monotonic_to_epoch_offset_ns
+
     def is_step_profiled(self, step: int) -> bool:
+        if not self._arena.recording_enabled:
+            return False
         return self._step_filter.is_step_profiled(step)
 
     def event_enabled(self, spec: TraceEventSpec, *, step: int | None = None) -> bool:
+        if not self._arena.recording_enabled:
+            return False
         if (
             _PROFILER_LEVEL_RANK[_required_profiler_level(spec)]
             > _PROFILER_LEVEL_RANK[self._level]
@@ -800,9 +849,12 @@ class TraceRecorder:
                 payload_fields_by_name_id=dict(self._payload_fields_by_name_id),
             )
 
-    def snapshot(self) -> ProfilerSnapshot:
+    def snapshot(self, *, since: TraceCursor | None = None) -> ProfilerSnapshot:
+        return self._snapshot(self._arena.snapshot(since=since))
+
+    def _snapshot(self, records: np.ndarray) -> ProfilerSnapshot:
         return {
-            "records": self._arena.snapshot(),
+            "records": records,
             "metadata": self.metadata,
             "process_name": self._process_name,
             "monotonic_to_epoch_offset_ns": self._clock_calibration.monotonic_to_epoch_offset_ns,
@@ -1312,6 +1364,14 @@ class TraceRecorder:
             ),
         )
 
+    def state_lock_span(
+        self, op_name: str, step: int, key: str, *, waiting: bool
+    ) -> AbstractContextManager[None]:
+        return self._span(
+            STATE_LOCK_WAIT if waiting else STATE_LOCK_HOLD,
+            payload=(self.intern(op_name), step, self.intern(key)),
+        )
+
     def local_step_node(
         self,
         *,
@@ -1358,6 +1418,26 @@ class TraceRecorder:
             ),
         )
 
+    def local_block_execute(
+        self,
+        *,
+        graph_id: str,
+        spmd_id: str,
+        op_name: str,
+        step: int,
+        execution_mode: str,
+    ) -> AbstractContextManager[None]:
+        return self._span(
+            USER_CALLABLE_EXECUTE,
+            payload=(
+                self.intern(graph_id),
+                self.intern(spmd_id),
+                self.intern(op_name),
+                step,
+                self.intern(execution_mode),
+            ),
+        )
+
     def user_callable_function_run(
         self,
         *,
@@ -1366,6 +1446,8 @@ class TraceRecorder:
         rank: int,
         execution_mode: str,
     ) -> AbstractContextManager[None]:
+        if not self.recording_enabled:
+            return nullcontext()
         return self._span(
             USER_CALLABLE_FUNCTION_RUN,
             payload=(
@@ -1387,11 +1469,13 @@ class TraceRecorder:
         attrs_json: str,
         start_ns: int,
         dur_ns: int,
+        expected_generation: int | None = None,
     ) -> None:
         self._slice(
             self._user_custom_spec(name=name, execution_mode=execution_mode),
             start_ns=start_ns,
             dur_ns=dur_ns,
+            expected_generation=expected_generation,
             payload=(
                 self.intern(op_name),
                 step,
@@ -1432,35 +1516,35 @@ class TraceRecorder:
         )
 
     def worker_process_submit(
-        self, *, callable_id: str, resource_id: int, pending_call_count: int
+        self, *, callable_id: str, pending_call_count: int
     ) -> AbstractContextManager[None]:
         return self._span(
             WORKER_PROCESS_CALL_SUBMIT,
-            payload=(self.intern(callable_id), resource_id, pending_call_count),
+            payload=(self.intern(callable_id), pending_call_count),
         )
 
     def worker_process_queue_wait(
-        self, *, callable_id: str, resource_id: int, pending_call_count: int
+        self, *, callable_id: str, pending_call_count: int
     ) -> AbstractAsyncContextManager[None]:
         return self._async_span(
             WORKER_PROCESS_CALL_QUEUE_WAIT,
-            payload=(self.intern(callable_id), resource_id, pending_call_count),
+            payload=(self.intern(callable_id), pending_call_count),
         )
 
     def worker_process_thread_run(
-        self, *, callable_id: str, resource_id: int
+        self, *, callable_id: str
     ) -> AbstractContextManager[None]:
         return self._span(
             WORKER_PROCESS_CALL_THREAD_RUN,
-            payload=(self.intern(callable_id), resource_id),
+            payload=(self.intern(callable_id),),
         )
 
     def worker_process_future_wait(
-        self, *, callable_id: str, resource_id: int, pending_call_count: int
+        self, *, callable_id: str, pending_call_count: int
     ) -> AbstractAsyncContextManager[None]:
         return self._async_span(
             WORKER_PROCESS_CALL_FUTURE_WAIT,
-            payload=(self.intern(callable_id), resource_id, pending_call_count),
+            payload=(self.intern(callable_id), pending_call_count),
         )
 
     def user_callable_snapshot_hook(
@@ -1838,6 +1922,7 @@ class TraceRecorder:
         carrier: TraceCarrier | None = None,
         payload: tuple[int, ...] = EMPTY_TRACE_PAYLOAD,
     ) -> None:
+        generation = self._arena.generation
         if self._skip_record(spec, payload):
             return
         active = self._root_carrier if carrier is None else carrier
@@ -1852,6 +1937,7 @@ class TraceRecorder:
             task_id=active.task_id,
             parent_task_id=active.parent_task_id,
             payload=payload,
+            expected_generation=generation,
         )
 
     @contextmanager
@@ -1865,24 +1951,28 @@ class TraceRecorder:
         if self._skip_record(spec, payload):
             yield
             return
+        generation = self._arena.generation
         active = self._root_carrier if carrier is None else carrier
         track_id, name_id = self._register_spec(spec)
         start = time.perf_counter_ns()
+        generation, record_index = self._arena.open_duration_record(
+            ts_ns=start,
+            track_id=track_id,
+            name_id=name_id,
+            flow_id=active.flow_id,
+            task_id=active.task_id,
+            parent_task_id=active.parent_task_id,
+            payload=payload,
+            expected_generation=generation,
+        )
         try:
             yield
         finally:
-            end = time.perf_counter_ns()
-            if not self._skip_record(spec, payload):
-                self._arena.append(
-                    kind=TraceEventKind.SLICE_BEGIN,
-                    ts_ns=start,
-                    dur_ns=end - start,
-                    track_id=track_id,
-                    name_id=name_id,
-                    flow_id=active.flow_id,
-                    task_id=active.task_id,
-                    parent_task_id=active.parent_task_id,
-                    payload=payload,
+            if record_index >= 0:
+                self._arena.complete_duration_record(
+                    record_index,
+                    time.perf_counter_ns() - start,
+                    expected_generation=generation,
                 )
 
     def _slice(
@@ -1891,6 +1981,7 @@ class TraceRecorder:
         *,
         start_ns: int,
         dur_ns: int,
+        expected_generation: int | None,
         carrier: TraceCarrier | None = None,
         payload: tuple[int, ...] = EMPTY_TRACE_PAYLOAD,
     ) -> None:
@@ -1900,6 +1991,7 @@ class TraceRecorder:
         track_id, name_id = self._register_spec(spec)
         self._arena.append(
             kind=TraceEventKind.SLICE_BEGIN,
+            expected_generation=expected_generation,
             ts_ns=start_ns,
             dur_ns=dur_ns,
             track_id=track_id,
@@ -1948,6 +2040,10 @@ class TraceRecorder:
             yield
 
     def _register_spec(self, spec: TraceEventSpec) -> tuple[int, int]:
+        # Publish only after payload validation. Metadata survives buffer clears.
+        cached = self._registered_specs.get(spec)
+        if cached is not None:
+            return cached
         track_id = self.intern(f"{self._process_name}/{spec.track}")
         name_id = self.intern(spec.name)
         with self._intern_lock:
@@ -1959,4 +2055,6 @@ class TraceRecorder:
                     f"trace payload schema mismatch for event={spec.name!r}: "
                     f"{existing!r} != {spec.payload_fields!r}"
                 )
-        return track_id, name_id
+            ids = (track_id, name_id)
+            self._registered_specs[spec] = ids
+            return ids

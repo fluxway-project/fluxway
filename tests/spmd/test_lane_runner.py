@@ -20,7 +20,6 @@ async def test_run_in_lane_managed_thread():
         return await runtime.submit(
             target,
             callable_id="test_lane_op",
-            resource_id=0,
             execution_lane=lane,
         )
 
@@ -92,7 +91,6 @@ async def test_run_in_lane_exception_propagation():
         return await runtime.submit(
             target,
             callable_id="test_err_op",
-            resource_id=0,
             execution_lane=lane,
         )
 

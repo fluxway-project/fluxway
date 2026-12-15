@@ -590,3 +590,70 @@ async def test_terminal_shortening_progresses_while_old_driver_rpc_waits():
         ("driver0", "admit", 10),
         ("driver0", "admit", 2),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("export_on_failure", [False, True])
+async def test_failure_and_cancellation_respect_export_on_failure(
+    tmp_path, export_on_failure
+):
+    from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
+
+    # 1. Failure path
+    fail_cfg = ProfilerConfig(
+        trace_dir=str(tmp_path),
+        run_id="fail-test",
+        export_on_failure=export_on_failure,
+    )
+    controller, handles, _, _ = harness(1)
+    controller._profiler_config = fail_cfg
+    controller._profiler_runtime = ProfilerRuntimeFactory.from_config(
+        fail_cfg, process_name="controller"
+    )
+    await controller.start()
+    handles["driver0"].request_drain.remote = AsyncMock(
+        side_effect=RuntimeError("boom")
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        await controller._reduce_drain_event(
+            DrainEvent(DrainEventKind.TERMINAL_OBSERVATION, 2)
+        )
+    assert (
+        await controller.state_machine.wait_until_terminal(2) is ControllerState.FAILED
+    )
+    if export_on_failure:
+        controller._finalize_runtime.assert_awaited_once_with(
+            export_profiler_trace=True,
+            best_effort_profiler_export=True,
+        )
+    else:
+        controller._finalize_runtime.assert_awaited_once_with(
+            export_profiler_trace=False
+        )
+
+    # 2. Cancellation path
+    cancel_cfg = ProfilerConfig(
+        trace_dir=str(tmp_path),
+        run_id="cancel-test",
+        export_on_failure=export_on_failure,
+    )
+    controller_cancel, _, _, _ = harness(1)
+    controller_cancel._profiler_config = cancel_cfg
+    controller_cancel._profiler_runtime = ProfilerRuntimeFactory.from_config(
+        cancel_cfg, process_name="controller"
+    )
+    await controller_cancel.start()
+    await controller_cancel._execution_lifecycle.cancel()
+    assert (
+        await controller_cancel.state_machine.wait_until_terminal(2)
+        is ControllerState.CANCELLED
+    )
+    if export_on_failure:
+        controller_cancel._finalize_runtime.assert_awaited_once_with(
+            export_profiler_trace=True,
+            best_effort_profiler_export=True,
+        )
+    else:
+        controller_cancel._finalize_runtime.assert_awaited_once_with(
+            export_profiler_trace=False
+        )

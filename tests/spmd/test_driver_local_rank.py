@@ -2,6 +2,7 @@ from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.graph.config import SPMDConfig
 from fluxway import OperatorSpec
 from fluxway.common.graph import compile_graph
+from fluxway.common.runtime.worker_env import WorkerEnvMode
 from fluxway.spmd.driver.driver import SPMDDriver
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 import pytest
@@ -114,9 +115,11 @@ async def test_start_workers_queries_node_ids_before_setup(monkeypatch):
     driver.executor.expected_node_ids = ["node-a", "node-a", "node-b"]
     fake_workers = [FakeWorker("node-a"), FakeWorker("node-a"), FakeWorker("node-b")]
     worker_iter = iter(fake_workers)
+    captured_opts: list[dict] = []
 
     class _FakeActorClass:
         def options(self, **kwargs):
+            captured_opts.append(kwargs)
             return self
 
         def remote(self, **kwargs):
@@ -127,6 +130,56 @@ async def test_start_workers_queries_node_ids_before_setup(monkeypatch):
         _FakeActorClass(),
     )
     await driver.executor.start_workers(driver.spmd_id, None, driver.controller_handle)
+
+    assert len(captured_opts) == 3
+    env0 = captured_opts[0]["runtime_env"]["env_vars"]
+    env1 = captured_opts[1]["runtime_env"]["env_vars"]
+    env2 = captured_opts[2]["runtime_env"]["env_vars"]
+    assert env0["FLUXWAY_RANK"] == "0"
+    assert env0["FLUXWAY_LOCAL_RANK"] == "0"
+    assert env0["FLUXWAY_LOCAL_WORLD_SIZE"] == "2"
+    assert env1["FLUXWAY_RANK"] == "1"
+    assert env1["FLUXWAY_LOCAL_RANK"] == "1"
+    assert env2["FLUXWAY_RANK"] == "2"
+    assert env2["FLUXWAY_LOCAL_RANK"] == "0"
+    assert env2["FLUXWAY_NODE_RANK"] == "1"
+    assert "LOCAL_RANK" not in env0
+
+    # Verify TORCH_COMPAT mode injects PyTorch/Triton env vars while preserving explicit user overrides.
+    driver_compat = _make_driver()
+    driver_compat.config.worker_env_mode = WorkerEnvMode.TORCH_COMPAT
+    driver_compat.executor._runtime_env = {
+        "env_vars": {"RANK": "99", "CUSTOM_FLAG": "1"}
+    }
+    driver_compat.executor.worker_bundle_indices = [0, 1]
+    driver_compat.executor.expected_node_ids = ["node-a", "node-a"]
+    compat_workers = [FakeWorker("node-a"), FakeWorker("node-a")]
+    compat_iter = iter(compat_workers)
+    compat_opts: list[dict] = []
+
+    class _CompatActorClass:
+        def options(self, **kwargs):
+            compat_opts.append(kwargs)
+            return self
+
+        def remote(self, **kwargs):
+            return next(compat_iter)
+
+    monkeypatch.setattr(
+        "fluxway.spmd.driver.executor.ray_executor.SPMDWorker",
+        _CompatActorClass(),
+    )
+    await driver_compat.executor.start_workers(
+        driver_compat.spmd_id, None, driver_compat.controller_handle
+    )
+    c_env0 = compat_opts[0]["runtime_env"]["env_vars"]
+    c_env1 = compat_opts[1]["runtime_env"]["env_vars"]
+    assert c_env0["LOCAL_RANK"] == "0"
+    assert c_env1["LOCAL_RANK"] == "1"
+    assert c_env0["WORLD_SIZE"] == "2"
+    assert c_env0["LOCAL_WORLD_SIZE"] == "2"
+    assert c_env0["RANK"] == "99"  # explicit user override preserved
+    assert c_env0["CUSTOM_FLAG"] == "1"
 
     assert fake_workers[0].setup_calls == [
         {
@@ -169,7 +222,17 @@ def test_worker_find_free_port_real():
     assert 1024 <= port <= 65535
 
 
-def test_worker_find_free_port_candidate_iteration(monkeypatch):
+@pytest.fixture
+def occupied_port():
+    import socket
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        yield listener.getsockname()
+
+
+def test_worker_find_free_port_candidate_iteration(monkeypatch, occupied_port):
     import socket
     from fluxway.spmd.worker.worker import SPMDWorker
 
@@ -178,7 +241,7 @@ def test_worker_find_free_port_candidate_iteration(monkeypatch):
     worker = worker_cls.__new__(worker_cls)
 
     candidates = [
-        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 1)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", occupied_port),
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0)),
     ]
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: candidates)
@@ -187,7 +250,7 @@ def test_worker_find_free_port_candidate_iteration(monkeypatch):
     assert 1024 <= port <= 65535
 
 
-def test_worker_find_free_port_all_fail_raises(monkeypatch):
+def test_worker_find_free_port_all_fail_raises(monkeypatch, occupied_port):
     import socket
     from fluxway.spmd.worker.worker import SPMDWorker
 
@@ -196,7 +259,7 @@ def test_worker_find_free_port_all_fail_raises(monkeypatch):
     worker = worker_cls.__new__(worker_cls)
 
     candidates = [
-        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 1)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", occupied_port),
     ]
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: candidates)
     with pytest.raises(OSError):

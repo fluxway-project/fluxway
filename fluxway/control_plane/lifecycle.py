@@ -368,9 +368,23 @@ class ExecutionLifecycle:
             logger.exception("Terminal component notification failed")
             errors.append(error)
         try:
-            await controller._finalize_runtime(
-                export_profiler_trace=state is ControllerState.COMPLETING
+            current_state = controller.state_machine.state
+            profiler_config = getattr(controller, "_profiler_config", None)
+            export_on_failure = getattr(
+                profiler_config, "export_on_failure", False
+            ) is True and current_state in (
+                ControllerState.FAILING,
+                ControllerState.CANCELLING,
             )
+            if current_state is ControllerState.COMPLETING:
+                await controller._finalize_runtime(export_profiler_trace=True)
+            elif export_on_failure:
+                await controller._finalize_runtime(
+                    export_profiler_trace=True,
+                    best_effort_profiler_export=True,
+                )
+            else:
+                await controller._finalize_runtime(export_profiler_trace=False)
         except Exception as error:
             logger.exception("Terminal resource finalization failed")
             errors.append(error)

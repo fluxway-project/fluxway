@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable, Sequence
+from pathlib import Path
 from typing import Any, Literal, TYPE_CHECKING
 from fluxway.common.types import (
     Graph,
@@ -17,7 +20,9 @@ from fluxway.placement import (
 from fluxway.control_plane.controller import ControllerActor
 
 if TYPE_CHECKING:
+    from fluxway.profiler.analysis import ParsedTrace, TraceAnalysisReport
     from fluxway.profiler.config import ProfilerConfig
+    from fluxway.profiler.session import _ProfileExecutionContext
 
 
 class GraphExecution:
@@ -95,6 +100,140 @@ class GraphExecution:
             if self._completion_task is not None and not self._completion_task.done():
                 self._completion_task.cancel()
 
+    async def is_profiler_recording_enabled(self) -> bool:
+        return bool(await self._controller.is_profiler_recording_enabled.remote())
+
+    async def _begin_profiler_window(self, *, clear_buffer: bool) -> None:
+        await self._controller.set_profiler_recording.remote(
+            True, clear_buffer=clear_buffer, begin_window=True
+        )
+
+    async def _finish_profiler_window(
+        self,
+        *,
+        stop_recording_on_exit: bool | None,
+        capture: bool,
+        output_path: Path | None,
+    ) -> ParsedTrace | None:
+        return await self._controller.finish_profiler_window.remote(
+            stop_recording_on_exit=stop_recording_on_exit,
+            capture=capture,
+            output_path=None if output_path is None else str(output_path),
+        )
+
+    async def start_profiler_recording(self, *, clear_buffer: bool = False) -> int:
+        """Enable profiler recording across controller, drivers, and workers."""
+        return int(
+            await self._controller.set_profiler_recording.remote(
+                True, clear_buffer=clear_buffer
+            )
+        )
+
+    async def stop_profiler_recording(self) -> int:
+        """Pause profiler recording across controller, drivers, and workers."""
+        return int(
+            await self._controller.set_profiler_recording.remote(
+                False, clear_buffer=False
+            )
+        )
+
+    async def export_profiler_trace(self, path: str | Path) -> Path:
+        """Capture and export the current profiler trace to ``path``."""
+        written = await self._controller.export_profiler_trace.remote(str(path))
+        return Path(written)
+
+    async def capture_profiler_trace(
+        self, *, output_path: str | Path | None = None
+    ) -> ParsedTrace:
+        """Capture and decode the current profiler trace in memory."""
+        return await self._controller.capture_parsed_profiler_trace.remote(
+            output_path=None if output_path is None else str(output_path)
+        )
+
+    async def analyze_profiler_trace(
+        self,
+        *,
+        output_path: str | Path | None = None,
+        skip_steps: int = 0,
+        start_step: int | None = None,
+        end_step: int | None = None,
+        steps: Iterable[int] | None = None,
+        start_ns: int | None = None,
+        end_ns: int | None = None,
+        start_ms: float | None = None,
+        end_ms: float | None = None,
+        scope: str | None = None,
+        spmd_id: str | None = None,
+        rank: int | None = None,
+        overlap_pairs: Sequence[tuple[str, str]] | None = None,
+        min_hol_wait_ns: int = 100_000,
+    ) -> TraceAnalysisReport:
+        """Capture and analyze the current execution trace (optionally filtered)."""
+        from fluxway.profiler.analysis import TraceAnalysisFilter, analyze_trace
+
+        analysis_filter = TraceAnalysisFilter.create(
+            skip_steps=skip_steps,
+            start_step=start_step,
+            end_step=end_step,
+            steps=steps,
+            start_ns=start_ns,
+            end_ns=end_ns,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            scope=scope,
+            spmd_id=spmd_id,
+            rank=rank,
+            overlap_pairs=overlap_pairs,
+            min_hol_wait_ns=min_hol_wait_ns,
+        )
+        trace = await self.capture_profiler_trace(output_path=output_path)
+        return await asyncio.to_thread(
+            analyze_trace, trace, analysis_filter=analysis_filter
+        )
+
+    def profile(
+        self,
+        *,
+        clear_buffer: bool = False,
+        stop_recording_on_exit: bool | None = None,
+        output_path: str | Path | None = None,
+        skip_steps: int = 0,
+        start_step: int | None = None,
+        end_step: int | None = None,
+        steps: Iterable[int] | None = None,
+        start_ns: int | None = None,
+        end_ns: int | None = None,
+        start_ms: float | None = None,
+        end_ms: float | None = None,
+        scope: str | None = None,
+        spmd_id: str | None = None,
+        rank: int | None = None,
+        overlap_pairs: Sequence[tuple[str, str]] | None = None,
+        min_hol_wait_ns: int = 100_000,
+    ) -> _ProfileExecutionContext:
+        """Return an async context manager profiling and analyzing one live window."""
+        from fluxway.profiler.session import profile_execution
+
+        return profile_execution(
+            self,
+            clear_buffer=clear_buffer,
+            stop_recording_on_exit=stop_recording_on_exit,
+            output_path=output_path,
+            skip_steps=skip_steps,
+            start_step=start_step,
+            end_step=end_step,
+            steps=steps,
+            start_ns=start_ns,
+            end_ns=end_ns,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            scope=scope,
+            spmd_id=spmd_id,
+            rank=rank,
+            overlap_pairs=overlap_pairs,
+            min_hol_wait_ns=min_hol_wait_ns,
+        )
+
 
 async def start(
     graph: Graph,
@@ -110,7 +249,7 @@ async def start(
     restore_options: RestoreOptions | None = None,
     runtime_env: dict[str, Any] | None = None,
     transport_config: dict[str, str] | None = None,
-    profiler_config: "ProfilerConfig | None" = None,
+    profiler_config: ProfilerConfig | None = None,
 ) -> GraphExecution:
     """
     Start a Graph execution.

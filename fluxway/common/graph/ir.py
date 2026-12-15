@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from fluxway.common.core.frozen_mapping import freeze_mapping
+from fluxway.common.graph.diagnostics import GraphCompileDiagnostic
 from fluxway.common.graph.execution_layout import ExecutionLayout
-from fluxway.common.graph.policy import ArgumentType
+from fluxway.common.graph.policy import ArgumentType, GraphExecutionMode
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.graph.transfer import TransferRelation, UnitRouting
 from fluxway.common.tensor.mesh import DeviceMesh
@@ -596,6 +597,24 @@ class SPMDGraphView:
     def world_size(self) -> int:
         return self.declaration.world_size
 
+    def state_lock_orders(self) -> dict[str, tuple[str, ...]]:
+        """Expand instance-wide locks over this generation's named resources.
+
+        Keep declarations stable across graph appends. Both diagnostics and
+        worker plans use the same sorted keys, including the instance key.
+        """
+        orders = {op.key.op_id: op.spec.shard_lock_order for op in self.operators}
+        resources: dict[str, set[str]] = {}
+        for keys in orders.values():
+            if keys and ":" in keys[0]:
+                scope = keys[0].partition(":")[0]
+                resources.setdefault(scope, set()).update(keys)
+        expanded = {scope: (scope, *sorted(keys)) for scope, keys in resources.items()}
+        for name, keys in orders.items():
+            if keys and keys[0] in expanded:
+                orders[name] = expanded[keys[0]]
+        return orders
+
     def operator(self, op_id: str) -> CompiledOperator:
         try:
             return self._operators_by_id[op_id]
@@ -645,10 +664,23 @@ class CompiledGraph:
         repr=False,
         compare=False,
     )
+    diagnostics: tuple[GraphCompileDiagnostic, ...] = ()
+    execution_mode: GraphExecutionMode = GraphExecutionMode.PIPELINED
 
     def __post_init__(self) -> None:
         if not self.graph_id:
             raise ValueError("CompiledGraph requires a non-empty graph_id.")
+        if not isinstance(self.execution_mode, GraphExecutionMode):
+            raise TypeError(
+                "CompiledGraph.execution_mode must be a GraphExecutionMode, "
+                f"got {type(self.execution_mode).__name__}."
+            )
+        if not isinstance(self.diagnostics, tuple) or any(
+            not isinstance(item, GraphCompileDiagnostic) for item in self.diagnostics
+        ):
+            raise TypeError(
+                "CompiledGraph.diagnostics must be a tuple of GraphCompileDiagnostic."
+            )
         if self.generation < 0:
             raise ValueError("CompiledGraph generation must be non-negative.")
         spmds = {spmd.spmd_id: spmd for spmd in self.spmds}
@@ -723,12 +755,15 @@ class CompiledGraph:
         logical_tensors: Sequence[CompiledLogicalTensor],
         spmds: Sequence[SPMDGraphView],
         dependencies: Sequence[CompiledDependency],
+        diagnostics: Sequence[GraphCompileDiagnostic] = (),
+        execution_mode: GraphExecutionMode = GraphExecutionMode.PIPELINED,
         _spmds_by_id: Mapping[str, SPMDGraphView] | None = None,
         _logical_tensors_by_tuuid: Mapping[int, CompiledLogicalTensor] | None = None,
     ) -> CompiledGraph:
         canonical_logical_tensors = tuple(logical_tensors)
         canonical_spmds = tuple(spmds)
         canonical_dependencies = tuple(dependencies)
+        canonical_diagnostics = tuple(diagnostics)
 
         spmds_map = (
             freeze_mapping(_spmds_by_id)
@@ -749,6 +784,8 @@ class CompiledGraph:
             logical_tensors=canonical_logical_tensors,
             spmds=canonical_spmds,
             dependencies=canonical_dependencies,
+            diagnostics=canonical_diagnostics,
+            execution_mode=execution_mode,
             _spmds_by_id=spmds_map,
             _logical_tensors_by_tuuid=logical_tensors_map,
         )

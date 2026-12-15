@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 from math import prod
+import sys
+import threading
 from typing import Any
 
 import numpy as np
 
-from fluxway.common.coherence.allocation import AllocationDescriptor, AllocationIdentity
+from fluxway.common.coherence.allocation import AllocationDescriptor
 from fluxway.common.coherence.types import PhysicalMutability
-from fluxway.common.tensor.backend.base import TensorBackend, _unwrap_ragged
+from fluxway.common.tensor.backend.base import (
+    TensorBackend,
+    _unwrap_ragged,
+    jax_allocation_descriptor,
+)
 from fluxway.common.tensor.dlpack import (
     DLPackObject,
-    _is_torch_tensor,
     ensure_dlpack_compatible_ndarray,
-    torch_cpu_tensor_to_numpy_zerocopy,
+    is_torch_tensor,
+    prepare_torch_for_dlpack,
 )
 from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.tensor.protocol import is_transport_tensor
@@ -31,6 +37,12 @@ class JaxBackend(TensorBackend):
         self._jax = jax
         self._jax_backend = backend
         self._enable_x64 = jax.enable_x64
+        _register_jax_view_pytree()
+        from fluxway.common.tensor.transport_tensor import (
+            register_transport_tensor_jax_pytree,
+        )
+
+        register_transport_tensor_jax_pytree()
 
     def _x64_scope(self):
         return self._enable_x64()
@@ -38,6 +50,10 @@ class JaxBackend(TensorBackend):
     def _resolve_device(self, device: str | None) -> Any:
         if device is None:
             return None
+        # A concrete device in the active JAX context disambiguates a platform.
+        preferred = self._jax.config.jax_default_device
+        if isinstance(preferred, self._jax.Device) and preferred.platform == device:
+            return preferred
         devices = self._jax.devices(device)
         if len(devices) != 1:
             raise ValueError(
@@ -55,19 +71,7 @@ class JaxBackend(TensorBackend):
     def allocation_descriptor(self, value: Any) -> AllocationDescriptor:
         if not isinstance(value, self._jax.Array):
             return super().allocation_descriptor(value)
-        pointer = value.unsafe_buffer_pointer()
-        nbytes = value.nbytes
-        return AllocationDescriptor(
-            AllocationIdentity(
-                "jax",
-                str(value.device),
-                pointer,
-                nbytes,
-                pointer,
-                nbytes,
-            ),
-            value,
-        )
+        return jax_allocation_descriptor(value)
 
     def readonly_view(self, value: Any) -> Any:
         if not isinstance(value, self._jax.Array):
@@ -83,7 +87,7 @@ class JaxBackend(TensorBackend):
 
     def requires_static_shapes(self) -> bool:
         # JaxBackend always traces through ``jax.jit``; capacity
-        # bucketing is required to retention recompilation rate bounded.
+        # bucketing is required to keep recompilation rate bounded.
         return True
 
     def asarray(
@@ -92,21 +96,11 @@ class JaxBackend(TensorBackend):
         resolved_device = self._resolve_device(device)
 
         coherent_readonly = is_transport_tensor(x) and x.is_readonly
-        if coherent_readonly and isinstance(x._payload.values, self._jax.Array):
-            jax_val = x._payload.values
-            if resolved_device is not None and jax_val.device != resolved_device:
-                if copy is False:
-                    raise ValueError(
-                        "JaxBackend.asarray(copy=False) cannot change device domains."
-                    )
-                with self._x64_scope():
-                    return self._jax.device_put(jax_val, resolved_device)
-            if copy is True:
-                with self._x64_scope():
-                    return self._jnp.array(jax_val, copy=True)
-            return jax_val
         if coherent_readonly:
-            if x.physical_mutability is PhysicalMutability.PROVEN_WRITABLE:
+            payload_values = x.payload.values
+            if isinstance(payload_values, self._jax.Array):
+                x = payload_values
+            elif x.physical_mutability is PhysicalMutability.PROVEN_WRITABLE:
                 x = x.dlpack_values_for_consumer()
             elif copy is False:
                 x.dlpack_values_for_consumer()
@@ -165,11 +159,8 @@ class JaxBackend(TensorBackend):
                 return self._jnp.asarray(x, device=resolved_device)
             if isinstance(x, np.ndarray):
                 x = ensure_dlpack_compatible_ndarray(x)
-            elif _is_torch_tensor(x):
-                if getattr(x, "requires_grad", False):
-                    x = x.detach()
-                if not DTypeRegistry.resolve(x.dtype).torch_native_dlpack:
-                    x = torch_cpu_tensor_to_numpy_zerocopy(x)
+            elif is_torch_tensor(x):
+                x = prepare_torch_for_dlpack(x, operation="JAX DLPack import")
             if hasattr(x, "__dlpack__"):
                 return self._jax.dlpack.from_dlpack(
                     x, device=resolved_device, copy=copy
@@ -195,28 +186,49 @@ class JaxBackend(TensorBackend):
 
     def tensor(self, data: Any, dtype: Any = None, device: str | None = None) -> Any:
         with self._x64_scope():
-            return self._jnp.array(data, dtype=self.resolve_dtype(dtype))
+            return self._jnp.array(
+                data,
+                dtype=self.resolve_dtype(dtype),
+                device=self._resolve_device(device),
+            )
 
     def as_tensor(self, data: Any, dtype: Any = None, device: str | None = None) -> Any:
         with self._x64_scope():
-            return self._jnp.asarray(data, dtype=self.resolve_dtype(dtype))
+            return self._jnp.asarray(
+                data,
+                dtype=self.resolve_dtype(dtype),
+                device=self._resolve_device(device),
+            )
 
     def to_numpy(self, tensor: Any) -> Any:
         return ensure_dlpack_compatible_ndarray(np.array(tensor))
 
     def zeros(self, shape: Any, dtype: Any = None, device: str | None = None) -> Any:
         with self._x64_scope():
-            return self._jnp.zeros(shape, dtype=self.resolve_dtype(dtype))
+            return self._jnp.zeros(
+                shape,
+                dtype=self.resolve_dtype(dtype),
+                device=self._resolve_device(device),
+            )
 
     def ones(self, shape: Any, dtype: Any = None, device: str | None = None) -> Any:
         with self._x64_scope():
-            return self._jnp.ones(shape, dtype=self.resolve_dtype(dtype))
+            return self._jnp.ones(
+                shape,
+                dtype=self.resolve_dtype(dtype),
+                device=self._resolve_device(device),
+            )
 
     def full(
         self, shape: Any, fill_value: Any, dtype: Any = None, device: str | None = None
     ) -> Any:
         with self._x64_scope():
-            return self._jnp.full(shape, fill_value, dtype=self.resolve_dtype(dtype))
+            return self._jnp.full(
+                shape,
+                fill_value,
+                dtype=self.resolve_dtype(dtype),
+                device=self._resolve_device(device),
+            )
 
     def arange(
         self,
@@ -227,7 +239,13 @@ class JaxBackend(TensorBackend):
         device: str | None = None,
     ) -> Any:
         with self._x64_scope():
-            return self._jnp.arange(start, end, step, dtype=self.resolve_dtype(dtype))
+            return self._jnp.arange(
+                start,
+                end,
+                step,
+                dtype=self.resolve_dtype(dtype),
+                device=self._resolve_device(device),
+            )
 
     def cat(self, tensors: list[Any], dim: int = 0) -> Any:
         with self._x64_scope():
@@ -458,16 +476,10 @@ class JaxBackend(TensorBackend):
     def from_dlpack(self, dlpack_capsule: Any) -> Any:
         if isinstance(dlpack_capsule, np.ndarray):
             capsule_obj: Any = ensure_dlpack_compatible_ndarray(dlpack_capsule)
-        elif _is_torch_tensor(dlpack_capsule):
-            detached = (
-                dlpack_capsule.detach()
-                if getattr(dlpack_capsule, "requires_grad", False)
-                else dlpack_capsule
+        elif is_torch_tensor(dlpack_capsule):
+            capsule_obj = prepare_torch_for_dlpack(
+                dlpack_capsule, operation="JAX DLPack import"
             )
-            if not DTypeRegistry.resolve(detached.dtype).torch_native_dlpack:
-                capsule_obj = torch_cpu_tensor_to_numpy_zerocopy(detached)
-            else:
-                capsule_obj = detached
         elif hasattr(dlpack_capsule, "__dlpack__"):
             capsule_obj = dlpack_capsule
         else:
@@ -499,16 +511,19 @@ def _reconstruct_jax_array(np_array):
 class JAXViewWrapper:
     def __init__(self, arr, slices):
         self.arr = arr
-        self.slices = slices  # int, slice, or tuple
+        # Normalize integer prefix lengths to explicit slice(0, n, 1) so
+        # __array_interface__, __jax_array__, __dlpack__, and __getitem__ agree.
+        self.slices = slice(0, slices, 1) if isinstance(slices, int) else slices
         desc = {
             "shape": self.arr.shape,
             "strides": None,
-            "data": (0, False),
+            "data": (0, True),
             "typestr": self.arr.dtype.str,
         }
         self._apply_slicing(desc)
         self._shape = desc["shape"]
         self._dtype = self.arr.dtype
+        _register_jax_view_pytree()
 
     @property
     def shape(self):
@@ -552,7 +567,7 @@ class JAXViewWrapper:
             desc = {
                 "shape": self.arr.shape,
                 "typestr": self.arr.dtype.str,
-                "data": (self.arr.unsafe_buffer_pointer(), False),
+                "data": (self.arr.unsafe_buffer_pointer(), True),
                 "version": 3,
             }
         else:
@@ -607,9 +622,7 @@ class JAXViewWrapper:
                 st *= d
             strides = tuple(reversed(strides))
 
-        if isinstance(self.slices, int):
-            key = (slice(0, self.slices, 1),)
-        elif isinstance(self.slices, slice):
+        if isinstance(self.slices, slice):
             key = (self.slices,)
         elif isinstance(self.slices, tuple | list):
             key = tuple(self.slices)
@@ -668,16 +681,29 @@ class JAXViewWrapper:
         desc["strides"] = tuple(new_strides)
 
         ptr, readonly = desc["data"]
-        desc["data"] = (ptr + ptr_offset, False)  # Force writeable as per previous hack
+        desc["data"] = (ptr + ptr_offset, readonly)
 
 
-try:
-    import jax
+_JAX_VIEW_PYTREE_REGISTERED = False
+_JAX_VIEW_PYTREE_LOCK = threading.Lock()
 
-    jax.tree_util.register_pytree_node(
-        JAXViewWrapper,
-        lambda w: ((w.arr,), w.slices),
-        lambda slices, arr_tuple: JAXViewWrapper(arr_tuple[0], slices),
-    )
-except ImportError:
-    pass
+
+def _register_jax_view_pytree() -> None:
+    global _JAX_VIEW_PYTREE_REGISTERED
+    if _JAX_VIEW_PYTREE_REGISTERED:
+        return
+    with _JAX_VIEW_PYTREE_LOCK:
+        if _JAX_VIEW_PYTREE_REGISTERED:
+            return
+        jax = sys.modules.get("jax")
+        if jax is None:
+            return
+        jax.tree_util.register_pytree_node(
+            JAXViewWrapper,
+            lambda w: ((w.arr,), w.slices),
+            lambda slices, arr_tuple: JAXViewWrapper(arr_tuple[0], slices),
+        )
+        _JAX_VIEW_PYTREE_REGISTERED = True
+
+
+_register_jax_view_pytree()

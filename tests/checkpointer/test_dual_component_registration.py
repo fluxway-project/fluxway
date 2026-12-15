@@ -1,5 +1,4 @@
 import pytest
-import jax.numpy as jnp
 
 from fluxway.common.types.checkpoint import (
     CheckpointCommitPermit,
@@ -13,6 +12,9 @@ from fluxway.control_plane.checkpointer import (
 )
 from fluxway.control_plane.checkpointer.component import CheckpointComponentRegistry
 from fluxway.spmd.worker.checkpoint import WorkerCheckpointCoordinator
+
+jnp = pytest.importorskip("jax.numpy")
+pytest.importorskip("orbax")
 
 
 class _Owner:

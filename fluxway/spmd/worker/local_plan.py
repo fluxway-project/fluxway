@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from enum import IntEnum
 import inspect
+from itertools import pairwise
 from typing import Any, Protocol
 
 from fluxway.spmd.worker.user_callable_executor import (
@@ -32,7 +34,7 @@ class LocalStepNodeKind(IntEnum):
 class LocalStepPlan:
     node_kinds: tuple[int, ...]
     callable_ids: tuple[str, ...]
-    resource_ids: tuple[int, ...]
+    lock_keys: tuple[tuple[str, ...], ...]
     dependency_offsets: tuple[int, ...]
     dependencies: tuple[int, ...]
     result_node: int
@@ -42,14 +44,14 @@ class LocalStepPlan:
         self,
         node_kinds: Sequence[int],
         callable_ids: Sequence[str],
-        resource_ids: Sequence[int],
+        lock_keys: Sequence[tuple[str, ...]],
         dependency_offsets: Sequence[int],
         dependencies: Sequence[int],
         result_node: int,
     ) -> None:
         object.__setattr__(self, "node_kinds", tuple(node_kinds))
         object.__setattr__(self, "callable_ids", tuple(callable_ids))
-        object.__setattr__(self, "resource_ids", tuple(resource_ids))
+        object.__setattr__(self, "lock_keys", tuple(lock_keys))
         object.__setattr__(self, "dependency_offsets", tuple(dependency_offsets))
         object.__setattr__(self, "dependencies", tuple(dependencies))
         object.__setattr__(self, "result_node", result_node)
@@ -57,13 +59,15 @@ class LocalStepPlan:
         object.__setattr__(self, "_serial_chain", self._derive_serial_chain())
 
     @classmethod
-    def single_call(cls, callable_id: str, *, resource_id: int = 0) -> LocalStepPlan:
+    def single_call(
+        cls, callable_id: str, *, lock_keys: tuple[str, ...] = ()
+    ) -> LocalStepPlan:
         if not callable_id:
             raise ValueError("callable_id must be non-empty.")
         return cls(
             node_kinds=(int(LocalStepNodeKind.CALL),),
             callable_ids=(callable_id,),
-            resource_ids=(resource_id,),
+            lock_keys=(lock_keys,),
             dependency_offsets=(0, 0),
             dependencies=(),
             result_node=0,
@@ -75,8 +79,15 @@ class LocalStepPlan:
             raise ValueError("LocalStepPlan must contain at least one node.")
         if len(self.callable_ids) != node_count:
             raise ValueError("callable_ids length must match node_kinds length.")
-        if len(self.resource_ids) != node_count:
-            raise ValueError("resource_ids length must match node_kinds length.")
+        if len(self.lock_keys) != node_count:
+            raise ValueError("lock_keys length must match node_kinds length.")
+        for keys in self.lock_keys:
+            if not isinstance(keys, tuple) or any(
+                not isinstance(key, str) or not key for key in keys
+            ):
+                raise ValueError("Each node requires a tuple of nonempty lock keys.")
+            if any(left >= right for left, right in pairwise(keys)):
+                raise ValueError("Lock keys must be strictly increasing.")
         if len(self.dependency_offsets) != node_count + 1:
             raise ValueError("dependency_offsets length must be node_count + 1.")
         if self.dependency_offsets[0] != 0:
@@ -164,7 +175,6 @@ class LocalCallableRegistry(Protocol):
         self,
         kind: LocalStepNodeKind,
         callable_id: str,
-        resource_id: int,
         step_context: LocalStepContext,
     ) -> LocalNodeSpec: ...
 
@@ -177,7 +187,6 @@ class MappingCallableRegistry:
         self,
         kind: LocalStepNodeKind,
         callable_id: str,
-        resource_id: int,
         step_context: LocalStepContext = LocalStepContext(),
     ) -> LocalNodeSpec:
         del step_context
@@ -186,7 +195,7 @@ class MappingCallableRegistry:
             raise KeyError(f"Unknown local callable_id {callable_id!r}.")
         user_factory = None
         if kind is LocalStepNodeKind.CALL:
-            user_factory = self._user_callable_factory(callable_id, fn, resource_id)
+            user_factory = self._user_callable_factory(callable_id, fn)
         return LocalNodeSpec(
             callable_id=callable_id,
             fn=fn,
@@ -197,7 +206,6 @@ class MappingCallableRegistry:
         self,
         callable_id: str,
         fn: Callable[..., Any],
-        resource_id: int,
     ) -> Callable[[tuple[Any, ...]], UserCallableSpec]:
         operator_is_coroutine_function = inspect.iscoroutinefunction(fn)
 
@@ -210,7 +218,6 @@ class MappingCallableRegistry:
             return UserCallableSpec(
                 callable_id=callable_id,
                 fn=call_with_dependencies,
-                resource_id=resource_id,
                 operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
                 operator_is_coroutine_function=operator_is_coroutine_function,
             )
@@ -219,11 +226,24 @@ class MappingCallableRegistry:
 
 
 class LocalStepPlanExecutor:
-    def __init__(self, user_callable_executor: UserCallableExecutor) -> None:
+    def __init__(
+        self,
+        user_callable_executor: UserCallableExecutor,
+        *,
+        state_lock_span: Callable[..., Any] | None = None,
+    ) -> None:
+        self._state_lock_span = state_lock_span
         self._active_tasks: set[asyncio.Task[Any]] = set()
         self._active_executions: set[asyncio.Task[Any]] = set()
         self._user_callable_executor = user_callable_executor
-        self._resource_locks: dict[int, asyncio.Lock] = {}
+        self._resource_locks: dict[str, asyncio.Lock] = {}
+
+    def install_instrumentation(
+        self, executor: UserCallableExecutor, state_lock_span: Callable[..., Any]
+    ) -> None:
+        """Update future calls in place, retaining active tasks and resource locks."""
+        self._user_callable_executor = executor
+        self._state_lock_span = state_lock_span
 
     async def execute(
         self,
@@ -304,37 +324,55 @@ class LocalStepPlanExecutor:
     ) -> None:
         dependency_indexes = plan.dependencies_for(node_index)
         kind = LocalStepNodeKind(plan.node_kinds[node_index])
-        resource_id = plan.resource_ids[node_index]
-        spec = registry.spec_for(
-            kind,
-            plan.callable_ids[node_index],
-            resource_id,
-            step_context,
-        )
-        dependency_results = tuple(node_results[index] for index in dependency_indexes)
-        lock = self._lock_for(resource_id)
-        if lock is None:
-            node_results[node_index] = await self._execute_node(
-                kind,
-                spec,
-                dependency_results,
-            )
+        keys = plan.lock_keys[node_index]
+        spec = registry.spec_for(kind, plan.callable_ids[node_index], step_context)
+        inputs = tuple(node_results[index] for index in dependency_indexes)
+        if not keys:
+            node_results[node_index] = await self._execute_node(kind, spec, inputs)
             return
-        async with lock:
-            node_results[node_index] = await self._execute_node(
-                kind,
-                spec,
-                dependency_results,
-            )
+        trace = self._state_lock_span if kind is LocalStepNodeKind.CALL else None
+        if len(keys) > 1:
+            async with AsyncExitStack() as stack:
+                for key in keys:
+                    await stack.enter_async_context(
+                        self._guard(key, trace, step_context)
+                    )
+                node_results[node_index] = await self._execute_node(kind, spec, inputs)
+            return
+        async with self._guard(keys[0], trace, step_context):
+            node_results[node_index] = await self._execute_node(kind, spec, inputs)
 
-    def _lock_for(self, resource_id: int) -> asyncio.Lock | None:
-        if resource_id < 0:
-            return None
-        lock = self._resource_locks.get(resource_id)
+    def _guard(
+        self,
+        key: str,
+        trace: Callable[..., Any] | None,
+        context: LocalStepContext,
+    ) -> Any:
+        lock = self._resource_locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
-            self._resource_locks[resource_id] = lock
-        return lock
+            self._resource_locks[key] = lock
+        if trace is None:
+            return lock
+        return self._traced_lock(lock, trace, context, key)
+
+    @staticmethod
+    @asynccontextmanager
+    async def _traced_lock(
+        lock: asyncio.Lock,
+        trace: Callable[..., Any],
+        context: LocalStepContext,
+        key: str,
+    ) -> AsyncGenerator[None, None]:
+        args = (context.op_name, context.step, key)
+        is_contended = lock.locked() or bool(getattr(lock, "_waiters", None))
+        with trace(*args, waiting=True) if is_contended else nullcontext():
+            await lock.acquire()
+        try:
+            with trace(*args, waiting=False):
+                yield
+        finally:
+            lock.release()
 
     async def _execute_node(
         self,

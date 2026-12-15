@@ -1,4 +1,8 @@
+import asyncio
+from concurrent.futures import Future
 import logging
+import sys
+import threading
 from enum import Enum, auto
 from typing import Any, ClassVar, Optional, Protocol
 
@@ -16,7 +20,13 @@ from fluxway.common.coherence.types import (
 )
 
 from fluxway.common.tensor.backend import get_backend
-from fluxway.common.tensor.dlpack import force_writable
+from fluxway.common.tensor.cuda_lease import (
+    CudaStreamLeaseReleaser,
+    record_cuda_stream_event,
+    torch_cuda_stream,
+)
+from fluxway.common.tensor.dlpack import force_writable, is_jax_array, is_torch_tensor
+from fluxway.common.tensor.dtype import is_gpu_device_type
 from fluxway.common.tensor.index_descriptor import (
     ContinuousIndex,
     IndexDescriptor,
@@ -63,14 +73,15 @@ class _ConsumerLeaseReservationRef(Protocol):
 
 
 class TensorConsumerLease:
-    __slots__ = ("_lease", "_tensor", "_released")
+    __slots__ = ("_lease", "_tensor", "_released", "_deferred_release_scheduled")
 
     def __init__(self, tensor: "TransportTensor", lease: Any) -> None:
         self._tensor = tensor
         self._lease = lease
         self._released = False
+        self._deferred_release_scheduled = False
 
-    def release(self) -> None:
+    def _release_now(self) -> None:
         if self._released:
             raise CoherenceStateTransitionError(
                 "tensor consumer lease was already released."
@@ -78,6 +89,55 @@ class TensorConsumerLease:
         self._released = True
         self._lease.release()
         self._tensor._release_consumer_lease()
+
+    def release(self) -> None:
+        if self._released or self._deferred_release_scheduled:
+            raise CoherenceStateTransitionError(
+                "tensor consumer lease was already released or scheduled for CUDA release."
+            )
+        self._release_now()
+
+    def _resolve_stream_event(self, stream: Any | None) -> Any | None:
+        if stream is not None:
+            return record_cuda_stream_event(stream)
+        raw_values = self._tensor._payload.values
+        current = torch_cuda_stream(raw_values)
+        if current is not None:
+            return record_cuda_stream_event(current)
+        dlpack_device_fn = getattr(raw_values, "__dlpack_device__", None)
+        if callable(dlpack_device_fn):
+            device_type, _ = dlpack_device_fn()
+            if is_gpu_device_type(device_type):
+                raise ValueError(
+                    "Explicit CUDA stream is required when releasing a non-PyTorch GPU "
+                    f"tensor consumer lease ({type(raw_values).__name__})."
+                )
+        return None
+
+    def _schedule_release(self, stream: Any | None) -> Future[None] | None:
+        if self._released or self._deferred_release_scheduled:
+            raise CoherenceStateTransitionError(
+                "tensor consumer lease was already released or scheduled for CUDA release."
+            )
+        event = self._resolve_stream_event(stream)
+        if event is None:
+            self._release_now()
+            return None
+        self._deferred_release_scheduled = True
+        try:
+            return CudaStreamLeaseReleaser.default().schedule(event, self._release_now)
+        except BaseException:
+            self._deferred_release_scheduled = False
+            raise
+
+    def release_on_cuda_stream(self, stream: Any | None = None) -> None:
+        self._schedule_release(stream)
+
+    async def async_release_on_cuda_stream(self, stream: Any | None = None) -> None:
+        """Cancellation only stops waiting. The event still owns the lease."""
+        done = self._schedule_release(stream)
+        if done is not None:
+            await asyncio.shield(asyncio.wrap_future(done))
 
     def cancel(self) -> None:
         self.release()
@@ -284,10 +344,13 @@ class TransportTensor:
             )
 
         self._payload = TensorPayload.create(flat_values)
+        producer = torch_cuda_stream(flat_values)
+        self._producer_event = (
+            None if producer is None else record_cuda_stream_event(producer)
+        )
         self._layout = TensorLayout.create(
             nested_splits, global_shape, self._routing_axes
         )
-        self._flat_values = self._payload.values
         self._nested_splits = list(self._layout.nested_splits)
         self._global_shape = self._layout.global_shape
         backend = get_backend()
@@ -572,12 +635,29 @@ class TransportTensor:
 
         return build_list(0, 0, num_splits - 1)
 
+    def _wait_producer_event(self, stream: Any | None = None) -> None:
+        """Order producer CUDA kernels before reads on *stream* (or calling thread's current stream)."""
+        if self._producer_event is None:
+            return
+        if stream is not None and callable(getattr(stream, "wait_event", None)):
+            stream.wait_event(self._producer_event)
+            return
+        current = torch_cuda_stream(self._payload.values)
+        if current is not None:
+            current.wait_event(self._producer_event)
+
+    @property
+    def _flat_values(self) -> Any:
+        """Pure backing payload reference without CUDA stream synchronization side effects."""
+        return self._payload.values
+
     @property
     def flat_values(self) -> Any:
         if self._runtime_state is not TensorRuntimeState.VALID:
             raise CoherenceStateTransitionError(
                 f"tensor access is {self._runtime_state.name.lower()}."
             )
+        self._wait_producer_event()
         values = self._payload.values
         if self._runtime_access_intent is TensorAccessIntent.READONLY:
             return get_backend().readonly_view(values)
@@ -604,6 +684,7 @@ class TransportTensor:
             raise CoherenceStateTransitionError(
                 "DLPack consumer export requires a physically writable payload."
             )
+        self._wait_producer_event()
         return force_writable(self._payload.values)
 
     @property
@@ -621,6 +702,36 @@ class TransportTensor:
                 f"conflicting coherence ticket id: expected={self._coherence_ticket_id} actual={ticket_id}"
             )
         self._coherence_ticket_id = ticket_id
+
+    def _ensure_physically_writable(self) -> None:
+        """Materialize a private writable copy when backed by readonly storage (e.g. Plasma).
+
+        Must be called strictly before ``AllocationRegistry.bind`` so coherence
+        allocation identity tracks the private writable buffer rather than a
+        shared readonly Ray Object Store mapping.
+        """
+        if self._payload.physical_mutability is PhysicalMutability.PROVEN_WRITABLE:
+            return
+        self._wait_producer_event()
+        values = self._payload.values
+        if is_jax_array(values):
+            raise TypeError(
+                "JAX arrays are immutable and cannot be materialized as physically writable."
+            )
+        if isinstance(values, np.ndarray) or hasattr(
+            values, "__cuda_array_interface__"
+        ):
+            copied = force_writable(values)
+        elif is_torch_tensor(values):
+            copied = values.clone()
+        else:
+            copied = get_backend().asarray(values, copy=True)
+        self._payload = TensorPayload(copied, PhysicalMutability.PROVEN_WRITABLE)
+        producer = torch_cuda_stream(copied)
+        self._producer_event = (
+            None if producer is None else record_cuda_stream_event(producer)
+        )
+        self._allocation_descriptor = None
 
     def acquire_consumer_lease(
         self, ticket_id: int | None = None
@@ -730,7 +841,7 @@ class TransportTensor:
             return
         self._payload = TensorPayload(_RELEASED_PAYLOAD, PhysicalMutability.UNKNOWN)
         self._layout = TensorLayout((), None, self._routing_axes)
-        self._flat_values = _RELEASED_PAYLOAD
+        self._producer_event = None
         self._nested_splits.clear()
         self._routing = TensorRouting(None)
         self._lineage = TensorLineage(origin=TensorRouting(None), receipt=None)
@@ -945,6 +1056,9 @@ class TransportTensor:
             routing_axes=self.routing_axes,
             source_step=self.source_step,
         )
+        # Preserve the original producer CUDA event directly without chaining
+        # through the calling thread's default stream.
+        alias._producer_event = self._producer_event
         if alias._payload.values is not self._payload.values and (
             runtime_allocation_relation(alias, self) is not AllocationRelation.EXACT
         ):
@@ -1651,40 +1765,54 @@ def _reconstruct_transport_tensor(
     )
 
 
-try:
-    import jax  # pyrefly: ignore [missing-import]
+_JAX_PYTREE_REGISTERED = False
+_JAX_PYTREE_LOCK = threading.Lock()
 
-    _JAX_AVAILABLE = True
-except ImportError:
-    _JAX_AVAILABLE = False
 
-if _JAX_AVAILABLE:
-    import jax  # pyrefly: ignore [missing-import]
+def register_transport_tensor_jax_pytree() -> None:
+    """Register ``TransportTensor`` as a JAX pytree only once JAX is loaded."""
+    global _JAX_PYTREE_REGISTERED
+    if _JAX_PYTREE_REGISTERED:
+        return
+    with _JAX_PYTREE_LOCK:
+        if _JAX_PYTREE_REGISTERED:
+            return
+        jax = sys.modules.get("jax")
+        if jax is None:
+            return
 
-    def _tt_flatten(v):
-        children = (
-            v._flat_values,
-            v._nested_splits,
-            v._routing_indices,
-            v._global_shape,
-            v._origin_indices,
-        )
-        aux_data = (v._routing_axes, v._source_step)
-        return children, aux_data
+        def _tt_flatten(v):
+            children = (
+                v._payload.values,
+                v._nested_splits,
+                v._routing_indices,
+                v._global_shape,
+                v._origin_indices,
+            )
+            aux_data = (v._routing_axes, v._source_step)
+            return children, aux_data
 
-    def _tt_unflatten(aux_data, children):
-        flat_values, nested_splits, routing_indices, global_shape, origin_indices = (
-            children
-        )
-        routing_axes, source_step = aux_data
-        return TransportTensor(
-            flat_values,
-            nested_splits,
-            routing_indices=routing_indices,
-            global_shape=global_shape,
-            origin_indices=origin_indices,
-            routing_axes=routing_axes,
-            source_step=source_step,
-        )
+        def _tt_unflatten(aux_data, children):
+            (
+                flat_values,
+                nested_splits,
+                routing_indices,
+                global_shape,
+                origin_indices,
+            ) = children
+            routing_axes, source_step = aux_data
+            return TransportTensor(
+                flat_values,
+                nested_splits,
+                routing_indices=routing_indices,
+                global_shape=global_shape,
+                origin_indices=origin_indices,
+                routing_axes=routing_axes,
+                source_step=source_step,
+            )
 
-    jax.tree_util.register_pytree_node(TransportTensor, _tt_flatten, _tt_unflatten)
+        jax.tree_util.register_pytree_node(TransportTensor, _tt_flatten, _tt_unflatten)
+        _JAX_PYTREE_REGISTERED = True
+
+
+register_transport_tensor_jax_pytree()

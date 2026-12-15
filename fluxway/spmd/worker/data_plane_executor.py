@@ -11,6 +11,7 @@ from typing import Any
 from fluxway.common.tensor.dtype import is_gpu_device_type
 from fluxway.rpc.protocol import (
     DataPlaneCallable,
+    capture_cuda_events,
     TransportFrameEnvelope,
 )
 from fluxway.spmd.worker.data_plane import (
@@ -257,7 +258,16 @@ async def _build_and_send_frame_groups(
         ):
             return frame_group_builder(profiler_recorder)
 
-    frame_groups = await asyncio.to_thread(build_frame_groups_sync)
+    def build_and_fence() -> tuple[list[Any], dict[int, tuple[tuple[int, Any], ...]]]:
+        groups = build_frame_groups_sync()
+        events_by_header: dict[int, tuple[tuple[int, Any], ...]] = {}
+        for _, (_, header, segments) in groups:
+            events = capture_cuda_events(segments)
+            if events:
+                events_by_header[id(header)] = events
+        return groups, events_by_header
+
+    frame_groups, producer_events = await asyncio.to_thread(build_and_fence)
     if not frame_groups:
         return []
 
@@ -276,7 +286,7 @@ async def _build_and_send_frame_groups(
             source_rank=compiled_plan.rank,
             output_step=exec_step,
         )
-        frames = _batch_envelopes(batch)
+        frames = _batch_envelopes(batch, producer_events)
 
         async def send_batch() -> Any:
             async def send() -> Any:
@@ -362,9 +372,14 @@ def _handler_for_batch(
 
 def _batch_envelopes(
     batch: TransportFrameBatch,
+    producer_events: dict[int, tuple[tuple[int, Any], ...]],
 ) -> tuple[TransportFrameEnvelope, ...]:
     return tuple(
-        TransportFrameEnvelope(header=header, payload_segments=payload_segments)
+        TransportFrameEnvelope(
+            header=header,
+            payload_segments=payload_segments,
+            producer_events=producer_events.get(id(header), ()),
+        )
         for header, payload_segments in batch.frames
     )
 

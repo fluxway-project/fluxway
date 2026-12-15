@@ -2,7 +2,12 @@ import os
 
 import pytest
 
+# Fluxway imports JAX transitively. Configure the test topology before that import.
+os.environ.setdefault("JAX_NUM_CPU_DEVICES", "2")
+os.environ.setdefault("RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO", "0")
+
 from fluxway.common.ingestion import LayoutUnitDescriptor
+from fluxway.common.tensor.backend import use_backend
 from fluxway.control_plane.ingestion import (
     AlgebraicLayoutCompiler,
     TailLayoutMode,
@@ -13,8 +18,39 @@ from fluxway.control_plane.ingestion import (
     ReaderTopologyDescriptor,
 )
 
-# Suppress Ray warning regarding accelerator visible devices override on CPU-only runs
-os.environ.setdefault("RAY_ACCEL_ENV_VAR_OVERRIDE_ON_ZERO", "0")
+
+@pytest.fixture(scope="session")
+def jax_cpu_pair():
+    jax = pytest.importorskip("jax")
+    devices = jax.local_devices(backend="cpu")
+    if len(devices) < 2:
+        pytest.skip("two local JAX CPU devices required")
+    return devices[:2]
+
+
+@pytest.fixture
+def numba_cpu_backend():
+    with use_backend("numba_cpu"):
+        yield
+
+
+@pytest.fixture
+def jax_cpu_device():
+    jax = pytest.importorskip("jax")
+    with jax.default_device(jax.local_devices(backend="cpu")[0]):
+        yield
+
+
+@pytest.fixture
+def jax_cpu_backend(jax_cpu_device):
+    with use_backend("jax"):
+        yield
+
+
+@pytest.fixture
+def hybrid_cpu_backend(jax_cpu_device):
+    with use_backend("hybrid"):
+        yield
 
 
 @pytest.fixture

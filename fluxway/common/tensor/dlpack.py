@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import ctypes
 import inspect
+from math import prod
 import sys
 import threading
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -117,7 +119,37 @@ _raw_capsule_get_pointer = ctypes.PYFUNCTYPE(
 _EXPORT_LOCK = threading.Lock()
 _EXPORT_REGISTRY: dict[int, tuple[Any, ...]] = {}
 
-_NUMPY_DLPACK_PARAMS = frozenset(inspect.signature(np.ndarray.__dlpack__).parameters)
+
+def _detect_numpy_dlpack_params() -> frozenset[str]:
+    """Probe the runtime ``np.ndarray.__dlpack__`` keyword capabilities.
+
+    NumPy 1.26 exposes ``ndarray.__dlpack__`` as a C builtin without a Python
+    Clinic ``__text_signature__``, so ``inspect.signature`` raises ``ValueError``.
+    Probing a 1-byte array once at import time deterministically detects the
+    exact C-API keyword support across NumPy 1.22 through 2.x.
+    """
+    try:
+        return frozenset(inspect.signature(np.ndarray.__dlpack__).parameters)
+    except (TypeError, ValueError):
+        pass
+
+    probe = np.empty(1, dtype=np.uint8)
+    supported: set[str] = set()
+    for name, value in (
+        ("stream", None),
+        ("max_version", (1, 0)),
+        ("dl_device", (int(DLDeviceType.CPU), 0)),
+        ("copy", False),
+    ):
+        try:
+            cast(Any, probe).__dlpack__(**{name: value})
+        except TypeError:
+            continue
+        supported.add(name)
+    return frozenset(supported)
+
+
+_NUMPY_DLPACK_PARAMS = _detect_numpy_dlpack_params()
 _DLPACK_MAX_VERSION_SUPPORT: dict[type, bool] = {}
 _CUPY_PROBED = False
 _CUPY_MODULE: Any | None = None
@@ -141,15 +173,15 @@ def _get_cupy_module() -> Any | None:
 
 
 def _supports_dlpack_max_version(obj: Any) -> bool:
+    if type(obj) is np.ndarray:
+        return "max_version" in _NUMPY_DLPACK_PARAMS
     cls = type(obj)
     cached = _DLPACK_MAX_VERSION_SUPPORT.get(cls)
     if cached is not None:
         return cached
     try:
         sig = inspect.signature(obj.__dlpack__)
-        supported = "max_version" in sig.parameters or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-        )
+        supported = "max_version" in sig.parameters
     except (TypeError, ValueError):
         supported = False
     _DLPACK_MAX_VERSION_SUPPORT[cls] = supported
@@ -329,7 +361,13 @@ class DLPackCompatibleNDArray(np.ndarray):
         copy: bool | None = None,
     ) -> CapsuleType:
         spec = DTypeRegistry.resolve(self.dtype)
-        if not spec.numpy_native_dlpack:
+        requires_custom_v10_readonly = (
+            not self.flags.writeable
+            and max_version is not None
+            and tuple(max_version) >= (1, 0)
+            and "max_version" not in _NUMPY_DLPACK_PARAMS
+        )
+        if not spec.numpy_native_dlpack or requires_custom_v10_readonly:
             return cast(
                 "CapsuleType",
                 _export_custom_dlpack_cpu(
@@ -369,9 +407,30 @@ class DLPackCompatibleNDArray(np.ndarray):
             return array[()]
         if isinstance(
             array, DLPackCompatibleNDArray
-        ) and not DTypeRegistry.needs_dlpack_wrapper(array.dtype):
+        ) and not _needs_dlpack_ndarray_wrapper(array):
             return array.view(np.ndarray)
         return array
+
+
+def _needs_dlpack_ndarray_wrapper(arr: np.ndarray[Any, Any]) -> bool:
+    return DTypeRegistry.needs_dlpack_wrapper(arr.dtype) or (
+        not arr.flags.writeable and "max_version" not in _NUMPY_DLPACK_PARAMS
+    )
+
+
+def is_jax_array(value: Any) -> bool:
+    """Return True if *value* is a JAX array or FluxWay JAX view wrapper without importing JAX."""
+    if isinstance(
+        value,
+        (int, float, bool, str, bytes, dict, list, tuple, type(None), np.ndarray),
+    ):
+        return False
+    if is_torch_tensor(value):
+        return False
+    if hasattr(value, "__jax_array__") or hasattr(value, "addressable_shards"):
+        return True
+    cls = type(value)
+    return cls.__name__ == "JAXViewWrapper" and cls.__module__.startswith("fluxway.")
 
 
 def strip_dlpack_ndarray_subclass(arr: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
@@ -388,7 +447,7 @@ def ensure_dlpack_compatible_ndarray(
         raise TypeError(
             f"ensure_dlpack_compatible_ndarray requires np.ndarray, got {type(arr).__name__}."
         )
-    if DTypeRegistry.needs_dlpack_wrapper(arr.dtype):
+    if _needs_dlpack_ndarray_wrapper(arr):
         if isinstance(arr, DLPackCompatibleNDArray):
             return arr
         return arr.view(DLPackCompatibleNDArray)
@@ -475,34 +534,6 @@ class _DLPackHolder:
         self._owner = owner
 
 
-class _WritableCPUView:
-    """Module-level writable __array_interface__ carrier avoiding closure cycles."""
-
-    __slots__ = ("__array_interface__", "_source")
-
-    def __init__(self, source: np.ndarray[Any, Any]) -> None:
-        iface = source.__array_interface__
-        ptr, _ = iface["data"]
-        new_iface = dict(iface)
-        new_iface["data"] = (ptr, False)
-        self.__array_interface__ = new_iface
-        self._source = source
-
-
-class _WritableGPUView:
-    """Module-level writable __cuda_array_interface__ carrier avoiding closure cycles."""
-
-    __slots__ = ("__cuda_array_interface__", "_source")
-
-    def __init__(self, source: Any) -> None:
-        iface = source.__cuda_array_interface__
-        ptr, _ = iface["data"]
-        new_iface = dict(iface)
-        new_iface["data"] = (ptr, False)
-        self.__cuda_array_interface__ = new_iface
-        self._source = source
-
-
 def _inspect_capsule(
     capsule: object,
 ) -> tuple[int, _DLTensor, bool, bool]:
@@ -527,7 +558,8 @@ def _inspect_capsule(
     )
 
 
-def _is_torch_tensor(value: Any) -> bool:
+def is_torch_tensor(value: Any) -> bool:
+    """Return True when *value* is a ``torch.Tensor`` without importing ``torch``."""
     cls = type(value)
     return (
         cls.__module__.split(".", 1)[0] == "torch"
@@ -537,9 +569,23 @@ def _is_torch_tensor(value: Any) -> bool:
     )
 
 
+def prepare_torch_for_dlpack(tensor: Any, *, operation: str = "DLPack bridge") -> Any:
+    """Detach autograd and bridge non-native PyTorch CPU dtypes for DLPack interop."""
+    detached = tensor.detach() if getattr(tensor, "requires_grad", False) else tensor
+    spec = DTypeRegistry.resolve(detached.dtype)
+    if not spec.torch_native_dlpack:
+        device_type, _ = detached.__dlpack_device__()
+        if device_type != int(DLDeviceType.CPU):
+            raise TypeError(
+                f"PyTorch does not support GPU {operation} for dtype {spec.name!r}."
+            )
+        return torch_cpu_tensor_to_numpy_zerocopy(detached)
+    return detached
+
+
 def torch_cpu_tensor_to_numpy_zerocopy(tensor: Any) -> np.ndarray[Any, Any]:
     """Zero-copy view a CPU PyTorch tensor as a DLPack-compatible NumPy array."""
-    if not _is_torch_tensor(tensor):
+    if not is_torch_tensor(tensor):
         raise TypeError(
             f"torch_cpu_tensor_to_numpy_zerocopy requires torch.Tensor, got {type(tensor).__name__}."
         )
@@ -573,7 +619,13 @@ def numpy_to_torch_cpu_zerocopy(
         )
     spec = DTypeRegistry.resolve(arr.dtype)
     torch_dtype = DTypeRegistry.to_torch_dtype(spec, torch_mod)
-    prepared = prepare_dlpack_input(arr)
+    if not arr.flags.writeable:
+        raise ValueError(
+            "PyTorch cannot safely alias readonly NumPy storage with copy=False."
+        )
+    if any(stride < 0 for stride in arr.strides):
+        raise ValueError("PyTorch cannot alias negative strides with copy=False.")
+    prepared = ensure_dlpack_compatible_ndarray(arr)
     if not spec.torch_native_dlpack:
         if spec.itemsize != 1:
             raise TypeError(
@@ -585,49 +637,51 @@ def numpy_to_torch_cpu_zerocopy(
 
 def torch_to_dlpack(tensor: Any) -> object:
     """Export a PyTorch tensor to a standard DLPack capsule across all supported dtypes."""
-    if not _is_torch_tensor(tensor):
+    if not is_torch_tensor(tensor):
         return prepare_dlpack_input(tensor).__dlpack__()
-    spec = DTypeRegistry.resolve(tensor.dtype)
-    detached = tensor.detach() if getattr(tensor, "requires_grad", False) else tensor
-    if not spec.torch_native_dlpack:
-        device_type, _ = detached.__dlpack_device__()
-        if device_type != int(DLDeviceType.CPU):
-            raise TypeError(
-                f"PyTorch does not support GPU DLPack export for dtype {spec.name!r}."
-            )
-        return torch_cpu_tensor_to_numpy_zerocopy(detached).__dlpack__()
-    return detached.__dlpack__()
+    return prepare_torch_for_dlpack(tensor, operation="DLPack export").__dlpack__()
 
 
-def torch_from_dlpack(capsule_or_obj: Any, torch_mod: Any) -> Any:
-    """Zero-copy import a DLPack tensor or capsule into PyTorch across all supported dtypes."""
+def torch_from_dlpack(
+    capsule_or_obj: Any,
+    torch_mod: Any,
+    *,
+    stream: int | None = None,
+    allow_readonly_copy: bool = False,
+) -> Any:
+    """Zero-copy import a DLPack tensor or capsule into PyTorch across all supported dtypes.
+
+    Args:
+        capsule_or_obj: NumPy ndarray, PyTorch tensor, DLPack-capable object, or raw capsule.
+        torch_mod: Imported ``torch`` module.
+        stream: Optional CUDA stream handle (raw integer pointer) forwarded to
+            ``__dlpack__(stream=...)`` when importing GPU DLPack tensors.
+        allow_readonly_copy: When True and a CPU DLPack producer exports a
+            readonly capsule, copy the adopted CPU buffer once instead of raising.
+    """
     if isinstance(capsule_or_obj, np.ndarray):
         return numpy_to_torch_cpu_zerocopy(capsule_or_obj, torch_mod)
-    if _is_torch_tensor(capsule_or_obj):
-        detached = (
-            capsule_or_obj.detach()
-            if getattr(capsule_or_obj, "requires_grad", False)
-            else capsule_or_obj
-        )
-        spec = DTypeRegistry.resolve(detached.dtype)
-        if not spec.torch_native_dlpack:
-            device_type, _ = detached.__dlpack_device__()
-            if device_type != int(DLDeviceType.CPU):
-                raise TypeError(
-                    f"PyTorch does not support GPU DLPack import for dtype {spec.name!r}."
-                )
-            return numpy_to_torch_cpu_zerocopy(
-                torch_cpu_tensor_to_numpy_zerocopy(detached),
-                torch_mod,
-            )
-        return torch_mod.from_dlpack(detached)
+    if is_torch_tensor(capsule_or_obj):
+        prepared = prepare_torch_for_dlpack(capsule_or_obj, operation="DLPack import")
+        if isinstance(prepared, np.ndarray):
+            return numpy_to_torch_cpu_zerocopy(prepared, torch_mod)
+        return torch_mod.from_dlpack(prepared)
 
-    capsule = (
-        capsule_or_obj.__dlpack__()
-        if hasattr(capsule_or_obj, "__dlpack__")
-        else capsule_or_obj
-    )
-    _, dlt, is_versioned, _ = _inspect_capsule(capsule)
+    if hasattr(capsule_or_obj, "__dlpack__"):
+        if stream is not None:
+            capsule = capsule_or_obj.__dlpack__(stream=stream)
+        elif allow_readonly_copy:
+            capsule = _export_dlpack_capsule(capsule_or_obj)
+        else:
+            capsule = capsule_or_obj.__dlpack__()
+    else:
+        capsule = capsule_or_obj
+    _, dlt, is_versioned, readonly = _inspect_capsule(capsule)
+    if readonly:
+        if allow_readonly_copy and dlt.device.device_type == int(DLDeviceType.CPU):
+            adopted = _adopt_dlpack_cpu(capsule)
+            return numpy_to_torch_cpu_zerocopy(adopted.copy(), torch_mod)
+        raise ValueError("PyTorch cannot alias a readonly DLPack capsule.")
     spec = DTypeRegistry.from_dlpack_dtype(
         dlt.dtype.type_code,
         dlt.dtype.bits,
@@ -649,12 +703,13 @@ def torch_from_dlpack(capsule_or_obj: Any, torch_mod: Any) -> Any:
 
 def _adopt_dlpack_cpu(capsule_or_obj: Any) -> np.ndarray[Any, Any]:
     """Zero-copy adopt a CPU DLPack tensor or capsule into a NumPy ndarray."""
-    if _is_torch_tensor(capsule_or_obj):
-        spec = DTypeRegistry.resolve(capsule_or_obj.dtype)
-        if not spec.torch_native_dlpack:
-            return torch_cpu_tensor_to_numpy_zerocopy(capsule_or_obj)
-        if getattr(capsule_or_obj, "requires_grad", False):
-            capsule_or_obj = capsule_or_obj.detach()
+    if is_torch_tensor(capsule_or_obj):
+        prepared = prepare_torch_for_dlpack(
+            capsule_or_obj, operation="CPU DLPack adoption"
+        )
+        if isinstance(prepared, np.ndarray):
+            return prepared
+        capsule_or_obj = prepared
     if hasattr(capsule_or_obj, "__dlpack__") or not hasattr(
         capsule_or_obj, "__array__"
     ):
@@ -675,7 +730,9 @@ def _adopt_dlpack_cpu(capsule_or_obj: Any) -> np.ndarray[Any, Any]:
             dlt.dtype.bits,
             dlt.dtype.lanes,
         )
-        if not spec.numpy_native_dlpack:
+        if not spec.numpy_native_dlpack or (
+            is_versioned and "max_version" not in _NUMPY_DLPACK_PARAMS
+        ):
             ndim = dlt.ndim
             if ndim < 0:
                 raise ValueError(f"Invalid negative DLPack ndim={ndim}.")
@@ -724,46 +781,30 @@ def _adopt_dlpack_cpu(capsule_or_obj: Any) -> np.ndarray[Any, Any]:
 
 
 def force_writable(arr: Any) -> Any:
-    """Make a readonly array writable without copying when backing storage is mutable."""
-    if not hasattr(arr, "flags") or not hasattr(arr.flags, "writeable"):
-        return arr
-
+    """Isolate immutable buffers without changing the producer's permissions."""
     if isinstance(arr, np.ndarray):
-        if arr.flags.writeable:
-            return ensure_dlpack_compatible_ndarray(arr)
-        try:
-            arr.flags.writeable = True
-            return ensure_dlpack_compatible_ndarray(arr)
-        except ValueError:
-            pass
+        # A readonly mapping may be shared across processes (Ray Plasma).
+        # Never change its flags or manufacture a writable pointer alias.
+        return ensure_dlpack_compatible_ndarray(
+            arr if arr.flags.writeable else arr.copy()
+        )
 
-        res = np.asarray(_WritableCPUView(arr))
-        if res.dtype != arr.dtype:
-            res = res.view(arr.dtype)
-        return ensure_dlpack_compatible_ndarray(res)
-
-    if not hasattr(arr, "__cuda_array_interface__"):
+    if is_torch_tensor(arr) or is_jax_array(arr):
+        return arr
+    interface = getattr(arr, "__cuda_array_interface__", None)
+    if interface is None or (
+        not interface["data"][1]
+        and getattr(getattr(arr, "flags", None), "writeable", True)
+    ):
         return arr
 
     import cupy as cp
 
-    if isinstance(arr, cp.ndarray):
-        if arr.flags.writeable:
-            return arr
-        try:
-            arr.flags.writeable = True
-            return arr
-        except ValueError:
-            pass
-
-    return cp.asarray(_WritableGPUView(arr))
+    return cp.array(arr, copy=True)
 
 
 def prepare_dlpack_input(value: Any) -> Any:
-    writable = force_writable(value)
-    if isinstance(writable, np.ndarray):
-        return ensure_dlpack_compatible_ndarray(writable)
-    return writable
+    return force_writable(value)
 
 
 def as_native_zerocopy(x: Any) -> Any:
@@ -820,26 +861,26 @@ def _owns_standalone_buffer(arr: np.ndarray[Any, Any]) -> bool:
     )
 
 
+def _finalize_owned_cpu_array(arr: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    owned = arr if _owns_standalone_buffer(arr) else arr.copy()
+    return ensure_dlpack_compatible_ndarray(owned)
+
+
 def ensure_cpu_serializable(arr: Any) -> Any:
     """Convert any device or foreign tensor into an owned host NumPy array for RPC."""
     if isinstance(arr, np.ndarray):
-        owned = arr if _owns_standalone_buffer(arr) else arr.copy()
-        return ensure_dlpack_compatible_ndarray(owned)
+        return _finalize_owned_cpu_array(arr)
 
-    if _is_torch_tensor(arr):
+    if is_torch_tensor(arr):
         cpu_tensor = arr.detach().cpu()
-        adopted = torch_cpu_tensor_to_numpy_zerocopy(cpu_tensor)
-        owned = adopted if _owns_standalone_buffer(adopted) else adopted.copy()
-        return ensure_dlpack_compatible_ndarray(owned)
+        return _finalize_owned_cpu_array(torch_cpu_tensor_to_numpy_zerocopy(cpu_tensor))
 
     if hasattr(arr, "__dlpack__") and hasattr(arr, "__dlpack_device__"):
         source_device, _ = arr.__dlpack_device__()
         if source_device == int(DLDeviceType.CPU):
-            adopted = _adopt_dlpack_cpu(arr)
-            owned = adopted if _owns_standalone_buffer(adopted) else adopted.copy()
-            return ensure_dlpack_compatible_ndarray(owned)
+            return _finalize_owned_cpu_array(_adopt_dlpack_cpu(arr))
         if is_gpu_device_type(source_device):
-            if hasattr(arr, "__jax_array__") or hasattr(arr, "addressable_shards"):
+            if is_jax_array(arr):
                 return ensure_dlpack_compatible_ndarray(np.asarray(arr))
             if hasattr(arr, "__cuda_array_interface__"):
                 import cupy as cp
@@ -859,8 +900,98 @@ def ensure_cpu_serializable(arr: Any) -> Any:
         return ensure_dlpack_compatible_ndarray(np.asarray(arr))
 
     if hasattr(arr, "__dlpack__"):
-        adopted = _adopt_dlpack_cpu(arr)
-        owned = adopted.copy() if not adopted.flags.owndata else adopted
-        return ensure_dlpack_compatible_ndarray(owned)
+        return _finalize_owned_cpu_array(_adopt_dlpack_cpu(arr))
 
     return arr
+
+
+def prepare_cpu_view_for_object_store(arr: Any) -> Any:
+    """Prepare a C-contiguous host NumPy view for Ray Plasma Object Store zero-copy put.
+
+    Unlike :func:`ensure_cpu_serializable`, this function avoids copying C-contiguous
+    host slice views (``owndata=False``) because ``ray.put`` copies the exact slice
+    extent directly into Plasma shared memory without serializing the parent array.
+    """
+    if isinstance(arr, np.ndarray):
+        contiguous = arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
+        return ensure_dlpack_compatible_ndarray(contiguous)
+
+    if is_torch_tensor(arr):
+        detached = arr.detach()
+        device_type, _ = detached.__dlpack_device__()
+        if device_type == int(DLDeviceType.CPU):
+            contiguous_t = (
+                detached if detached.is_contiguous() else detached.contiguous()
+            )
+            return torch_cpu_tensor_to_numpy_zerocopy(contiguous_t)
+        # Copy to host first so non-contiguous GPU tensors do not allocate temporary GPU VRAM.
+        cpu_t = detached.cpu()
+        return torch_cpu_tensor_to_numpy_zerocopy(
+            cpu_t if cpu_t.is_contiguous() else cpu_t.contiguous()
+        )
+
+    result = ensure_cpu_serializable(arr)
+    if isinstance(result, np.ndarray) and not result.flags.c_contiguous:
+        return ensure_dlpack_compatible_ndarray(np.ascontiguousarray(result))
+    return result
+
+
+def encode_ndarray_bytes(
+    arr: np.ndarray[Any, Any],
+) -> tuple[np.ndarray[Any, Any], str, tuple[int, ...], int]:
+    """Encode a NumPy array into a 1-D ``uint8`` view plus canonical dtype/shape metadata.
+
+    Shared SSOT used by both Ray Plasma zero-copy transport and SafeTensors
+    extended-dtype serialization so all 23 standard and ``ml_dtypes`` dtypes
+    round-trip identically.
+    """
+    if not isinstance(arr, np.ndarray):
+        raise TypeError(
+            f"encode_ndarray_bytes requires np.ndarray, got {type(arr).__name__}."
+        )
+    contiguous = arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
+    spec = DTypeRegistry.resolve(contiguous.dtype)
+    byte_view = strip_dlpack_ndarray_subclass(contiguous).reshape(-1).view(np.uint8)
+    shape = tuple(contiguous.shape)
+    return byte_view, spec.name, shape, contiguous.nbytes
+
+
+def decode_ndarray_bytes(
+    raw_bytes: Any,
+    dtype_name: str,
+    shape: Sequence[int],
+    *,
+    expected_nbytes: int | None = None,
+) -> np.ndarray[Any, Any]:
+    """Reconstruct a zero-copy NumPy ndarray from a 1-D ``uint8`` byte buffer."""
+    if not isinstance(raw_bytes, np.ndarray):
+        raise TypeError(
+            f"decode_ndarray_bytes requires np.ndarray, got {type(raw_bytes).__name__}."
+        )
+    if raw_bytes.dtype != np.dtype(np.uint8) or raw_bytes.ndim != 1:
+        raise ValueError(
+            "Encoded tensor bytes must be a 1-D uint8 array, "
+            f"got dtype={raw_bytes.dtype}, shape={raw_bytes.shape}."
+        )
+    spec = DTypeRegistry.resolve(dtype_name)
+    validated_dims: list[int] = []
+    for dim in shape:
+        if type(dim) is not int or dim < 0:
+            raise ValueError(
+                f"Tensor shape dimensions must be non-negative ints, got {shape!r}."
+            )
+        validated_dims.append(dim)
+    validated_shape = tuple(validated_dims)
+    computed_nbytes = prod(validated_shape) * spec.itemsize
+    if expected_nbytes is not None and expected_nbytes != computed_nbytes:
+        raise ValueError(
+            f"Expected byte length {expected_nbytes} does not match shape={validated_shape} "
+            f"and dtype={spec.name!r} (computed {computed_nbytes})."
+        )
+    if raw_bytes.nbytes != computed_nbytes:
+        raise ValueError(
+            f"Encoded byte length {raw_bytes.nbytes} does not match shape={validated_shape} "
+            f"and dtype={spec.name!r} (expected {computed_nbytes})."
+        )
+    reconstructed = raw_bytes.view(spec.numpy_dtype).reshape(validated_shape)
+    return ensure_dlpack_compatible_ndarray(reconstructed)

@@ -1,5 +1,10 @@
+from __future__ import annotations
+
 from fluxway.common.types.drain import DrainAdmission
-from typing import Any
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from fluxway.profiler.record import RecordingChange, ProfilerSnapshot
 
 
 class AbstractWorkerExecutor:
@@ -25,7 +30,17 @@ class AbstractWorkerExecutor:
     async def inspect_operator_state(self) -> dict[int, Any]:
         raise NotImplementedError
 
-    async def export_profiler_snapshots(self) -> dict[Any, Any]:
+    async def export_profiler_snapshots(
+        self,
+        *,
+        timeout_s: float | None = None,
+        best_effort: bool = False,
+    ) -> dict[Any, Any]:
+        raise NotImplementedError
+
+    async def set_profiler_recording(
+        self, change: RecordingChange
+    ) -> dict[int, ProfilerSnapshot | None]:
         raise NotImplementedError
 
     def register_topology(
@@ -78,6 +93,11 @@ class AbstractWorkerExecutor:
 
     def unblock_worker_op(
         self, rank: int, op_name: str, op_runnable_epoch: int
+    ) -> None:
+        raise NotImplementedError
+
+    def update_worker_allowed_step(
+        self, op_name: str, allowed_step: int, credit_epoch: int = 0
     ) -> None:
         raise NotImplementedError
 

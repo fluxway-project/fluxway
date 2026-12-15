@@ -79,17 +79,17 @@ class RecommendationReader(BaseReader):
                 data.append(
                     {
                         "user_id": [int(user_ids[i])],
-                        "user_age_level": [int(rng.integers(0, 5))],
-                        "request_hour": [int(rng.integers(0, 24))],
+                        "user_age_level": [rng.integers(0, 5)],
+                        "request_hour": [rng.integers(0, 24)],
                         "hist_click_item_seq": [int(x) for x in hist_seq],
                         "hist_seq_length": [sl],
                         "target_target_id": [int(target_target_ids[i])],
-                        "target_item_category": [int(rng.integers(0, 10))],
+                        "target_item_category": [rng.integers(0, 10)],
                         "target_item_stats": [
                             rng.random(),
                             (rng.random() * 20),
                         ],
-                        "is_click": [int(rng.integers(0, 2))],
+                        "is_click": [rng.integers(0, 2)],
                     }
                 )
 

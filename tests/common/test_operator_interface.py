@@ -156,8 +156,8 @@ def test_operator_local_pipeline_metadata():
     assert meta_relaxed is not None
     assert meta_relaxed.runtime_policy.pipeline_depth == 8
     assert meta_relaxed.runtime_policy.commit_policy == "relaxed"
-    assert meta_relaxed.runtime_policy.state_access == "thread_safe"
-    assert meta_relaxed.runtime_policy.state_resource is None
+    assert meta_relaxed.runtime_policy.state.access == "thread_safe"
+    assert meta_relaxed.runtime_policy.state.resources == ()
 
 
 def test_operator_async_policy_lowering():
@@ -166,7 +166,7 @@ def test_operator_async_policy_lowering():
     assert meta_sync.async_policy.mode == "sync"
     assert meta_sync.runtime_policy.pipeline_depth == 1
     assert meta_sync.runtime_policy.commit_policy == "ordered"
-    assert meta_sync.runtime_policy.state_access == "exclusive"
+    assert meta_sync.runtime_policy.state.access == "exclusive"
     assert meta_sync.runtime_policy.schedule.kind == "fifo"
 
     meta_pipe = getattr(AsyncPolicySPMD.exact_pipe, "_fluxway_operator_spec", None)
@@ -174,8 +174,8 @@ def test_operator_async_policy_lowering():
     assert meta_pipe.async_policy.mode == "pipelined"
     assert meta_pipe.runtime_policy.pipeline_depth == 4
     assert meta_pipe.runtime_policy.priority == 3
-    assert meta_pipe.runtime_policy.state_access == "exclusive"
-    assert meta_pipe.runtime_policy.state_resource == "dense"
+    assert meta_pipe.runtime_policy.state.access == "exclusive"
+    assert meta_pipe.runtime_policy.state.resources == ("dense",)
     assert meta_pipe.runtime_policy.max_async_lag == 3
     assert meta_pipe.runtime_policy.max_inflight_steps == 3
 
@@ -186,7 +186,7 @@ def test_operator_async_policy_lowering():
     assert meta_window.runtime_policy.max_inflight_steps == 3
     assert meta_window.runtime_policy.max_async_lag == 3
     assert meta_window.runtime_policy.commit_policy == "relaxed"
-    assert meta_window.runtime_policy.state_access == "thread_safe"
+    assert meta_window.runtime_policy.state.access == "thread_safe"
     assert meta_window.runtime_policy.schedule.kind == "deadline_boost"
     assert meta_window.runtime_policy.schedule.boost_priority == 150
     assert meta_window.barrier_config.type is BarrierType.STANDARD
@@ -224,6 +224,15 @@ def test_phase_graph_rejects_invalid_dependencies():
         )
 
 
+def test_async_policies_default_to_instance_exclusion():
+    for policy in (
+        AsyncPolicy.sync(),
+        AsyncPolicy.pipelined(depth=2),
+        AsyncPolicy.bounded_stale(depth=2, max_staleness=1),
+    ):
+        assert policy.compile().state == StatePolicy.exclusive()
+
+
 def test_operator_rejects_invalid_async_policy():
     with pytest.raises(ValueError, match="positive"):
         AsyncPolicy.pipelined(depth=0)
@@ -231,11 +240,17 @@ def test_operator_rejects_invalid_async_policy():
     with pytest.raises(ValueError, match="ordered.*relaxed"):
         AsyncPolicy.pipelined(depth=2, commit="free")
 
-    with pytest.raises(ValueError, match="exclusive.*thread_safe"):
-        StatePolicy(access="shared")
+    with pytest.raises(ValueError, match="nonempty"):
+        StatePolicy.exclusive(" ")
 
-    with pytest.raises(ValueError, match="cannot be combined"):
-        StatePolicy(access="thread_safe", resource="table")
+    assert StatePolicy.exclusive("table", "cache", "table").resources == (
+        "cache",
+        "table",
+    )
+    with pytest.raises(ValueError):
+        StatePolicy.exclusive(*[("table", "cache")])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="cannot declare"):
+        StatePolicy(access="thread_safe", resources=("table",))
 
     with pytest.raises(ValueError, match="depth <= max_staleness"):
         AsyncPolicy.bounded_stale(depth=4, max_staleness=2)

@@ -310,8 +310,7 @@ def _operator_attributes(
         values["async_max_staleness"] = str(policy.max_staleness)
     if schedule.phase_ordering:
         values["async_phases"] = json.dumps(schedule.phase_ordering)
-    if policy.state.resource is not None:
-        values["state_resource"] = policy.state.resource
+    values["state_resources"] = json.dumps(policy.state.resources)
     if schedule.phase is not None:
         values["schedule_phase"] = schedule.phase
     if schedule.lane is not None:

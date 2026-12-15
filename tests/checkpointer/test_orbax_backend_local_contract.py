@@ -27,7 +27,7 @@ from fluxway.control_plane.checkpointer import orbax_component as orbax_module
 
 @pytest.mark.parametrize("error_type", [RuntimeError, AttributeError])
 def test_orbax_jax_topology_errors_propagate(monkeypatch, error_type):
-    import jax
+    jax = pytest.importorskip("jax")
 
     def fail():
         raise error_type("distributed initialization failed")

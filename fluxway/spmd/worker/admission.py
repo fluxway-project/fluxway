@@ -44,12 +44,19 @@ class StepAdmissionState:
         async_lag_blocked: Callable[[str, int], bool],
         phase_order_blocked: Callable[[str, int], bool],
         can_start: Callable[[str], bool],
+        pending_credit: dict[str, list[int]] | None = None,
+        credit_blocked: Callable[[str, int], bool] | None = None,
     ) -> None:
         self.completed = completed
         self.scheduled = scheduled
         self.queue_membership = queue_membership
         self.pending_blocked = pending_blocked
         self.pending_future = pending_future
+        self.pending_credit = (
+            {op_name: [] for op_name in completed}
+            if pending_credit is None
+            else pending_credit
+        )
         self.pending_async_lag = pending_async_lag
         self.pending_phase_order = pending_phase_order
         self.ready_pipeline = ready_pipeline
@@ -59,6 +66,11 @@ class StepAdmissionState:
         self._is_periodic = is_periodic
         self._is_runnable = is_runnable
         self._hold_prepare_token = hold_prepare_token
+        self._credit_blocked = (
+            (lambda _op_name, _step: False)
+            if credit_blocked is None
+            else credit_blocked
+        )
         self._async_lag_blocked = async_lag_blocked
         self._phase_order_blocked = phase_order_blocked
         self._can_start = can_start
@@ -95,6 +107,8 @@ class StepAdmissionState:
 
         if self._hold_prepare_token(op_name, step):
             return AdmissionDecision(AdmissionAction.HOLD_PREPARE, "prepare_pending")
+        if self._credit_blocked(op_name, step):
+            return self._defer(op_name, step, self.pending_credit[op_name], "credit")
         if self._async_lag_blocked(op_name, step):
             return self._defer(
                 op_name, step, self.pending_async_lag[op_name], "async_lag"
@@ -112,6 +126,7 @@ class StepAdmissionState:
 
     def known_steps(self, op_name: str) -> set[int]:
         known = set(self.pending_blocked.get(op_name, ()))
+        known.update(self.pending_credit.get(op_name, ()))
         known.update(self.pending_async_lag.get(op_name, ()))
         known.update(self.pending_phase_order.get(op_name, ()))
         known.update(self.mailbox_ready.get(op_name, ()))
@@ -126,6 +141,40 @@ class StepAdmissionState:
         scheduled = self.scheduled.get(op_name, completed)
         known.update(range(completed, scheduled))
         return known
+
+    def knows_step(self, op_name: str, step: int) -> bool:
+        completed = self.completed[op_name]
+        if step < completed:
+            return False
+        if step < self.scheduled[op_name]:
+            return True
+        if (op_name, step) in self.queue_membership:
+            return True
+        return (
+            step in self.pending_blocked[op_name]
+            or step in self.pending_future[op_name]
+            or step in self.pending_credit[op_name]
+            or step in self.pending_async_lag[op_name]
+            or step in self.pending_phase_order[op_name]
+            or step in self.ready_pipeline[op_name]
+            or step in self.mailbox_ready[op_name]
+            or step in self.running[op_name]
+            or step in self.finished[op_name]
+        )
+
+    def has_pending_admission(self) -> bool:
+        return any(
+            steps
+            for pending_by_op in (
+                self.pending_blocked,
+                self.pending_future,
+                self.pending_credit,
+                self.pending_async_lag,
+                self.pending_phase_order,
+                self.ready_pipeline,
+            )
+            for steps in pending_by_op.values()
+        ) or any(self.mailbox_ready.values())
 
     def move_future(self, op_name: str) -> None:
         if self._is_periodic(op_name):
@@ -144,12 +193,20 @@ class StepAdmissionState:
         source_exhausted: Callable[[str], bool],
         start_plan: Callable[[str, int], None],
     ) -> None:
-        if not running() or source_exhausted(op_name):
+        if not running() or source_exhausted(op_name) or not self._is_runnable(op_name):
             return
         self.move_future(op_name)
         pending = self.ready_pipeline[op_name]
-        while running() and pending and self._can_start(op_name):
+        while (
+            running()
+            and pending
+            and self._is_runnable(op_name)
+            and self._can_start(op_name)
+        ):
             step = pending.pop(0)
+            if self._credit_blocked(op_name, step):
+                self._append_once(self.pending_credit[op_name], step)
+                continue
             if self._async_lag_blocked(op_name, step):
                 self._append_once(self.pending_async_lag[op_name], step)
                 continue
@@ -164,16 +221,36 @@ class StepAdmissionState:
         pending_by_op: dict[str, list[int]],
         blocked: Callable[[str, int], bool],
         enqueue: Callable[[str, int], Awaitable[None]],
+        *,
+        op_name: str | None = None,
     ) -> None:
-        for op_name, pending in pending_by_op.items():
+        target_ops = (op_name,) if op_name is not None else tuple(pending_by_op)
+        to_enqueue: list[tuple[str, int]] = []
+        for target_op in target_ops:
+            pending = pending_by_op.get(target_op)
             if not pending:
                 continue
-            pending_by_op[op_name] = []
+            pending_by_op[target_op] = []
             for step in sorted(set(pending)):
-                if blocked(op_name, step):
-                    self._append_once(pending_by_op[op_name], step)
+                if blocked(target_op, step):
+                    self._append_once(pending_by_op[target_op], step)
                 else:
-                    await enqueue(op_name, step)
+                    to_enqueue.append((target_op, step))
+        for target_op, step in to_enqueue:
+            await enqueue(target_op, step)
+
+    async def release_credit(
+        self,
+        enqueue: Callable[[str, int], Awaitable[None]],
+        *,
+        op_name: str | None = None,
+    ) -> None:
+        await self._promote_pending(
+            self.pending_credit,
+            self._credit_blocked,
+            enqueue,
+            op_name=op_name,
+        )
 
     async def release_async_lag(
         self, enqueue: Callable[[str, int], Awaitable[None]]
@@ -197,6 +274,7 @@ class StepAdmissionState:
         for pending in (
             self.pending_blocked[op_name],
             self.pending_future[op_name],
+            self.pending_credit[op_name],
             self.ready_pipeline[op_name],
             self.pending_async_lag[op_name],
             self.pending_phase_order[op_name],

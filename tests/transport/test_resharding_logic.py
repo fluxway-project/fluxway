@@ -6,11 +6,10 @@ the per-rank ``axis_indices`` explicitly. ``IndicesSpec`` subclasses are
 mandatory — bare tensors and ``None`` are rejected at the API boundary.
 """
 
-import jax.numpy as jnp
 import pytest
 
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.tensor.backend import get_backend, set_backend
+from fluxway.common.tensor.backend import get_backend
 from fluxway.common.tensor.sharding import (
     LiteralIndices,
     P,
@@ -20,11 +19,10 @@ from fluxway.common.tensor.sharding import (
 )
 from fluxway.transport.planner import TransportPlanner
 
+jnp = pytest.importorskip("jax.numpy")
 
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    set_backend("jax")
-    yield
+
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 
 def test_resharding_2_to_6_static_chunk():

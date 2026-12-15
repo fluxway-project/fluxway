@@ -76,6 +76,9 @@ recommendation = [
 ]
 
 
+[project.scripts]
+fluxway-profiler = "fluxway.profiler.__main__:main"
+
 [project.urls]
 Homepage = "https://github.com/fluxway-project/fluxway"
 Documentation = "https://github.com/fluxway-project/fluxway#readme"
@@ -165,6 +168,7 @@ ignore-missing-imports = [
     "grain",
     "grain.python",
     "jax",
+    "jax.extend",
     "jax.numpy",
     "jax.sharding",
     "jax.tree_util",

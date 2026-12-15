@@ -1,18 +1,16 @@
 import pytest
-import jax.numpy as jnp
 from fluxway.common.tensor.index_descriptor import (
     IndexDescriptor,
     ContinuousIndex,
     IndexPattern,
     ExplicitIndex,
 )
-from fluxway.common.tensor.backend import set_backend, get_backend
+from fluxway.common.tensor.backend import get_backend
+
+jnp = pytest.importorskip("jax.numpy")
 
 
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    set_backend("jax")
-    yield
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 
 def test_continuous_index_merge_contiguous():

@@ -4,7 +4,7 @@ from typing import cast
 
 from fluxway.common.graph.ir import CompiledOperator
 
-from fluxway.profiler.record import RECORD_WIDTH, TraceArena
+from fluxway.profiler.record import RECORD_BYTES, TraceArena
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.profiler.user_api import activate_user_profiler
 from fluxway.resources import ResourceProfile
@@ -57,7 +57,7 @@ def _function_spans(recorder: TraceRecorder):
 
 def test_regular_operator_records_function_span() -> None:
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=16 * RECORD_WIDTH * 8),
+        TraceArena(buffer_bytes=16 * RECORD_BYTES),
         run_id="function-span",
         process_name="worker/test/rank:0",
     )
@@ -82,7 +82,7 @@ def test_regular_operator_records_function_span() -> None:
 
 def test_coroutine_operator_span_includes_await() -> None:
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=16 * RECORD_WIDTH * 8),
+        TraceArena(buffer_bytes=16 * RECORD_BYTES),
         run_id="function-span",
         process_name="worker/test/rank:0",
     )

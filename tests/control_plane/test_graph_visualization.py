@@ -98,6 +98,7 @@ def _build_graph():
 
 
 def test_visualize_graph_projects_graph_and_compiled_graph(tmp_path):
+    pytest.importorskip("model_explorer")
     source_graph = _build_graph()
     output = fw.visualize_graph(source_graph, tmp_path / "bundle")
 
@@ -254,6 +255,7 @@ def test_visualize_graph_projects_graph_and_compiled_graph(tmp_path):
 
 
 def test_visualize_graph_reads_resources_from_compiled_declaration(tmp_path):
+    pytest.importorskip("model_explorer")
     source_graph = _build_graph()
     source_graph.nodes["target"].resource_profile = fw.ResourceProfile(base={"CPU": 99})
 
@@ -270,6 +272,7 @@ def test_visualize_graph_reads_resources_from_compiled_declaration(tmp_path):
 
 
 def test_visualize_graph_preserves_special_characters_and_empty_description(tmp_path):
+    pytest.importorskip("model_explorer")
     builder = fw.Builder()
     builder.add_node('source/<&"', _VisualizationSPMD, description="")
     builder.add_node("target", _VisualizationSPMD)
@@ -296,6 +299,7 @@ def test_visualize_graph_preserves_special_characters_and_empty_description(tmp_
 
 
 def test_visualize_graph_protects_existing_directories(tmp_path):
+    pytest.importorskip("model_explorer")
     graph = _build_graph()
     destination = tmp_path / "bundle"
     destination.mkdir()
@@ -320,6 +324,7 @@ def test_visualize_graph_protects_existing_directories(tmp_path):
 def test_visualize_graph_restores_bundle_when_directory_swap_fails(
     monkeypatch, tmp_path
 ):
+    pytest.importorskip("model_explorer")
     graph = _build_graph()
     destination = fw.visualize_graph(graph, tmp_path / "bundle")
     original = {path.name: path.read_bytes() for path in destination.iterdir()}
@@ -343,10 +348,9 @@ def test_visualize_graph_restores_bundle_when_directory_swap_fails(
 
 
 def test_view_graph_uses_model_explorer_config(monkeypatch, tmp_path):
+    model_explorer = pytest.importorskip("model_explorer")
     bundle = fw.visualize_graph(_build_graph(), tmp_path / "bundle")
     calls = {}
-
-    import model_explorer  # pyrefly: ignore [missing-import]
 
     monkeypatch.setattr(
         model_explorer,
@@ -370,6 +374,7 @@ def test_view_graph_uses_model_explorer_config(monkeypatch, tmp_path):
 def test_visualization_dependency_and_service_failures_are_explicit(
     monkeypatch, tmp_path
 ):
+    model_explorer = pytest.importorskip("model_explorer")
     graph = _build_graph()
     bundle = fw.visualize_graph(graph, tmp_path / "bundle")
     real_import = builtins.__import__
@@ -388,8 +393,6 @@ def test_visualization_dependency_and_service_failures_are_explicit(
         fw.visualize_graph(graph, bundle, overwrite=True)
 
     monkeypatch.setattr(builtins, "__import__", real_import)
-
-    import model_explorer  # pyrefly: ignore [missing-import]
 
     def fail_service(**kwargs):
         raise RuntimeError("service failed")

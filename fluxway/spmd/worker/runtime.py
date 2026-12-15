@@ -15,11 +15,12 @@ import threading
 from typing import Any, cast
 import weakref
 
+from fluxway.common.graph.canonical_lanes import DEFAULT_EXECUTION_LANE
 from fluxway.common.runtime import asyncio_runtime
 from fluxway.profiler.recorder import WORKER_OUTBOUND_TASK
 
 
-WORKER_PROCESS_DEFAULT_EXECUTION_LANE = "__default__"
+WORKER_PROCESS_DEFAULT_EXECUTION_LANE = DEFAULT_EXECUTION_LANE
 ScheduleKey = tuple[int, int, int, str]
 
 
@@ -230,7 +231,6 @@ class WorkerProcessCallRuntime:
         fn: Callable[[], Any],
         *,
         callable_id: str,
-        resource_id: int,
         execution_lane: str,
     ) -> Any:
         if self._closed:
@@ -264,7 +264,6 @@ class WorkerProcessCallRuntime:
                 return context.run(invoke)
             with recorder.worker_process_thread_run(
                 callable_id=callable_id,
-                resource_id=resource_id,
             ):
                 return context.run(invoke)
 
@@ -278,7 +277,6 @@ class WorkerProcessCallRuntime:
         else:
             with recorder.worker_process_submit(
                 callable_id=callable_id,
-                resource_id=resource_id,
                 pending_call_count=self.pending_count(execution_lane) + 1,
             ):
                 future = executor.submit(run_in_worker_thread)
@@ -295,13 +293,11 @@ class WorkerProcessCallRuntime:
             if recorder is not None and start_future is not None:
                 async with recorder.worker_process_queue_wait(
                     callable_id=callable_id,
-                    resource_id=resource_id,
                     pending_call_count=self.pending_count(execution_lane),
                 ):
                     await start_future
                 async with recorder.worker_process_future_wait(
                     callable_id=callable_id,
-                    resource_id=resource_id,
                     pending_call_count=self.pending_count(execution_lane),
                 ):
                     return await asyncio.wrap_future(future)

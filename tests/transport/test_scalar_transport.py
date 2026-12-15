@@ -1,22 +1,19 @@
 import asyncio
 
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.tensor.backend import set_backend
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
 from fluxway.common.tensor.sharding import ShardingConfig
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.transport.communication import AsyncDataDistributor
 from fluxway.transport.manifest import ENTRY_EXPECTED_COUNT, FRAME_SENDER_SPMD_CODE
 
+jnp = pytest.importorskip("jax.numpy")
 
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    set_backend("jax")
-    yield
+
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 
 def test_scalar_replication_self_delivery_uses_frame_abi():

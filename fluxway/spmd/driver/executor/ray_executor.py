@@ -1,4 +1,5 @@
 import asyncio
+from functools import partial
 from typing import Any
 from collections.abc import Mapping
 
@@ -35,6 +36,12 @@ from fluxway.placement.worker_group import (
     worker_tensor_device,
 )
 from fluxway.common.core.logging import get_logger
+from fluxway.common.runtime.worker_env import (
+    build_worker_rank_env_vars,
+    merge_worker_runtime_env,
+)
+from fluxway.profiler.snapshots import apply_recording_change, collect_snapshots
+from fluxway.profiler.record import RecordingChange, ProfilerSnapshot
 from fluxway.diagnostics import prepare_worker_runtime_env
 from fluxway.spmd.driver.executor.base import AbstractWorkerExecutor
 
@@ -61,8 +68,17 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
         self._worker_handles: dict[int, Any] = {}
         self._attested_node_ids: tuple[str, ...] | None = None
         self.spmd_id = None
+        self._startup_credits: dict[str, tuple[int, int]] | None = {}
 
-    def _build_worker_opts(self, bundle_idx: int, name: str) -> dict[str, Any]:
+    def _build_worker_opts(
+        self,
+        bundle_idx: int,
+        name: str,
+        *,
+        rank: int | None = None,
+        world_size: int | None = None,
+        rank_topology: Mapping[str, int] | None = None,
+    ) -> dict[str, Any]:
         """Build .options() kwargs for a worker actor."""
         opts: dict[str, Any] = {"name": name}
         if self.placement_group is not None:
@@ -71,9 +87,25 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
                 placement_group_bundle_index=bundle_idx,
                 placement_group_capture_child_tasks=False,
             )
-        opts["runtime_env"] = RuntimeEnv(
-            **prepare_worker_runtime_env(self._runtime_env)
-        )
+        runtime_env = self._runtime_env
+        if (
+            rank is not None
+            and world_size is not None
+            and rank_topology is not None
+            and self.spmd_id is not None
+        ):
+            generated_env = build_worker_rank_env_vars(
+                mode=self.config.worker_env_mode,
+                spmd_id=self.spmd_id,
+                rank=rank,
+                world_size=world_size,
+                local_rank=rank_topology["local_rank"],
+                local_world_size=rank_topology["local_world_size"],
+                node_rank=rank_topology["node_rank"],
+                num_nodes=rank_topology["num_nodes"],
+            )
+            runtime_env = merge_worker_runtime_env(runtime_env, generated_env)
+        opts["runtime_env"] = RuntimeEnv(**prepare_worker_runtime_env(runtime_env))
 
         opts.update(ray_actor_options(self.worker_resource))
         logger.debug(f"Worker opts for {name}: {opts}")
@@ -119,9 +151,24 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
         self, spmd_id: str, driver_handle: Any, controller_handle: Any
     ) -> None:
         self.spmd_id = spmd_id
+        world_size = len(self.worker_bundle_indices)
+        if self.expected_node_ids and len(self.expected_node_ids) != world_size:
+            raise ValueError(
+                f"expected_node_ids length ({len(self.expected_node_ids)}) does not "
+                f"match world_size ({world_size}) for SPMD {spmd_id!r}."
+            )
+        precomputed_rank_info: dict[int, dict[str, int]] = (
+            self._compute_rank_info(dict(enumerate(self.expected_node_ids)))
+            if self.expected_node_ids and world_size > 0
+            else {}
+        )
         for rank, bundle_idx in enumerate(self.worker_bundle_indices):
             opts = self._build_worker_opts(
-                bundle_idx, f"spmd_worker_{self.spmd_id}_{rank}"
+                bundle_idx,
+                f"spmd_worker_{self.spmd_id}_{rank}",
+                rank=rank,
+                world_size=world_size,
+                rank_topology=precomputed_rank_info.get(rank),
             )
             worker = SPMDWorker.options(**opts).remote(  # type: ignore[attr-defined]
                 config=self.config,
@@ -274,19 +321,31 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
         results = await asyncio.gather(*tasks.values())
         return dict(zip(tasks.keys(), results, strict=True))
 
-    async def export_profiler_snapshots(self) -> dict[Any, Any]:
-        tasks = {
-            rank: worker.export_profiler_snapshot.remote()
-            for rank, worker in self._worker_handles.items()
-        }
-        if not tasks:
-            return {}
-        results = await asyncio.gather(*tasks.values())
-        return {
-            rank: snapshot
-            for rank, snapshot in zip(tasks.keys(), results, strict=True)
-            if snapshot is not None
-        }
+    async def export_profiler_snapshots(
+        self,
+        *,
+        timeout_s: float | None = None,
+        best_effort: bool = False,
+    ) -> dict[Any, Any]:
+        return await collect_snapshots(
+            {
+                rank: partial(
+                    worker.export_profiler_snapshot.remote,
+                    best_effort=best_effort,
+                )
+                for rank, worker in self._worker_handles.items()
+            },
+            best_effort=best_effort,
+            timeout_s=timeout_s,
+            owner=f"worker/{self.spmd_id}",
+        )
+
+    async def set_profiler_recording(
+        self, change: RecordingChange
+    ) -> dict[int, ProfilerSnapshot | None]:
+        return await apply_recording_change(
+            self._worker_handles, change, owner=f"worker/{self.spmd_id}"
+        )
 
     def register_topology(
         self,
@@ -441,6 +500,15 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
         if worker is not None:
             worker.set_op_runnable.remote(op_name, True, op_runnable_epoch)
 
+    def update_worker_allowed_step(
+        self, op_name: str, allowed_step: int, credit_epoch: int = 0
+    ) -> None:
+        if self._startup_credits is not None:
+            self._startup_credits[op_name] = (allowed_step, credit_epoch)
+            return
+        for worker in self._worker_handles.values():
+            worker.set_allowed_step.remote(op_name, allowed_step, credit_epoch)
+
     def broadcast_control_argument(
         self, target_op: str, names: list[str], step: int, values: list[Any]
     ) -> None:
@@ -469,9 +537,12 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
             worker.resume_sources.remote()
 
     async def activate_execution(self) -> None:
+        # Install the complete initial view in the activation RPC. Subsequent
+        # advances can race with it safely because workers reject stale epochs.
+        credits, self._startup_credits = self._startup_credits, None
         await asyncio.gather(
             *(
-                worker.activate_execution.remote()
+                worker.activate_execution.remote(credits)
                 for worker in self._worker_handles.values()
             )
         )

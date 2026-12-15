@@ -14,12 +14,10 @@ the factory \u2014 callers must wrap tensors in ``LiteralIndices`` /
 
 import dataclasses
 
-import jax.numpy as jnp
 import pytest
 
 from fluxway.common.tensor.index_descriptor import RaggedIndex
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.tensor.backend import set_backend
 from fluxway.common.tensor.sharding import (
     IdentityIndices,
     LiteralIndices,
@@ -32,11 +30,10 @@ from fluxway.common.tensor.sharding import (
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.transport.planner import TransportPlanner
 
+jnp = pytest.importorskip("jax.numpy")
 
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    set_backend("jax")
-    yield
+
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 
 def _domain(target, axis_sizes, axis_indices):

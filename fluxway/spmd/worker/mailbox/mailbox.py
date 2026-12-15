@@ -88,8 +88,15 @@ class TransportShardView:
             self._unwrap(self.payloads[index]), device=backend.default_device
         )
         count = self.counts[index]
-        if backend.shape(payload):
-            return payload[:count]
+        shape = backend.shape(payload)
+        if shape:
+            if count < 0 or count > shape[0]:
+                raise ValueError(
+                    f"TransportShardView payload count={count} out of bounds "
+                    f"for leading dimension {shape[0]}."
+                )
+            if shape[0] != count:
+                return payload[:count]
         return payload
 
     @property

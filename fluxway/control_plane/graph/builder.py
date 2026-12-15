@@ -37,7 +37,9 @@ from fluxway.common.tensor.sharding import (
     ShardingSpec,
     AlgebraicRouting,
 )
-from fluxway.common.graph.policy import ArgumentType
+from fluxway.common.graph.policy import ArgumentType, GraphExecutionMode
+from fluxway.common.runtime.transport import validate_ray_object_store_threshold_bytes
+from fluxway.common.runtime.worker_env import coerce_worker_env_mode
 from fluxway.control_plane.checkpointer.component import CheckpointComponentBinding
 
 
@@ -71,8 +73,10 @@ class Builder:
             description: Human-readable description of the node
             mesh: Optional DeviceMesh override. If provided, it takes precedence
                   over the mesh defined in the @spmd decorator.
-            resource: Optional resource dict override (e.g. {"num_gpus": 1}).
+            resource_profile: Optional ResourceProfile override.
             runtime_env: Optional Ray runtime_env dict override.
+            worker_env_mode: Optional WorkerEnvMode override for worker env injection.
+            data_plane_ray_object_store_threshold_bytes: Optional Plasma spill threshold override.
             operator_configs: Optional dict of {op_name: {config_key: value}}
                               to override or register operator configurations.
 
@@ -100,6 +104,10 @@ class Builder:
             )
         resource_override = kwargs.pop("resource_profile", None)
         runtime_env_override = kwargs.pop("runtime_env", None)
+        worker_env_mode_override = kwargs.pop("worker_env_mode", None)
+        ray_object_store_threshold_override = kwargs.pop(
+            "data_plane_ray_object_store_threshold_bytes", None
+        )
         operator_configs = kwargs.pop("operator_configs", None)
         if "priority" in kwargs or "placement_strategy" in kwargs:
             raise TypeError(
@@ -109,8 +117,8 @@ class Builder:
         resource_profile = spmd_class.get_resource_profile()
         spmd_config = copy.deepcopy(spmd_class.get_spmd_config())
         unbound = [
-            name
-            for name, spec in spmd_config.operator_specs.items()
+            op_name
+            for op_name, spec in spmd_config.operator_specs.items()
             if spec.owner is None
         ]
         if unbound:
@@ -131,6 +139,16 @@ class Builder:
 
         if runtime_env_override is not None:
             spmd_config.runtime_env = runtime_env_override
+        if worker_env_mode_override is not None:
+            spmd_config.worker_env_mode = coerce_worker_env_mode(
+                worker_env_mode_override
+            )
+        if ray_object_store_threshold_override is not None:
+            spmd_config.data_plane_ray_object_store_threshold_bytes = (
+                validate_ray_object_store_threshold_bytes(
+                    ray_object_store_threshold_override
+                )
+            )
 
         if operator_configs is not None:
             from fluxway.common.graph.bind import _apply_operator_configs
@@ -239,7 +257,6 @@ class Builder:
                              that will be passed to the reader as static_args.
         """
         from fluxway.reader.grain_reader import GrainReader
-        from fluxway.common.tensor.mesh import DeviceMesh
 
         reader_cls = reader_class or GrainReader
 
@@ -254,24 +271,20 @@ class Builder:
                 device_shape=(num_workers,), axis_names=("worker",)
             )
 
-        # Add as an SPMD node with the explicitly created mesh
-        # This triggers the mandatory mesh check in add_node
+        # Forward reader_kwargs through add_node so runtime_env, worker_env_mode,
+        # data_plane_ray_object_store_threshold_bytes, and operator_configs are
+        # applied consistently instead of being swallowed into static_args.
         self.add_node(
             name,
             reader_cls,
             description,
             mesh=reader_mesh,
             resource_profile=resource_profile,
+            **reader_kwargs,
         )
 
-        # Inject additional configuration
-        node = self._nodes[name]
-
-        # Merge data_source into static_args
-        all_static_args = {**reader_kwargs}
         if data_source is not None:
-            all_static_args["data_source"] = data_source
-        node.spmd_config.static_args.update(all_static_args)
+            self._nodes[name].spmd_config.static_args["data_source"] = data_source
 
         return self
 
@@ -641,7 +654,12 @@ class Builder:
 
         return tensor_map
 
-    def build(self, name: str = "") -> Graph:
+    def build(
+        self,
+        name: str = "",
+        *,
+        execution_mode: GraphExecutionMode = GraphExecutionMode.PIPELINED,
+    ) -> Graph:
         """
         Build and return the complete graph.
 
@@ -709,6 +727,7 @@ class Builder:
             spmds=tuple(spmd_specs),
             dependencies=tuple(self._edges),
             canonical_lane_presets=True,
+            execution_mode=execution_mode,
         )
         graph_nodes = {}
         for spmd_id, node in self._nodes.items():

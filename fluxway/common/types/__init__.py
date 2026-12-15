@@ -6,6 +6,7 @@ from fluxway.common.core.markers import (
     Data,
     DataFlow,
 )
+from fluxway.common.runtime.worker_env import WorkerEnvMode
 from fluxway.common.graph.config import (
     DEFAULT_INACTIVITY_TIMEOUT_SECS,
     Graph,
@@ -144,6 +145,7 @@ __all__ = [
     "NodeType",
     "DriverStatus",
     "WorkerStatus",
+    "WorkerEnvMode",
     "ExecutionWaitState",
     "CheckpointActivityPhase",
     "ControllerState",

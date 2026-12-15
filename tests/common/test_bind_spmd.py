@@ -5,6 +5,7 @@ import pytest
 
 from fluxway.common.graph.decorators import spmd, operator
 from fluxway.common.graph.bind import bind_spmd, _apply_operator_configs
+from fluxway.common.runtime.worker_env import WorkerEnvMode
 from fluxway import ResourceProfile
 
 
@@ -119,7 +120,19 @@ def test_bind_spmd_preserves_business_class_identity() -> None:
 
 
 def test_spmd_decorator_sets_per_spmd_rank_step_skew():
-    assert cast(Any, DecoratedSPMD).get_spmd_config().max_rank_step_skew == 3
+    config = cast(Any, DecoratedSPMD).get_spmd_config()
+    assert config.max_rank_step_skew == 3
+    assert config.worker_env_mode is WorkerEnvMode.FLUXWAY_ONLY
+
+    bound_compat = bind_spmd(
+        PlainBusinessClass,
+        resource_profile=ResourceProfile(base={"CPU": 1}),
+        mesh_axis_names=("dp",),
+        mesh_axis_shapes=(2,),
+        worker_env_mode=WorkerEnvMode.TORCH_COMPAT,
+        step={},
+    )
+    assert bound_compat.get_spmd_config().worker_env_mode is WorkerEnvMode.TORCH_COMPAT
 
 
 def test_bind_spmd_multiple_operators():
@@ -173,6 +186,10 @@ def test_bind_spmd_overrides_existing_decorated_operator():
     meta = config.operator_specs["step"]
     assert "x" in meta.input_sharding
     assert "y" in meta.input_sharding
+    from fluxway.common.graph.context import operator_context
+
+    with operator_context(static_args={}, rank=0, world_size=8):
+        assert Overridden.step(x=1, y=2) == {"x": 1, "y": 2}
 
 
 def test_bind_spmd_as_source():

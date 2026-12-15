@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 CANONICAL_LANE_COMPUTE: str = "compute"
 CANONICAL_LANE_IO: str = "io"
 CANONICAL_LANE_ORDER: tuple[str, ...] = (CANONICAL_LANE_COMPUTE, CANONICAL_LANE_IO)
+DEFAULT_EXECUTION_LANE: str = "__default__"
 
 
 _BASE_READER_CLS: type | None = None
@@ -25,6 +26,13 @@ def _get_base_reader() -> type:
 
         _BASE_READER_CLS = BaseReader
     return _BASE_READER_CLS
+
+
+def uses_lane_aware_phase_priority(policy: SchedulePolicy) -> bool:
+    """Return True when scheduling priority incorporates explicit lane or phase weights."""
+    return bool(
+        policy.lane_ordering or policy.lane_priorities or policy.phase_priorities
+    )
 
 
 def compute_lane_priority(policy: SchedulePolicy, lane: str | None) -> int:
@@ -43,6 +51,41 @@ def compute_lane_priority(policy: SchedulePolicy, lane: str | None) -> int:
     if lane not in lane_order:
         raise ValueError(f"lane {lane!r} is not in lane_order={lane_order!r}.")
     return len(lane_order) - lane_order.index(lane) - 1
+
+
+def compute_operator_static_priority(spec: OperatorSpec) -> int:
+    """Compute the step-independent static scheduling priority for an operator.
+
+    Higher returned values represent higher scheduling priority, matching the
+    negated primary key in ``SPMDWorker._effective_schedule_key``.
+    """
+    runtime_policy = spec.runtime_policy
+    policy = runtime_policy.schedule
+    base_priority = runtime_policy.priority
+    kind = policy.kind
+
+    if kind in ("fifo", "deadline_boost"):
+        if uses_lane_aware_phase_priority(policy):
+            return base_priority + compute_lane_priority(policy, policy.lane)
+        return base_priority
+
+    if kind in ("phase_order", "phase_graph"):
+        phase = policy.phase
+        phase_order = policy.phase_ordering
+        if phase is None or not phase_order or phase not in phase_order:
+            raise ValueError(
+                f"{kind} schedule for op={spec.name!r} has invalid phase={phase!r} "
+                f"phase_order={phase_order!r}."
+            )
+        if uses_lane_aware_phase_priority(policy):
+            return (
+                base_priority
+                + compute_lane_priority(policy, policy.lane)
+                + policy.phase_priorities.get(phase, 0)
+            )
+        return base_priority - phase_order.index(phase)
+
+    raise ValueError(f"Unsupported schedule policy {kind!r} for op={spec.name!r}.")
 
 
 def resolve_operator_execution_trait(
@@ -109,18 +152,19 @@ def apply_canonical_lane_presets(
     """
     inferred_lanes: dict[tuple[int, str], str | None] = {}
     resolved_traits: dict[tuple[int, str], OperatorExecutionTrait] = {}
+    io_flags: dict[tuple[int, str], bool] = {}
     has_compute = False
     has_io = False
     for spmd_idx, spmd in enumerate(spmds):
         for op_id, spec in spmd.operators.items():
             trait = resolve_operator_execution_trait(spec, spmd.spmd_class)
             resolved_traits[(spmd_idx, op_id)] = trait
+            io_flags[(spmd_idx, op_id)] = is_io_operator(spec, spmd.spmd_class)
             target_lane = infer_canonical_lane(spec, spmd.spmd_class)
             inferred_lanes[(spmd_idx, op_id)] = target_lane
-            effective_lane = spec.async_policy.schedule.lane or target_lane
-            if effective_lane == CANONICAL_LANE_COMPUTE:
+            if target_lane == CANONICAL_LANE_COMPUTE:
                 has_compute = True
-            elif effective_lane == CANONICAL_LANE_IO:
+            elif target_lane == CANONICAL_LANE_IO:
                 has_io = True
 
     should_inject_ordering = has_compute and has_io
@@ -133,14 +177,13 @@ def apply_canonical_lane_presets(
             schedule = spec.async_policy.schedule
             target_lane = inferred_lanes[(spmd_idx, op_id)]
             trait = resolved_traits[(spmd_idx, op_id)]
-            effective_lane = schedule.lane if schedule.lane is not None else target_lane
 
             updates: dict[str, Any] = {}
             if schedule.lane is None and target_lane is not None:
                 updates["lane"] = target_lane
             if (
                 should_inject_ordering
-                and effective_lane in (CANONICAL_LANE_COMPUTE, CANONICAL_LANE_IO)
+                and target_lane in (CANONICAL_LANE_COMPUTE, CANONICAL_LANE_IO)
                 and not schedule.lane_ordering
                 and not schedule.lane_priorities
             ):
@@ -149,17 +192,13 @@ def apply_canonical_lane_presets(
             spec_updates: dict[str, Any] = {}
             if spec.execution_trait is None:
                 spec_updates["execution_trait"] = trait
-            if is_io_operator(spec, spmd.spmd_class) and not spec.is_source:
+            if io_flags[(spmd_idx, op_id)] and not spec.is_source:
                 spec_updates["is_source"] = True
             if updates:
                 new_schedule = schedule.updated(**updates)
-                async_values = {
-                    name: getattr(spec.async_policy, name)
-                    for name in spec.async_policy.__class__.model_fields
-                }
-                async_values["schedule"] = new_schedule
-                new_async = spec.async_policy.__class__.model_validate(async_values)
-                spec_updates["async_policy"] = new_async
+                spec_updates["async_policy"] = spec.async_policy.updated(
+                    schedule=new_schedule
+                )
 
             if spec_updates:
                 new_operators[op_id] = spec.updated(**spec_updates)

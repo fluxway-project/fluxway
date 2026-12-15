@@ -111,7 +111,7 @@ class GravitinoLanceStorageFactory:
         )
         return GravitinoLanceStorage(
             self.config,
-            self.namespace,
+            namespace=self.namespace,
             component_id=storage_component,
             location=storage_location,
             max_storage_bytes=self.max_storage_bytes,

@@ -139,12 +139,14 @@ class SPMDSynchronizer:
 
         # Global flow control: op_name -> max allowed step (watermark from Controller)
         self._allowed_steps: dict[str, int] = {}
+        self._allowed_step_epochs: dict[str, int] = {}
 
         self._lock = threading.Lock()
 
         self._on_spmd_op_completed: Callable[[str, str, int], None] | None = None
         self._block_worker_op: OpRunnableControlCallback | None = None
         self._unblock_worker_op: OpRunnableControlCallback | None = None
+        self._update_worker_allowed_step: Callable[[str, int], None] | None = None
 
         self._expected_ops: set = set()
 
@@ -161,6 +163,7 @@ class SPMDSynchronizer:
         (all ranks share the same logical progress), this method broadcasts the
         counts to every rank slot, ensuring no rank starts at step 0 after restore.
         """
+        updated_allowed: list[tuple[str, int]] = []
         with self._lock:
             boundary_state = spmd_state.get("drain_boundary")
             if not isinstance(boundary_state, dict):
@@ -189,6 +192,7 @@ class SPMDSynchronizer:
                     and self._allowed_steps[op_name] < count
                 ):
                     self._allowed_steps[op_name] = count
+                    updated_allowed.append((op_name, count))
 
             logger.debug(
                 "SPMD %s loaded spmd_state steps=%s for %d workers",
@@ -196,6 +200,9 @@ class SPMDSynchronizer:
                 committed_cut,
                 self.num_workers,
             )
+        if self._update_worker_allowed_step is not None:
+            for op_name, allowed in updated_allowed:
+                self._update_worker_allowed_step(op_name, allowed)
 
     def register_expected_ops(self, ops: Iterable[str]) -> None:
         """Register statically known operators to properly anchor drain ceilings.
@@ -231,10 +238,12 @@ class SPMDSynchronizer:
         on_spmd_op_completed: Callable[[str, str, int], None] | None = None,
         block_worker_op: OpRunnableControlCallback | None = None,
         unblock_worker_op: OpRunnableControlCallback | None = None,
+        update_worker_allowed_step: Callable[[str, int], None] | None = None,
     ) -> None:
         self._on_spmd_op_completed = on_spmd_op_completed
         self._block_worker_op = block_worker_op
         self._unblock_worker_op = unblock_worker_op
+        self._update_worker_allowed_step = update_worker_allowed_step
 
     def _issue_op_runnable_epoch(self, rank: int, op_name: str) -> OpRunnableEpoch:
         return self._op_runnable_epoch_issuer.issue(rank, op_name)
@@ -563,15 +572,36 @@ class SPMDSynchronizer:
         with self._lock:
             return self._op_locked.get(op_name, False)
 
-    def update_allowed_step(self, op_name: str, step: int) -> None:
+    def update_allowed_step(
+        self, op_name: str, step: int, *, epoch: int | None = None
+    ) -> None:
+        if type(step) is not int or step < 0:
+            raise ValueError(
+                f"allowed_step must be a non-negative int for {self.spmd_id}.{op_name}, got {step!r}."
+            )
+        updated = False
         with self._lock:
+            resolved_epoch = (
+                self._allowed_step_epochs.get(op_name, 0) if epoch is None else epoch
+            )
+            if type(resolved_epoch) is not int or resolved_epoch < 0:
+                raise ValueError(
+                    f"credit epoch must be a non-negative int for {self.spmd_id}.{op_name}, "
+                    f"got {resolved_epoch!r}."
+                )
+            old_epoch = self._allowed_step_epochs.get(op_name, -1)
             old_step = self._allowed_steps.get(op_name, -1)
-            if step > old_step:
+            if (resolved_epoch, step) > (old_epoch, old_step):
+                self._allowed_step_epochs[op_name] = resolved_epoch
                 self._allowed_steps[op_name] = step
+                updated = True
                 logger.debug(
-                    f"SPMD {self.spmd_id} {op_name} allowed_step updated: {old_step} -> {step}"
+                    f"SPMD {self.spmd_id} {op_name} allowed_step updated: "
+                    f"({old_epoch}, {old_step}) -> ({resolved_epoch}, {step})"
                 )
                 self._check_worker_skew_internal(op_name)
+        if updated and self._update_worker_allowed_step is not None:
+            self._update_worker_allowed_step(op_name, step)
 
     # =========================================================================
     # Step Query
@@ -612,3 +642,5 @@ class SPMDSynchronizer:
             self._spmd_completed_count.clear()
             self._committed_spmd_count.clear()
             self._op_locked.clear()
+            self._allowed_steps.clear()
+            self._allowed_step_epochs.clear()

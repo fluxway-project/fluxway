@@ -51,6 +51,8 @@ class TracingDataPlaneCallable(DataPlaneCallable):
     ) -> ReceiverIngressCompletion:
         if not frames:
             raise ValueError("receive_transport_frames requires at least one frame.")
+        if not self._recorder.recording_enabled:
+            return await self._delegate.receive_transport_frames(frames)
         carrier = self._recorder.root_carrier.child(
             "transport_frame", self._remote_spmd_id, self._remote_rank
         )
@@ -83,6 +85,8 @@ class TracingDataPlaneCallable(DataPlaneCallable):
     async def receive_control(
         self, op_name: str, step: int, names: list[str], values: list[Any]
     ) -> Any:
+        if not self._recorder.recording_enabled:
+            return await self._delegate.receive_control(op_name, step, names, values)
         carrier = self._recorder.root_carrier.child(
             "control", self._remote_spmd_id, self._remote_rank, op_name, step
         )
@@ -135,6 +139,8 @@ class TracingDataPlaneBackendExecutor:
         )
 
     async def _send(self, send: Any, kwargs: dict[str, Any]) -> Any:
+        if not self._recorder.recording_enabled:
+            return await send(**kwargs)
         async with self._recorder.data_plane_send_step_frames(
             rank=int(kwargs.get("rank", 0)),
             exec_step=int(kwargs.get("exec_step", 0)),
@@ -263,6 +269,8 @@ class TracingLocalStepPlanExecutor:
     async def execute(self, plan: Any, registry: Any, step_context: Any = None) -> Any:
         if step_context is None:
             raise ValueError("TracingLocalStepPlanExecutor requires a step context.")
+        if not self._recorder.recording_enabled:
+            return await self._delegate.execute(plan, registry, step_context)
         async with self._recorder.local_step_plan_execute(
             op_name=step_context.op_name,
             step=step_context.step,
@@ -287,6 +295,8 @@ class TracingUserCallableExecutor:
         self._recorder = recorder
 
     async def execute(self, spec: Any) -> Any:
+        if not self._recorder.recording_enabled:
+            return await self._delegate.execute(spec)
         selected = self._delegate.select(spec)
         execution_mode = selected.lane.value
         compiled_operator = spec.compiled_operator

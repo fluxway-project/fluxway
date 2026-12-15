@@ -351,12 +351,14 @@ an asynchronous integration must retain the lease until its completion is proven
 An invalidated tensor cannot be read or exported.
 
 Same-process aliasing, same-node Ray delivery and cross-node transport require
-separate measurements. Reader/Input node affinity does not select Ray shared
-memory. `RayActorDataPlane` submits CPU payloads to Ray, which owns inter-process
-delivery and receiver allocation; even a readonly NumPy array may use private
-memory. Aliasing the received array during assembly does not prove copy-free
-delivery. Receiver producer caches use execution-cycle slots rather than one
-entry per absolute step.
+separate measurements. Reader/Input node affinity does not by itself guarantee
+shared-memory transfer. Below `data_plane_ray_object_store_threshold_bytes` (or
+when set to `0`), `RayActorDataPlane` passes payloads inline in Ray actor RPCs,
+which may use private memory even for readonly NumPy arrays; payloads at or
+above the threshold use the Ray Plasma Object Store path described below.
+Aliasing the received array during assembly does not prove copy-free delivery.
+Receiver producer caches use execution-cycle slots rather than one entry per
+absolute step.
 
 ## Delivery identity and numerical replay
 
@@ -421,3 +423,65 @@ Protocol failure closes frame admission and propagates through the execution
 failure channel. Input release and payload retirement remain tracked
 asynchronous operations; scheduling them does not prove they have finished.
 See [coherence protocol](coherence_protocol.md) and [architecture](ARCHITECTURE.md).
+
+## `RayActorDataPlane` Plasma Object Store path for large tensors
+
+When Ray is initialized and a sender SPMD's
+`data_plane_ray_object_store_threshold_bytes` (configurable via `@spmd`,
+`@spmd_source`, `bind_spmd`, `Builder.add_node`, `Builder.add_reader`, or
+`RayActorDataPlane(..., object_store_threshold_bytes=...)`; default `1 MiB` /
+`1_048_576` bytes on `SPMDConfig`) is positive, `RayActorDataPlane` spills
+arrays whose host byte size meets or exceeds the threshold into the Ray Plasma
+Object Store via `RayObjectRefSegment`. Set the threshold to `0` to disable this
+path.
+
+- **Sender**: C-contiguous CPU `np.ndarray` views (including `owndata=False`
+  slice views) and contiguous CPU `torch.Tensor` payloads are placed into Plasma
+  without a pre-copy; non-contiguous CPU arrays and GPU tensors are materialized
+  to contiguous host memory first. Serialization encodes a 1-D `uint8` byte view
+  off the event loop (`asyncio.to_thread`) and supports all 23 registered
+  standard and `ml_dtypes` dtypes (`bfloat16`, `float8_*`, etc.).
+- **Receiver**: batch-resolves `RayObjectRefSegment` references with a single
+  `ray.get` off the event loop (`resolve_ray_object_ref_segments`) and
+  reconstructs readonly `np.ndarray` views in `O(1)` via
+  `.view(dtype).reshape(shape)`.
+- **Access-intent safety**: backends that enforce readonly CPU views consume
+  single-shard Plasma buffers zero-copy on `TensorAccessIntent.READONLY` ports.
+  `TensorAccessIntent.WRITABLE` and `TensorAccessIntent.DONATE` ports
+  materialize a private writable copy before `AllocationRegistry.bind` so Plasma
+  shared memory is never mutated in place. PyTorch cannot enforce readonly CPU
+  storage, so importing a readonly NumPy array into `TorchBackend` creates a
+  private copy (and `copy=False` raises `ValueError`).
+
+## `AxonDataPlane` and `TorchBackend` CUDA integration
+
+When sending CUDA `torch.Tensor` payloads over `AxonDataPlane`:
+
+- **Contiguity**: non-contiguous CUDA views raise `ValueError` immediately with
+  no silent copy.
+- **Producer synchronization and pinning**: construct CUDA `TransportTensor`
+  instances on the stream that performed the last write (joining any other
+  writing streams before handoff) so the recorded producer CUDA event covers
+  all prior writes. Before RDMA/IPC transmission, `AxonDataPlane` orders
+  producer events through `handle.wait_cuda_event(event)`,
+  `handle.get_cuda_stream(device).wait_event(event)`, or
+  `handle.cuda_stream.wait_event(event)`, falling back to off-loop
+  `event.synchronize()` when no stream hook is provided. Strong references stay
+  pinned until `ReceiverIngressCompletion` settles, including across caller
+  cancellation.
+- **Consumer lease binding**:
+  - `TorchBackend.consume_cuda_tensor(tt, *, access=TensorAccessIntent.READONLY, stream=None)`
+    acquires a consumer lease, waits for the producer event on `stream`
+    (defaulting to the current CUDA stream), yields a zero-copy `torch.Tensor`,
+    and records a CUDA event on exit so `CudaStreamLeaseReleaser` releases the
+    lease after all enqueued GPU kernels complete.
+  - `TorchBackend.consume_tensor(tt, *, access=TensorAccessIntent.READONLY, stream=None)`
+    returns `(tensor, lease)` for manual release via
+    `lease.release_on_cuda_stream(stream=None)` or
+    `await lease.async_release_on_cuda_stream(stream=None)`. PyTorch CUDA
+    tensors default to the current stream, non-PyTorch GPU tensors require an
+    explicit stream, and CPU tensors release immediately. Cancelling
+    `async_release_on_cuda_stream` stops waiting without dropping the deferred
+    release.
+  - `TorchBackend.asarray(x, *, copy=None, device=None, stream=None)` forwards
+    `stream` for DLPack CUDA stream handoff.

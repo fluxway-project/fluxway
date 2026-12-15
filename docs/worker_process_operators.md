@@ -113,7 +113,7 @@ ownership](placement_recipe.md#register-resources-created-inside-a-worker).
 
 | Callable | Execution |
 | --- | --- |
-| Ordinary Python function | Submitted asynchronously to a named worker-local thread lane, from its first call |
+| Ordinary Python function | Submitted asynchronously to a named worker-local thread lane |
 | Ordinary function returning a coroutine object | The worker thread runs that coroutine to completion |
 | Coroutine function (`async def`) | Uses `COROUTINE_ASYNC` and runs cooperatively on the actor event loop |
 
@@ -160,6 +160,11 @@ Thread lanes and state locks are separate boundaries. `thread_safe()` permits
 overlapping calls on the same owner; `exclusive()` preserves mutual exclusion. Blocking
 work inside a coroutine still blocks the event loop.
 
+With profiling enabled, `user_callable.execute` includes queue wait;
+`user_callable.function_run` measures the function invocation without lane
+queueing or worker context setup. `worker_process_call.thread_run` records the
+worker-thread interval. Profiling records the selected lane directly.
+
 ### Concurrency during shutdown
 
 ```mermaid
@@ -205,7 +210,7 @@ flowchart TD
 
     AP -->|Compiles to| CAP["CompiledAsyncPolicy<br/>(is_pipelined, max_staleness)"]
     SP -->|Compiles to| PG["PhaseGate Barriers & Queue Sorter"]
-    ST -->|Binds to| LK["Actor Instance Lock / Thread-Safe Dispatch"]
+    ST -->|Binds to| LK["State Resource Locks / Thread-Safe Dispatch"]
 
     CAP & PG & LK --> RUNTIME["SPMDWorker Cooperative Execution Engine"]
 ```
@@ -216,10 +221,10 @@ flowchart TD
 
 `AsyncPolicy` defines the operator's forward progression window across steps or microbatches, offering three peer and orthogonal concurrency execution modes:
 
-#### `AsyncPolicy.sync` (Strict Single-Step Synchronous)
+#### `AsyncPolicy.sync` (Per-Operator Single-Step)
 
-* **Core Semantics**: Strict single-step execution with fixed pipeline depth 1 (`depth=1`). The next step is never scheduled until the current step finishes input preparation, execution, and commit.
-* **When to Use**: Single-step debugging and verification, strong barrier synchronization, or strictly non-overlappable sequential workloads.
+* **Core Semantics**: Per-operator single-step execution (`depth=1`). The next step of this operator waits until its current step finishes input preparation, execution, and commit. For whole-graph serial execution across all operators and SPMDs, use `GraphExecutionMode.STRICT_SYNC` (see below).
+* **When to Use**: Per-operator serial debugging, barrier-synchronized stages, or non-overlapping stateful updates.
 
 ```mermaid
 gantt
@@ -315,12 +320,12 @@ sequenceDiagram
     Worker->>Worker: Step 3 Compute (Resumes with fresh weights W1)
 ```
 
-#### Rapid Selection Decision Tree
+#### Selection Decision Tree
 
 ```mermaid
 flowchart TD
     Start{"What execution concurrency does the operator require?"}
-    Start -->|Single-step serial debugging / Strict step commit| Sync["AsyncPolicy.sync()<br/>(depth=1, zero cross-step overlap)"]
+    Start -->|Single-step serial execution per operator| Sync["AsyncPolicy.sync()<br/>(depth=1, per-operator)"]
     Start -->|Streaming data / Pipelined overlap / Multi-microbatch training| Pipe["AsyncPolicy.pipelined(depth=K)<br/>(Sliding window overlap, bounded backpressure)"]
     Start -->|Parameter Server / Asynchronous SGD / Bounded staleness| Stale["AsyncPolicy.bounded_stale(depth=K, max_staleness=M)<br/>(SSP mode, auto-fence on staleness bound)"]
 ```
@@ -329,8 +334,31 @@ flowchart TD
 
 ### 2. State Access Policy (`StatePolicy`)
 
-* **`StatePolicy.exclusive()`**: **Default policy**. Serializes execution for operators sharing the same SPMD instance lock. Parameter updates and stateful mutable buffers must preserve this policy.
-* **`StatePolicy.thread_safe()`**: Removes the instance lock. Used when the operator is completely stateless or its internal resources are thread-safe, permitting concurrent cross-step execution on the same actor.
+Default and named locks can coexist on one instance. Omitting `state` in
+`sync()`, `pipelined()`, or `bounded_stale()` selects `StatePolicy.exclusive()`.
+This default lock excludes all other calls using default or named locks on
+the same instance.
+
+To allow overlap, declare the complete set of resources each concurrent
+operator accesses. For example, an update using
+`StatePolicy.exclusive("cache", "model")` and a prefetch using
+`StatePolicy.exclusive("queue")` can overlap when lanes and dependencies allow.
+A checkpoint using the default lock waits for both to finish and blocks both
+while it runs. Named locks serialize calls that share any resource.
+`StatePolicy` deduplicates and sorts resource names during validation.
+
+In `operator_context`, same-task nested calls may reuse locks held by the
+caller. An outer default lock covers every named resource on that instance.
+If a nested call would have to wait for another task, including when upgrading
+from a named lock to the default lock, it raises `RuntimeError` to avoid
+deadlock. Use
+`await asyncio.to_thread(Model.update, ...)` if a synchronous call may need to
+wait on an event loop.
+
+Use `StatePolicy.thread_safe()` only for stateless or internally synchronized
+operators. These calls bypass all state locks, even while the default lock is
+held. If you relied on the previous implicit lock bypass in `bounded_stale()`,
+verify thread safety before opting in explicitly.
 
 ---
 
@@ -362,7 +390,7 @@ flowchart TD
 
 ### 4. Orthogonal Composition Patterns
 
-Fluxway avoids rigid monolithic modes. By orthogonally composing `AsyncPolicy` (progression depth and window) with `SchedulePolicy` (causal barriers and ordering), diverse high-performance patterns emerge naturally:
+Compose `AsyncPolicy` (progression depth and window) orthogonally with `SchedulePolicy` (causal barriers and ordering):
 
 #### Pattern A: Streaming Ingestion & Backpressure
 
@@ -451,12 +479,6 @@ def update(self, grads: Gradients) -> None:
     self.optimizer_step(grads)
 ```
 
-With profiling enabled, `user_callable.execute` includes queue wait;
-`user_callable.function_run` measures the function invocation without lane
-queueing or worker context setup. `worker_process_call.thread_run` records the
-worker-thread interval. Profiling observes the selected lane without dispatching
-it a second time.
-
 ## Initialization errors
 
 A class that calls `jax.distributed.initialize` without the marker is rejected
@@ -500,16 +522,17 @@ flowchart TD
 
 During graph compilation (`Builder.build`), the framework resolves operator execution traits and infers canonical lanes based on static operator metadata (`fluxway.common.graph.canonical_lanes`):
 
-* **`OperatorExecutionTrait.IO_SOURCE`**: Operators marked with `is_source=True`, declaring a `source` descriptor, or belonging to a class inheriting from `BaseReader` default to the `"io"` lane.
-* **`OperatorExecutionTrait.SYNC_COMPUTE`**: Regular synchronous compute operators (`def` methods) default to the `"compute"` lane and run on bounded worker thread pools where C extensions release the GIL without blocking the event loop.
+* **I/O source (`is_io_operator`)**: Synchronous operators marked with `is_source=True`, declaring a `source` descriptor, or belonging to a class inheriting from `BaseReader` default to the `"io"` lane (their execution trait is `OperatorExecutionTrait.SYNC_COMPUTE`).
+* **`OperatorExecutionTrait.SYNC_COMPUTE` (non-I/O)**: Regular synchronous compute operators (`def` methods) default to the `"compute"` lane and run on bounded worker thread pools where C extensions release the GIL without blocking the event loop.
 * **`OperatorExecutionTrait.ASYNC_COROUTINE`**: `async def` operators remain unassigned to thread lanes (`lane=None`) and execute directly on the asyncio event loop for lightweight asynchronous I/O and network coordination.
 
 ```mermaid
 flowchart TD
     Op["@operator Definition"] --> Resolve["resolve_operator_execution_trait()"]
     Resolve --> Trait{"OperatorExecutionTrait"}
-    Trait -->|IO_SOURCE| IOLane["Canonical 'io' Lane"]
-    Trait -->|SYNC_COMPUTE| CompLane["Canonical 'compute' Lane"]
+    Trait -->|SYNC_COMPUTE| IOCheck{"is_io_operator()"}
+    IOCheck -->|True| IOLane["Canonical 'io' Lane"]
+    IOCheck -->|False| CompLane["Canonical 'compute' Lane"]
     Trait -->|ASYNC_COROUTINE| Loop["Asyncio Event Loop (lane=None)"]
 
     IOLane --> Sched["compute_lane_priority(policy, lane)"]
@@ -517,7 +540,7 @@ flowchart TD
     Sched --> PriQueue["Cooperative Priority Dispatcher"]
 ```
 
-The helper `compute_lane_priority(policy, lane)` serves as the single source of truth for priority calculation based on `SchedulePolicy.lane_priorities` or `SchedulePolicy.lane_ordering`.
+The helper `compute_lane_priority(policy, lane)` computes priority from `SchedulePolicy.lane_priorities` or `SchedulePolicy.lane_ordering`.
 
 The following example demonstrates static trait resolution, canonical lane inference, and priority computation:
 
@@ -525,6 +548,7 @@ The following example demonstrates static trait resolution, canonical lane infer
 from fluxway.common.graph.canonical_lanes import (
     compute_lane_priority,
     infer_canonical_lane,
+    is_io_operator,
     resolve_operator_execution_trait,
 )
 from fluxway.common.graph.decorators import get_spmd_config, operator, spmd
@@ -553,7 +577,8 @@ read_spec = config.operator_specs["read_batch"]
 compute_spec = config.operator_specs["sync_compute"]
 async_spec = config.operator_specs["async_coord"]
 
-assert resolve_operator_execution_trait(read_spec, PipelineModel) == OperatorExecutionTrait.IO_SOURCE
+assert resolve_operator_execution_trait(read_spec, PipelineModel) == OperatorExecutionTrait.SYNC_COMPUTE
+assert is_io_operator(read_spec, PipelineModel)
 assert infer_canonical_lane(read_spec, PipelineModel) == "io"
 
 assert resolve_operator_execution_trait(compute_spec, PipelineModel) == OperatorExecutionTrait.SYNC_COMPUTE
@@ -562,7 +587,6 @@ assert infer_canonical_lane(compute_spec, PipelineModel) == "compute"
 assert resolve_operator_execution_trait(async_spec, PipelineModel) == OperatorExecutionTrait.ASYNC_COROUTINE
 assert infer_canonical_lane(async_spec, PipelineModel) is None
 
-# Single-source priority calculation
 policy = SchedulePolicy.fifo(lane="compute", lane_order=("compute", "io"))
 assert compute_lane_priority(policy, "compute") == 1
 assert compute_lane_priority(policy, "io") == 0
@@ -618,3 +642,78 @@ publish those references. Worker `save` returns `WorkerSaveResult`, while
 carry `CheckpointCommitPermit`; stale permits are rejected after a coordinator
 generation change. See [checkpoint components](checkpoint.md) for registration
 examples and the complete capability contract.
+
+## Compile-time lane lock and HOL diagnostics
+
+During graph compilation (`Builder.build`, `FunctionalGraph.build`, or
+`compile_graph`), Fluxway checks each SPMD and records structured
+`GraphCompileDiagnostic` entries (fields: `code`, `spmd_id`, `operators`,
+`lock_key`, `message`, `warning_cls`) on `CompiledGraph.diagnostics` while
+emitting subclasses of `FluxwayGraphWarning` (all exported from top-level
+`fluxway`):
+
+- `CrossLaneExclusiveLockWarning` (`code="cross_lane_exclusive_lock"`): emitted
+  when synchronous operators in the same SPMD are assigned to distinct thread
+  lanes (for example canonical `"io"` and `"compute"`) yet share a
+  `StatePolicy.exclusive(...)` lock, serializing both lanes. Split independent
+  resources (for example `StatePolicy.exclusive("reader")` and
+  `StatePolicy.exclusive("model")`) or declare `StatePolicy.thread_safe()`.
+- `PhaseGraphHOLBlockingWarning` (`code="phase_graph_hol_blocking"`): emitted
+  when a `phase_graph` edge `(before_phase, after_phase, delta)` with
+  `delta >= 2` connects a higher-priority operator to a lower-priority operator
+  sharing a `StatePolicy.exclusive(...)` lock, risking head-of-line blocking.
+  Split resources, use `StatePolicy.thread_safe()`, or tighten `delta <= 1`.
+
+Diagnostics are skipped under `GraphExecutionMode.STRICT_SYNC`
+(`CompiledGraph.diagnostics == ()`).
+
+## `AsyncPolicy.sync()` vs `GraphExecutionMode.STRICT_SYNC`
+
+`AsyncPolicy.sync()` restricts a **single operator** to `depth=1` (at most one
+in-flight step for that operator). Without cross-operator phase gates or
+flow-control credits, other operators in the same SPMD (for example `read(t+1)`
+and `compute(t)`) or in downstream SPMDs can still overlap across steps.
+
+For whole-graph single-step serial execution (debugging or serial baselines),
+pass `execution_mode=fw.GraphExecutionMode.STRICT_SYNC` (default
+`GraphExecutionMode.PIPELINED`) to `Builder.build(...)`,
+`FunctionalGraph.build(...)`, or `compile_graph(...)`:
+
+- Converts every operator to `AsyncPolicy.sync()` (preserving state and lane
+  settings).
+- For multi-operator SPMDs, injects sequential `(a, b, 0)` and wrap-around
+  `(last_op, first_op, 1)` `phase_graph` gates following one global topological
+  order.
+- Gates each SPMD's first operator on the global minimum completed-step
+  watermark across all SPMDs' last operators so step `t+1` starts only after
+  every operator finishes step `t`.
+
+`STRICT_SYNC` rejects `PeriodicBarrierConfig(n > 1)`, cyclic same-step
+dependencies, non-uniform per-SPMD `max_steps` in `AsyncStepConfig`, and
+checkpoint restores whose SPMD positions are incomplete or non-uniform.
+
+## Worker process environment variables (`WorkerEnvMode`)
+
+`@spmd`, `@spmd_source`, `bind_spmd`, `Builder.add_node(...)`, and
+`Builder.add_reader(...)` accept `worker_env_mode` (a `fw.WorkerEnvMode` value
+or string `"fluxway_only"`, `"torch_compat"`, `"none"`; default
+`WorkerEnvMode.FLUXWAY_ONLY`). Rank and topology variables are injected before
+actor spawn via Ray `runtime_env["env_vars"]` (when placement topology is
+precomputed) and again in `SPMDWorker.setup_and_start` before user operator
+classes are instantiated (and restored on worker shutdown):
+
+- `WorkerEnvMode.FLUXWAY_ONLY` (`"fluxway_only"`, default): injects
+  `FLUXWAY_SPMD_ID`, `FLUXWAY_RANK`, `FLUXWAY_WORLD_SIZE`,
+  `FLUXWAY_LOCAL_RANK`, `FLUXWAY_LOCAL_WORLD_SIZE`, `FLUXWAY_NODE_RANK`, and
+  `FLUXWAY_NUM_NODES`, plus `FLUXWAY_RANK0_ADDRESS` once `rank0_address` is
+  resolved in `setup_and_start`.
+- `WorkerEnvMode.TORCH_COMPAT` (`"torch_compat"`): injects all `FLUXWAY_*`
+  variables plus PyTorch/Triton/NCCL standard `RANK`, `WORLD_SIZE`,
+  `LOCAL_RANK`, `LOCAL_WORLD_SIZE`, `GROUP_RANK` (`node_rank`), and `ROLE_RANK`
+  (`rank`), plus `MASTER_ADDR` and `MASTER_PORT` once `rank0_address` is
+  resolved in `setup_and_start`.
+- `WorkerEnvMode.NONE` (`"none"`): disables automatic rank environment
+  injection.
+
+Explicit keys in a node's `runtime_env["env_vars"]` always take precedence over
+generated variables.

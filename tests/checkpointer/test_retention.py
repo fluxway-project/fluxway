@@ -34,9 +34,6 @@ from fluxway.control_plane.checkpointer.pickle_component import (
 from fluxway.control_plane.checkpointer.safetensors_component import (
     SafeTensorsCheckpointComponent,
 )
-from fluxway.integrations.sparse_embedding.checkpoint import (
-    SparseEmbeddingCheckpointComponent,
-)
 
 
 class _CleanupLifecycle:
@@ -233,11 +230,23 @@ def test_retention_has_single_artifact_level_owner():
         OrbaxCheckpointComponent,
         WorkerLocalCheckpointComponent,
         SafeTensorsCheckpointComponent,
-        SparseEmbeddingCheckpointComponent,
     ):
         parameters = inspect.signature(component_type.__init__).parameters
         assert "retention" not in parameters
         assert "retain_last" not in parameters
+
+
+def test_sparse_retention_has_single_artifact_level_owner():
+    pytest.importorskip("sparse_embedding")
+    from fluxway.integrations.sparse_embedding.checkpoint import (
+        SparseEmbeddingCheckpointComponent,
+    )
+
+    parameters = inspect.signature(
+        SparseEmbeddingCheckpointComponent.__init__
+    ).parameters
+    assert "retention" not in parameters
+    assert "retain_last" not in parameters
 
 
 @pytest.mark.asyncio

@@ -275,8 +275,11 @@ def test_chained_custom_dlpack_export_adopt_has_no_deadlock_or_leak():
         base = ensure_dlpack_compatible_ndarray(
             np.array([1.0, 2.5, -4.0], dtype=ml_dtypes.bfloat16)
         )
+        assert isinstance(base, DLPackCompatibleNDArray)
         adopted1 = _adopt_dlpack_cpu(base.__dlpack__(max_version=(1, 0)))
+        assert isinstance(adopted1, DLPackCompatibleNDArray)
         adopted2 = _adopt_dlpack_cpu(adopted1.__dlpack__(max_version=(1, 0)))
+        assert isinstance(adopted2, DLPackCompatibleNDArray)
         adopted3 = _adopt_dlpack_cpu(adopted2.__dlpack__(max_version=None))
         np.testing.assert_array_equal(adopted3.view(np.uint8), base.view(np.uint8))
 
@@ -300,6 +303,7 @@ def test_dlpack_v10_readonly_adoption_and_copied_flag_and_zero_copy_serialize():
     assert ser.ctypes.data == arr.ctypes.data
 
     ro = arr.view()
+    assert isinstance(ro, DLPackCompatibleNDArray)
     ro.flags.writeable = False
     adopted_ro = _adopt_dlpack_cpu(ro)
     assert not adopted_ro.flags.writeable

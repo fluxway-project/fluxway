@@ -11,7 +11,7 @@ Usage:
     import fluxway
     from fluxway.common.core.markers import Control, Data
 
-    @fluxway.data_type
+    @fluxway.data_type()
     class MyData:
         id: Control[int]
         tensor: Data[torch.Tensor]
@@ -78,6 +78,14 @@ from fluxway.control_plane import (
     start,
 )
 from fluxway.runner import run_in_sandbox
+from fluxway.common.graph.diagnostics import (
+    CrossLaneExclusiveLockWarning,
+    FluxwayGraphWarning,
+    GraphCompileDiagnostic,
+    PhaseGraphHOLBlockingWarning,
+)
+from fluxway.common.graph.policy import GraphExecutionMode
+from fluxway.common.runtime.worker_env import WorkerEnvMode
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.coherence import TensorAccessIntent
 from fluxway import profiler
@@ -141,6 +149,12 @@ __all__ = [
     "requires_worker_process",
     "bind_spmd",
     "OperatorSpec",
+    "FluxwayGraphWarning",
+    "CrossLaneExclusiveLockWarning",
+    "PhaseGraphHOLBlockingWarning",
+    "GraphCompileDiagnostic",
+    "GraphExecutionMode",
+    "WorkerEnvMode",
     "TensorAccessIntent",
     # Graph & Orchestration
     "Builder",

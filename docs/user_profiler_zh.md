@@ -80,8 +80,6 @@ future.add_done_callback(lambda _: op.complete())
 在算子层面，`user_callable.execute` 记录整个调用，`user_callable.function_run`
 记录函数体耗时；`async def` 算子的等待也计入函数体。仅创建 coroutine 对象并未发射操作；
 需要区分真实发射阶段时，在自定义作用域内显式调用 `op.launched()`。
-已有代码若调用 `profiler.launch_scope()`，应改为在真实提交操作的位置建立具名
-`profiler.scope()`，并在提交完成时调用 `op.launched()`。不再自动生成 `user_callable.launch` 切片。
 
 ## 为作业启用采集
 
@@ -134,12 +132,14 @@ async def profile_job(
     return config.output_path
 ```
 
-Profiler 采集分为四个等级：`standard`（默认）保留算法相关的 prepare、
-local-plan、算子和高层 transport 计时；`summary` 只保留最高层事件；
-`detailed` 增加 runtime queue/future、delivery 和 mailbox 内部事件；callable
-线程执行仍属于 `standard`；`debug` 再增加
-scheduler、heartbeat、FSM 以及 admission decision。关闭的事件会在
-事件注册和 trace buffer 写入前过滤。Heartbeat 诊断仍需通过
+Profiler 采集分为四个等级：
+
+- `summary`：顶层生命周期、prepare、local-plan、算子、检查点和高层 transport 计时。
+- `standard`（默认）：增加用户自定义作用域/事件、callable 线程执行（`worker_process_call.thread_run`）和状态锁区间（`state_lock.wait`、`state_lock.hold`）。
+- `detailed`：增加 runtime queue/future、delivery 和 mailbox deposit 内部事件。
+- `debug`：增加 scheduler、heartbeat、FSM 以及准入决策（admission decision）。
+
+未启用的等级在事件注册和缓冲区写入前过滤。Heartbeat 诊断通过
 `ProfilerDiagnostic.HEARTBEAT` 单独开启。
 
 控制器在完成阶段收集工作进程的快照并写出轨迹。
@@ -176,13 +176,13 @@ sequenceDiagram
     C->>D: 回收各 Actor 并释放资源
     D-->>C: 回收完成
     C->>C: 关闭来源规划器，合并控制器记录并解析符号
-    C->>F: 应用过滤并同步写出 Perfetto 文件
+    C->>F: 应用过滤并写出 Perfetto 文件
     F-->>C: 文件写出完成
     C->>C: 通知最终结果，发布终态
     C-->>A: wait() 成功返回
 ```
 
-图示正常完成的自动导出路径。取消与失败清理不自动导出轨迹；采集、回收或写出异常会使完成结果失败。记录区间含 CPU 排队与调用事实，设备实际完成时间仍需相应后端事件证明。
+图示正常完成的自动导出路径。默认情况下取消与失败清理不导出轨迹；如需在失败或取消时尽力导出，请启用 `export_on_failure=True`（见下文）。采集、回收或写出异常会使完成结果失败。记录区间含 CPU 排队与调用事实，设备实际完成时间仍需相应后端事件证明。
 
 ## 阅读轨迹
 
@@ -199,8 +199,9 @@ Controller/<subsystem>/<leaf>
 泳道分配是确定性的，数量等于该叶节点最大并发度所需的最少值，不会为每一步新建轨道（Track）。
 
 调度活动按职责分到 `scheduler/task`、`scheduler/queue`、`scheduler/step`
-和 `scheduler/loop`。检查点组件操作位于 `checkpoint/storage`，
-快照协调位于 `checkpoint/hook`。Rank 之下不会再重复插入 `worker` 层级。
+和 `scheduler/loop`。状态锁等待与持有区间位于 `compute/state_lock`（锁发生竞争时记录
+`state_lock.wait`，每次持锁记录 `state_lock.hold`）。检查点组件操作位于
+`checkpoint/storage`，快照协调位于 `checkpoint/hook`。
 
 自定义作用域和标记位于 `compute/user_custom/<execution_mode>`。
 其中的 `execution_mode` 表示运行时调用模式，末尾的泳道编号用于区分重叠切片。
@@ -226,12 +227,148 @@ Controller/<subsystem>/<leaf>
 同一个输出可以供给多个目标端口：它们共享逻辑张量标识，但具有各自的传输编码。
 
 记录器在热路径上保存定宽整数记录，图名称在导出时通过冻结的符号投影统一解析。
-切片结束包只负责闭合切片，属性保存在开始包。
 显式的算子、传输或张量标识必须能解析，否则抛出 `MissingGraphTraceSymbol`。
 `execution.phase` 等生命周期事件可以不携带算子标识，按非算子元数据处理。
 控制器使用独立的记录入口，但共用同一记录格式和导出流程。
 
-旧版 trace 消费端应使用 `graph_id`、`spmd_id` 和 `op_id` 关联编译图，
-从编译图读取函数签名、端口和参数路径。切片中不再逐次写出 `function_id`、
-签名 ID 以及 `operator.input.*` / `operator.output.*` 注解。
-读取 `TYPE_SLICE_BEGIN` 的属性，再按轨道 UUID 匹配 `TYPE_SLICE_END`；结束包不带事件名或属性。
+Trace 消费端使用 `graph_id`、`spmd_id` 和 `op_id` 关联编译图，以查询函数签名、端口
+和参数路径。切片属性记录在 `TYPE_SLICE_BEGIN` 包中，按 `track_uuid` 匹配无名称和
+属性的 `TYPE_SLICE_END` 结束包。
+
+## 失败与取消时导出轨迹（`export_on_failure`）
+
+默认仅在正常 `COMPLETED` 结束时导出 `.pftrace`。如需排查死锁、超时或终止前的卡顿，
+可在 `ProfilerConfig` 中开启 `export_on_failure=True`：
+
+```python
+from fluxway.profiler import ProfilerConfig
+
+config = ProfilerConfig(
+    trace_dir="/tmp/traces",
+    run_id="debug_run",
+    export_on_failure=True,
+    failure_export_timeout_s=10.0,  # 默认值
+)
+```
+
+进入 `FAILING` 或 `CANCELLING` 清理流程时，控制器会在
+`failure_export_timeout_s`（默认 `10.0` 秒）超时上限内对存活的 Driver/Worker
+执行尽力快照采集与导出；采集期间跳过工作进程出站排空等待和 `steady_state_only`
+过滤，若无可用记录则仅记录告警并跳过写出。导出异常不会阻塞清理，也不会掩盖原始
+`ExecutionFailure`。活动区间在进入时即写入记录，因此快照时刻仍在运行或阻塞的操作会以
+未闭合切片（`open_slices`）保留在轨迹中。
+
+## 内置 `.pftrace` 解析器、分段分析与 Python 运行时采集
+
+`fluxway.profiler` 内置 `.pftrace` 解析器与分析 CLI（需要安装 `fluxway[profiler]`）：
+
+```bash
+python -m fluxway.profiler analyze /path/to/trace.pftrace --skip-steps 1 --format table
+fluxway-profiler analyze /path/to/trace.pftrace --spmd-id node --rank 0 --format json
+
+# 仅分析指定步数区间、相对时间窗口（ms）或用户 scope 区间
+fluxway-profiler analyze /path/to/trace.pftrace --start-step 10 --end-step 20
+fluxway-profiler analyze /path/to/trace.pftrace --steps 2,5,8 --format json
+fluxway-profiler analyze /path/to/trace.pftrace --start-ms 100 --end-ms 250 --scope forward_pass
+```
+
+`analyze` 子命令支持 `--format {table,json}`（默认 `table`）、`--skip-steps N`
+（默认 `0`）、`--start-step N`、`--end-step N`、`--steps 1,2,3`（可重复传入）、
+`--start-ms MS`、`--end-ms MS`、`--scope NAME`、`--spmd` / `--spmd-id ID`、
+`--rank N`、可重复传入的 `--overlap-pair opA:opB`，以及
+`--min-hol-wait-ms MS`（默认 `0.1`）。
+
+### Python 离线分段分析与内存解码
+
+Python API（`fluxway.profiler` 导出的 `load_trace`、`load_trace_from_snapshots`、
+`analyze_trace`、`format_trace_report`）支持直接指定分析某一段，无需额外脚本切分：
+
+```python
+from fluxway.profiler import analyze_trace, format_trace_report, load_trace
+
+trace = load_trace("/path/to/trace.pftrace")
+
+# 1. 按步数区间或离散步集合分析
+step_report = analyze_trace(trace, start_step=10, end_step=20)
+picked_report = analyze_trace(trace, steps=[2, 5, 8])
+
+# 2. 按时间窗口（相对轨迹起始偏移 ms，或绝对纳秒 start_ns/end_ns）分析
+window_report = analyze_trace(trace, start_ms=100.0, end_ms=250.0)
+
+# 3. 以用户 profiler.scope("forward_pass") 的区间作为分析边界
+scope_report = analyze_trace(trace, scope="forward_pass", spmd_id="trainer", rank=0)
+print(format_trace_report(scope_report))
+```
+
+若已有内存中的 `ProfilerSnapshot` 或 `TraceRecorder`，可直接调用
+`load_trace_from_snapshots(...)` 解码为 `ParsedTrace` 再传入 `analyze_trace(...)`，
+免去 `.pftrace` 磁盘往返。
+
+### Python 代码中按块采集与动态启停分析
+
+1. **本地代码块 / 算子内部即时分析（`profile_block`）**：支持 `with` 与 `async with`，块内可直接使用 `fw.profiler.scope(...)` 与 `fw.profiler.event(...)`，退出时自动计算 `session.trace` 与 `session.report`（可选 `output_path` 写出 `.pftrace`）：
+
+```python
+import fluxway as fw
+
+with fw.profiler.profile_block(
+    "embedding_bench",
+    output_path="/tmp/embedding_bench.pftrace",  # 可选
+) as prof:
+    with fw.profiler.scope("lookup"):
+        ...
+    fw.profiler.event("lookup_done")
+
+print(prof.summary())
+```
+
+2. **分布式运行期动态启停与分段分析（`execution.profile` / `profile_execution`）**：在 `ProfilerConfig(..., record_on_start=False)` 下跳过预热阶段，在运行时按执行窗口启停录制并直接返回该窗口的分析报告：
+
+```python
+import fluxway as fw
+from fluxway.profiler import ProfilerConfig
+
+config = ProfilerConfig(trace_dir="/tmp/traces", run_id="live_seg", record_on_start=False)
+execution = await fw.start(graph, placement_recipe=recipe, profiler_config=config)
+
+async with execution.profile(
+    clear_buffer=True,
+    output_path="/tmp/steady_window.pftrace",  # 可选
+    skip_steps=1,
+) as prof:
+    await run_steady_window(...)
+
+print(prof.summary())
+```
+
+也可直接调用 `await execution.start_profiler_recording(clear_buffer=...)`、`await execution.stop_profiler_recording()`、
+`await execution.export_profiler_trace(path)` 与 `await execution.analyze_profiler_trace(...)`
+精细控制采集窗口。
+
+### 在作业运行期间接入采集
+
+即使启动时省略了 `profiler_config`，持有 `GraphExecution` 的调用方也可以在作业运行期间接入采集。首次启用时，各进程按需分配默认缓冲区。未提供配置时，作业结束不会自动写文件。
+
+```python
+import asyncio
+
+async with execution.profile() as window:
+    await asyncio.sleep(2)  # 作业继续运行
+print(window.summary())
+```
+
+- 每个进程独立标记采集起点，在退出时截取本地快照。只纳入在该进程窗口内开始的事件，尚未结束的计时记录可在 `open_slices` 中查看。不同主机之间的时间关联仍依赖时钟同步。
+- 默认保留历史记录，`window.trace` 和可选输出文件仅包含本次采集。分析参数只缩小报告范围，毫秒偏移相对本次轨迹起点。需要查看完整缓冲区时调用 `capture_profiler_trace()`。
+- `clear_buffer=True` 会清空旧记录，即使部分节点切换失败也无法恢复已清空的数据。退出时默认恢复原录制状态，也可用 `stop_recording_on_exit` 显式指定。同一作业同时只允许一个采集窗口。
+- 全局 scope 覆盖所有进程，Driver scope 覆盖所属 SPMD，Worker scope 只覆盖所属 rank。气泡统计排除不连续 scope 之间的空档。
+- 如需从首个事件开始覆盖邮箱等初始化时安装的探针，启动时传入 `ProfilerConfig(..., record_on_start=False)`。整个作业未采集到记录时，自动导出会跳过空缓冲区。
+
+`TraceAnalysisReport` 输出以下分析结果：
+
+- `operators`：各 Rank 上 `user_callable.execute` 与 `user_callable.function_run` 的耗时分布（count、total、mean、P50、P95、P99、max）。
+- `overlaps`：基于 `O(N log N)` 区间合并与扫描线求交的同 Rank 成对算子重叠统计（按窗口裁剪）。
+- `bubbles`：各 Rank 执行窗口利用率与气泡（Bubble）占比（按窗口裁剪）。
+- `queue_waits`：`worker_process_call.queue_wait`、`prepare_assemble.queue_wait`、`delivery.semaphore_wait` 与 `state_lock.wait` 的等待耗时统计。
+- `hol_contention`：将达到 `min_hol_wait_ns`（默认 `100_000` ns）的 `state_lock.wait` 归因至同一 Rank、同一锁上与之重叠的其他算子 `state_lock.hold`（保留跨步/跨边界锁持有归因）。
+- `critical_path_stages` 与 `steps`：各关键路径阶段耗时分布，以及每步墙钟时间与各阶段区间并集（存在重叠时各阶段之和不必等于 `elapsed_ms`）。
+- `open_slices`：文件末尾仍未闭合的 `TYPE_SLICE_BEGIN` 切片，用于死锁或超时定位。

@@ -318,10 +318,11 @@ def consume_dlpack(tensor: TransportTensor, consume: Callable[[Any], Any]) -> An
 返回尚未完成的设备操作会违反该函数的生命周期契约；异步接入必须一直保留租约，直到证明操作完成。
 张量失效后不可读取或导出。
 
-同进程别名、同节点 Ray 交付和跨节点传输需要分别测量。读取与输入进程同节点不等于使用 Ray 共享内存。
-`RayActorDataPlane` 把处理器载荷提交给 Ray，由 Ray 负责进程间交付和接收内存分配，
-只读 NumPy 数组也可能使用私有内存。装配时直接引用收到的数组，不能证明交付过程没有复制。
-接收端生产者缓存按执行周期位置索引，不为每个绝对步骤新建条目。
+同进程别名、同节点 Ray 交付和跨节点传输需要分别测量。读取与输入进程同节点本身并不保证使用共享内存传输。
+小于 `data_plane_ray_object_store_threshold_bytes`（或该阈值为 `0`）时，
+`RayActorDataPlane` 通过 Ray RPC 内联传递载荷，即使只读 NumPy 数组也可能使用私有内存；
+达到或超过阈值时则走下文的 Ray Plasma Object Store 路径。装配时直接引用收到的数组，
+不能证明交付过程没有复制。接收端生产者缓存按执行周期位置索引，不为每个绝对步骤新建条目。
 
 ## 交付身份与数值重放
 
@@ -376,3 +377,42 @@ sequenceDiagram
 
 协议失败后关闭帧准入，并通过执行失败通道传播错误。输入释放和载荷退休仍是受跟踪的异步操作，
 仅仅启动它们不能证明已经完成。见[一致性协议](coherence_protocol_zh.md)和[架构](ARCHITECTURE_zh.md)。
+
+## `RayActorDataPlane` 大张量 Plasma Object Store 路径
+
+在 Ray 已初始化且发送端 SPMD 的 `data_plane_ray_object_store_threshold_bytes`
+（可通过 `@spmd`、`@spmd_source`、`bind_spmd`、`Builder.add_node`、`Builder.add_reader`
+或 `RayActorDataPlane(..., object_store_threshold_bytes=...)` 配置，位于
+`SPMDConfig`，默认 `1 MiB` / `1_048_576` 字节）大于 `0` 时，`RayActorDataPlane`
+会将主机字节数达到或超过该阈值的张量通过 `RayObjectRefSegment` 写入 Ray Plasma
+Object Store。阈值设为 `0` 时关闭该路径。
+
+- **发送侧**：C 连续 CPU `np.ndarray` 视图（包括 `owndata=False` 切片视图）与连续
+  CPU `torch.Tensor` 无需预拷贝即可写入 Plasma；非连续 CPU 数组及 GPU 张量会先转为连续主机内存再写入。序列化过程在事件循环外（`asyncio.to_thread`）编码为 1-D `uint8` 字节视图，完整支持全部 23 种已注册的标准及 `ml_dtypes` 类型（如 `bfloat16`、`float8_*`）。
+- **接收侧**：在事件循环外通过单次批量 `ray.get`（`resolve_ray_object_ref_segments`）解析引用，并以 `O(1)` 零拷贝 `.view(dtype).reshape(shape)` 还原只读 `np.ndarray` 视图。
+- **访问契约安全**：支持只读 CPU 视图的后端可在 `TensorAccessIntent.READONLY` 端口零拷贝消费单分片 Plasma 缓冲区。`TensorAccessIntent.WRITABLE` 与 `TensorAccessIntent.DONATE` 端口在 `AllocationRegistry.bind` 之前物化私有可写副本，避免原地修改 Plasma 共享内存。PyTorch 无法强制 CPU 存储只读，因此 `TorchBackend` 导入只读 NumPy 数组时会创建私有副本，显式指定 `copy=False` 则抛出 `ValueError`。
+
+## `AxonDataPlane` 与 `TorchBackend` CUDA 集成
+
+通过 `AxonDataPlane` 传输 CUDA `torch.Tensor` 时：
+
+- **连续性校验**：非连续 CUDA 视图直接抛出 `ValueError`，不执行静默拷贝。
+- **生产者同步与引用固定**：请在完成最后一次写入的流上构造 CUDA `TransportTensor`
+  （交付前先等待其他写入流完成），使自动记录的生产者 CUDA Event 覆盖全部前置写入。
+  RDMA/IPC 发送前，`AxonDataPlane` 依次通过 `handle.wait_cuda_event(event)`、
+  `handle.get_cuda_stream(device).wait_event(event)` 或
+  `handle.cuda_stream.wait_event(event)` 衔接生产者事件，未提供流钩子时在事件循环外
+  执行 `event.synchronize()`。传输在 `ReceiverIngressCompletion` 结算前持续保持强引用，
+  即使调用方被取消也会等待传输落定。
+- **消费者租约绑定**：
+  - `TorchBackend.consume_cuda_tensor(tt, *, access=TensorAccessIntent.READONLY, stream=None)`
+    上下文管理器获取消费租约、在 `stream`（默认当前 CUDA 流）上等待生产者事件、
+    产出零拷贝 `torch.Tensor` 视图，并在退出时记录 CUDA Event，由
+    `CudaStreamLeaseReleaser` 在已入队 GPU Kernel 全部完成后释放租约。
+  - `TorchBackend.consume_tensor(tt, *, access=TensorAccessIntent.READONLY, stream=None)`
+    返回 `(tensor, lease)`，可手动调用 `lease.release_on_cuda_stream(stream=None)` 或
+    `await lease.async_release_on_cuda_stream(stream=None)`。PyTorch CUDA 张量默认使用
+    当前流，非 PyTorch GPU 张量必须显式传入 `stream`，CPU 张量则立即释放。取消
+    `async_release_on_cuda_stream` 仅停止等待，后台仍会按事件完成时刻释放租约。
+  - `TorchBackend.asarray(x, *, copy=None, device=None, stream=None)` 支持通过
+    `stream` 参数传递 DLPack CUDA 流。

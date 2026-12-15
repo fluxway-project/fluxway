@@ -87,7 +87,7 @@ print(bundle.resolve())
 
 `visualize_graph` 读取计算图的描述及其已有的 `CompiledGraph`，包括算子、端口、依赖、
 传输编码、逻辑张量标识、函数标识、资源声明和 `AsyncPolicy`。
-它不会从 JSON 重建这些事实，运行时仍传输原生 Python 对象。
+它不会从 JSON 重建这些事实，运行时传输原生 Python 对象。
 
 目录已经存在时会抛出 `FileExistsError`。若需替换之前的 Fluxway 导出包，
 可显式传入 `overwrite=True`。Fluxway 先检查该目录确实是导出包，再原子替换。
@@ -167,17 +167,17 @@ Model Explorer 可能折叠只含一个算子的命名空间；需要显示每�
 | `graph_id`、`graph_generation`、`spmd_id`、`op_id`、`function_id` | 标识编译后的计算图及可调用对象 |
 | `input_signature_id`、`output_signature_id`、`dependency_code` | 标识端口和依赖 |
 | `async_mode`、`async_depth`、`async_commit`、`async_max_staleness` | 描述并发限制 |
-| `state_access`、`state_resource` | 描述状态串行化规则 |
+| `state_access`、`state_resources` | 描述状态串行化规则 |
 | `schedule_kind`、`schedule_base_priority`、`schedule_phase`、`schedule_lane` | 描述调度选择 |
 | `schedule_phase_order`、`schedule_phase_dependencies`、`schedule_phase_priorities` | 描述阶段关系 |
 | `schedule_lane_order`、`schedule_lane_priorities` | 描述通道顺序和优先级 |
 
 这些字段来自编译后的 `AsyncPolicy`，可视化模块不另建一份调度定义。
 工作进程与导出共用 `compile_phase_schedule` 的语义。
-可以在 [Perfetto 执行轨迹](user_profiler_zh.md)中搜索相同的计算图、SPMD、算子和函数标识，
-对照调度规则与实际执行。
+可以在 [Perfetto 执行轨迹](user_profiler_zh.md)中按相同的 `graph_id`、`spmd_id`、
+`op_id` 及函数标识（记录在 `operator.function` 中）对照调度规则与实际执行。
 
-静态视图仅表达潜在的重叠执行关系。实际调用、等待和关闭顺序见[算子执行时序](worker_process_operators_zh.md)；记录采集与文件写出顺序见[性能分析时序](user_profiler_zh.md)。`visualize_graph()` 同步写出静态文件，`view_graph()` 阻塞运行查看服务器，二者都不启动图执行。
+静态视图仅表达潜在的重叠执行关系。实际调用、等待和关闭顺序见[算子执行时序](worker_process_operators_zh.md)；记录采集与文件写出顺序见[性能分析时序](user_profiler_zh.md)。
 
 ## 理解重叠分组与规模边界
 

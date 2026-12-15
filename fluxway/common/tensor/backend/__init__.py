@@ -15,6 +15,7 @@ from fluxway.common.tensor.dlpack import (
     ensure_cpu_serializable,
     ensure_dlpack_compatible_ndarray,
     force_writable,
+    prepare_cpu_view_for_object_store,
     prepare_dlpack_input,
 )
 
@@ -79,6 +80,7 @@ __all__ = [
     "ensure_dlpack_compatible_ndarray",
     "force_writable",
     "get_backend",
+    "prepare_cpu_view_for_object_store",
     "prepare_dlpack_input",
     "set_backend",
     "set_hybrid_device",

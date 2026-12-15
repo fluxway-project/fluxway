@@ -26,7 +26,8 @@ import fluxway.control_plane.checkpointer.orbax_component as orbax_component
 
 @pytest.mark.asyncio
 async def test_orbax_component_commits_and_restores_nested_pytree_state(tmp_path):
-    import jax
+    jax = pytest.importorskip("jax")
+    pytest.importorskip("orbax")
     import jax.numpy as jnp
 
     restored: list[dict[str, Any]] = []
@@ -122,8 +123,8 @@ async def test_orbax_component_commits_and_restores_nested_pytree_state(tmp_path
 async def test_orbax_global_state_uses_one_collective_shared_checkpoint_object(
     tmp_path, monkeypatch
 ):
-    import jax
-    import orbax.checkpoint as ocp
+    jax = pytest.importorskip("jax")
+    ocp = pytest.importorskip("orbax.checkpoint")
 
     monkeypatch.setattr(orbax_component, "_jax_process_count", lambda: 2)
 
@@ -237,7 +238,7 @@ async def test_orbax_global_state_uses_one_collective_shared_checkpoint_object(
 
 @pytest.mark.asyncio
 async def test_orbax_model_output_contains_model_state_only(tmp_path, monkeypatch):
-    import orbax.checkpoint as ocp
+    ocp = pytest.importorskip("orbax.checkpoint")
 
     saved: list[tuple[Path, object]] = []
 

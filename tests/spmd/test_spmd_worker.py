@@ -360,7 +360,7 @@ def test_worker_phase_one_does_not_start_runtime(monkeypatch):
 
 
 def test_worker_setup_and_start_initializes_runtime(monkeypatch):
-    mesh = DeviceMesh(axis_names=("dp",), device_shape=(1,))
+    mesh = DeviceMesh(axis_names=("dp",), device_shape=(6,))
     config = _make_config(mesh, "compute")
     worker_cls = _worker_cls()
     calls = {

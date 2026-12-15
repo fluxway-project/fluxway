@@ -7,7 +7,6 @@ from typing import Annotated, Any
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Field,
     PlainSerializer,
@@ -16,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from fluxway.common.core.schema import FluxwayBaseSchema
 from fluxway.common.core.frozen_mapping import freeze_mapping
 from fluxway.common.coherence.types import TensorAccessIntent
 from fluxway.common.graph.policy import (
@@ -79,8 +79,9 @@ class OperatorExecutionTrait(StrEnum):
         return cls.SYNC_COMPUTE
 
 
-class OperatorSpec(BaseModel):
+class OperatorSpec(FluxwayBaseSchema):
     _runtime_policy: CompiledAsyncPolicy = PrivateAttr()
+    _shard_lock_order: tuple[str, ...] = PrivateAttr()
 
     model_config = ConfigDict(
         arbitrary_types_allowed=True,
@@ -228,6 +229,11 @@ class OperatorSpec(BaseModel):
 
     def model_post_init(self, __context: Any) -> None:
         self._runtime_policy = self.async_policy.compile()
+        self._shard_lock_order = self.async_policy.state._shard_lock_order(self.owner)
+
+    @property
+    def shard_lock_order(self) -> tuple[str, ...]:
+        return self._shard_lock_order
 
     @model_validator(mode="after")
     def validate_source_descriptor(self) -> OperatorSpec:
@@ -300,11 +306,6 @@ class OperatorSpec(BaseModel):
     @property
     def owner_class_qualname(self) -> str:
         return "" if self.owner is None else self.owner.__qualname__
-
-    def updated(self, **updates: Any) -> OperatorSpec:
-        values = {name: getattr(self, name) for name in self.__class__.model_fields}
-        values.update(updates)
-        return self.__class__.model_validate(values)
 
     def resolve_sharding_references(
         self,

@@ -78,7 +78,7 @@ class DeviceMesh:
                             f"without device_shape. axis_names: {self._axis_names}"
                         )
                 else:
-                    self._shape = tuple(int(s) for s in self.device_ids.shape)
+                    self._shape = tuple(self.device_ids.shape)
             else:
                 # Shape provided, validate and reshape if needed
                 self._shape = tuple(device_shape)

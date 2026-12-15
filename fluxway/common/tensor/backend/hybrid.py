@@ -12,14 +12,20 @@ import numpy as np
 from fluxway.common.coherence.allocation import AllocationDescriptor, AllocationIdentity
 from fluxway.common.coherence.types import UnsupportedAllocationHandoffError
 from fluxway.common.runtime.numba_runtime import call_numba_cached
-from fluxway.common.tensor.backend.base import TensorBackend, _unwrap_ragged
+from fluxway.common.tensor.backend.base import (
+    TensorBackend,
+    _unwrap_ragged,
+    jax_allocation_descriptor,
+    torch_allocation_descriptor,
+    torch_readonly_view,
+)
 from fluxway.common.tensor.dlpack import (
     DLPackObject,
     _adopt_dlpack_cpu,
-    _is_torch_tensor,
     ensure_cpu_serializable,
     ensure_dlpack_compatible_ndarray,
     force_writable,
+    is_torch_tensor,
     prepare_dlpack_input,
     strip_dlpack_ndarray_subclass,
     torch_to_dlpack,
@@ -221,36 +227,9 @@ class HybridBackend(TensorBackend):
 
     def allocation_descriptor(self, value: Any) -> AllocationDescriptor:
         if hasattr(value, "unsafe_buffer_pointer") and hasattr(value, "nbytes"):
-            pointer = int(value.unsafe_buffer_pointer())
-            nbytes = int(value.nbytes)
-            return AllocationDescriptor(
-                AllocationIdentity(
-                    "jax",
-                    str(value.device),
-                    pointer,
-                    nbytes,
-                    pointer,
-                    nbytes,
-                ),
-                value,
-            )
+            return jax_allocation_descriptor(value)
         if self._torch is not None and isinstance(value, self._torch.Tensor):
-            if not value.is_contiguous():
-                raise UnsupportedAllocationHandoffError(
-                    "torch allocation handoff requires a contiguous tensor."
-                )
-            storage = value.untyped_storage()
-            return AllocationDescriptor(
-                AllocationIdentity(
-                    "torch",
-                    str(value.device),
-                    int(storage.data_ptr()),
-                    int(storage.nbytes()),
-                    int(value.data_ptr()),
-                    int(value.nelement() * value.element_size()),
-                ),
-                storage,
-            )
+            return torch_allocation_descriptor(value)
         if isinstance(value, np.ndarray):
             if not (value.flags.c_contiguous or value.flags.f_contiguous):
                 raise UnsupportedAllocationHandoffError(
@@ -304,7 +283,7 @@ class HybridBackend(TensorBackend):
         if hasattr(value, "unsafe_buffer_pointer") and hasattr(value, "nbytes"):
             return value
         if self._torch is not None and isinstance(value, self._torch.Tensor):
-            return value
+            return torch_readonly_view(value)
         if self._cp is not None and isinstance(value, self._cp.ndarray):
             return value
         return super().readonly_view(value)
@@ -996,6 +975,6 @@ class HybridBackend(TensorBackend):
         return force_writable(_adopt_dlpack_cpu(capsule_obj))
 
     def to_dlpack(self, x: Any) -> Any:
-        if _is_torch_tensor(x):
+        if is_torch_tensor(x):
             return torch_to_dlpack(x)
         return prepare_dlpack_input(x).__dlpack__()

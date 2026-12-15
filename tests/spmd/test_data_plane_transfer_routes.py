@@ -1102,6 +1102,7 @@ def test_mirror_route_preserves_transformed_tensor_lineage():
         inherited.receipt.sender_rank_tags,
         np.array([1, 0], dtype=np.int32),
     )
+    assert inherited.origin_indices_materialized is not None
     np.testing.assert_array_equal(
         inherited.origin_indices_materialized,
         np.array([1, 0], dtype=np.int64),

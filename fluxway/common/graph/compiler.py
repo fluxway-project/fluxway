@@ -4,13 +4,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
+from itertools import pairwise
+from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from typing import Literal
 from uuid import uuid4
+import warnings
 
 from fluxway.common.coherence.types import TensorAccessIntent
 from fluxway.common.core.frozen_mapping import freeze_mapping
-from fluxway.common.graph.canonical_lanes import apply_canonical_lane_presets
+from fluxway.common.graph.canonical_lanes import (
+    apply_canonical_lane_presets,
+)
+from fluxway.common.graph.diagnostics import diagnose_compiled_spmds
 from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.graph.ir import (
     CompiledDependency,
@@ -33,7 +39,14 @@ from fluxway.common.graph.ir import (
     _project_logical_tensors,
     _tensor_transfer_key,
 )
-from fluxway.common.graph.policy import ArgumentType
+from fluxway.common.graph.policy import (
+    ArgumentType,
+    AsyncPolicy,
+    GraphExecutionMode,
+    PeriodicBarrierConfig,
+    SchedulePolicy,
+)
+from fluxway.common.graph.schedule_semantics import compile_phase_schedule
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.tensor.sharding import ReferentialRouting, ShardingSpec
 
@@ -280,6 +293,7 @@ class GraphCompiler:
         self._graph_id = graph_id or uuid4().hex
         self._generation = -1
         self._known_name: str | None = None
+        self._known_execution_mode: GraphExecutionMode | None = None
         self._known_declarations: dict[str, CompiledSPMDDeclaration] = {}
         self._known_operators: dict[OperatorKey, OperatorSpec] = {}
         self._known_dependencies: dict[DependencyKey, DependencySpec] = {}
@@ -306,13 +320,30 @@ class GraphCompiler:
         spmds: tuple[SPMDGraphSpec, ...],
         dependencies: tuple[DependencySpec, ...],
         canonical_lane_presets: bool = False,
+        execution_mode: GraphExecutionMode = GraphExecutionMode.PIPELINED,
     ) -> CompiledGraph:
+        if not isinstance(execution_mode, GraphExecutionMode):
+            raise TypeError(
+                "execution_mode must be a GraphExecutionMode, "
+                f"got {type(execution_mode).__name__}."
+            )
         if canonical_lane_presets:
             spmds = apply_canonical_lane_presets(spmds)
+        # Validate SPMD uniqueness before STRICT_SYNC rewrites so duplicate IDs
+        # report a clear error rather than colliding inside the topological map.
         spmd_by_id = _index_spmds(spmds)
+        if execution_mode is GraphExecutionMode.STRICT_SYNC:
+            spmds = _apply_strict_sync_execution_mode(spmds, dependencies)
+            spmd_by_id = _index_spmds(spmds)
         declarations = _compile_spmd_declarations(spmd_by_id)
         specs_by_key = _index_operator_specs(spmds)
-        self._validate_generation(name, declarations, specs_by_key, dependencies)
+        self._validate_generation(
+            name,
+            declarations,
+            specs_by_key,
+            dependencies,
+            execution_mode=execution_mode,
+        )
         port_tuuids, output_uuids = _allocate_tuuids(
             specs_by_key,
             existing=self._port_tuuids,
@@ -359,18 +390,8 @@ class GraphCompiler:
             logical_tensors,
             owner="GraphCompiler",
         )
-        self._known_name = name
-        self._known_declarations = dict(declarations)
-        self._known_operators = dict(specs_by_key)
-        self._known_dependencies = {
-            dependency.key: dependency for dependency in ordered_dependencies
-        }
-        self._port_tuuids = dict(port_tuuids)
-        self._dependency_codes = dict(dependency_codes)
-        self._transfer_codes = dict(transfer_codes)
-        self._generation += 1
         graph_id = self._graph_id
-        generation = self._generation
+        generation = self._generation + 1
         spmd_views = tuple(
             SPMDGraphView.create(
                 graph_id=graph_id,
@@ -400,14 +421,36 @@ class GraphCompiler:
             )
             for spmd in spmds
         )
-        return CompiledGraph.create(
+        diagnostics = (
+            ()
+            if execution_mode is GraphExecutionMode.STRICT_SYNC
+            else diagnose_compiled_spmds(spmd_views)
+        )
+        compiled_graph = CompiledGraph.create(
             graph_id=graph_id,
             generation=generation,
             name=name,
             logical_tensors=logical_tensors,
             spmds=spmd_views,
             dependencies=compiled_dependencies,
+            diagnostics=diagnostics,
+            execution_mode=execution_mode,
         )
+        # Commit compiler state atomically only after diagnostics and IR creation succeed.
+        self._known_name = name
+        self._known_execution_mode = execution_mode
+        self._known_declarations = dict(declarations)
+        self._known_operators = dict(specs_by_key)
+        self._known_dependencies = {
+            dependency.key: dependency for dependency in ordered_dependencies
+        }
+        self._port_tuuids = dict(port_tuuids)
+        self._dependency_codes = dict(dependency_codes)
+        self._transfer_codes = dict(transfer_codes)
+        self._generation = generation
+        for diagnostic in diagnostics:
+            warnings.warn(diagnostic.message, diagnostic.warning_cls, stacklevel=2)
+        return compiled_graph
 
     def _validate_generation(
         self,
@@ -415,12 +458,19 @@ class GraphCompiler:
         declarations: Mapping[str, CompiledSPMDDeclaration],
         specs_by_key: Mapping[OperatorKey, OperatorSpec],
         dependencies: tuple[DependencySpec, ...],
+        *,
+        execution_mode: GraphExecutionMode,
     ) -> None:
         if self._generation < 0:
             return
         if name != self._known_name:
             raise ValueError(
                 f"GraphCompiler graph name changed from {self._known_name!r} to {name!r}."
+            )
+        if execution_mode is not self._known_execution_mode:
+            raise ValueError(
+                "GraphCompiler cannot change execution_mode across generations: "
+                f"{self._known_execution_mode!r} -> {execution_mode!r}."
             )
         for spmd_id, previous in self._known_declarations.items():
             current = declarations.get(spmd_id)
@@ -465,13 +515,102 @@ def compile_graph(
     spmds: tuple[SPMDGraphSpec, ...],
     dependencies: tuple[DependencySpec, ...],
     canonical_lane_presets: bool = False,
+    execution_mode: GraphExecutionMode = GraphExecutionMode.PIPELINED,
 ) -> CompiledGraph:
     return GraphCompiler().compile(
         name=name,
         spmds=spmds,
         dependencies=dependencies,
         canonical_lane_presets=canonical_lane_presets,
+        execution_mode=execution_mode,
     )
+
+
+def _apply_strict_sync_execution_mode(
+    spmds: tuple[SPMDGraphSpec, ...],
+    dependencies: tuple[DependencySpec, ...],
+) -> tuple[SPMDGraphSpec, ...]:
+    """Project one global topological order onto each worker.
+
+    Every added same-step edge points forward in that order, including when
+    a path leaves and re-enters an SPMD. A full barrier subsumes all positive
+    step deltas. Only zero-delta constraints affect the order.
+    """
+    dag = TopologicalSorter()
+    orders: dict[str, list[str]] = {}
+    for spmd in spmds:
+        sid = spmd.spmd_id
+        for op_name, spec in spmd.operators.items():
+            if (
+                isinstance(spec.barrier_config, PeriodicBarrierConfig)
+                and spec.barrier_config.n > 1
+            ):
+                raise ValueError(
+                    f"STRICT_SYNC does not support PeriodicBarrierConfig(n={spec.barrier_config.n}) "
+                    f"on {sid}.{op_name} (requires multiple upstream steps per single step)."
+                )
+        orders[sid] = []
+        policies = {
+            name: op.async_policy.schedule for name, op in spmd.operators.items()
+        }
+        for name in sorted(policies):
+            dag.add(OperatorKey(sid, name))
+        for before, after, delta in compile_phase_schedule(policies).relations:
+            if delta == 0:
+                dag.add(OperatorKey(sid, after), OperatorKey(sid, before))
+    for dep in dependencies:
+        dag.add(dep.target, dep.source)
+    try:
+        dag.prepare()
+    except CycleError as exc:
+        raise ValueError(
+            f"STRICT_SYNC cyclic same-step dependencies: {exc.args[1]}"
+        ) from exc
+    while dag.is_active():
+        ready = sorted(dag.get_ready())
+        for key in ready:
+            if key.spmd_id not in orders:
+                raise ValueError(f"Unknown SPMD in STRICT_SYNC dependency: {key}")
+            orders[key.spmd_id].append(key.op_id)
+        dag.done(*ready)
+
+    return tuple(_serialize_spmd(spmd, tuple(orders[spmd.spmd_id])) for spmd in spmds)
+
+
+def _serialize_spmd(spmd: SPMDGraphSpec, order: tuple[str, ...]) -> SPMDGraphSpec:
+    if len(order) != len(spmd.operators):
+        raise ValueError(
+            f"Unknown operator in STRICT_SYNC dependencies for {spmd.spmd_id!r}"
+        )
+    gates = tuple((a, b, 0) for a, b in pairwise(order))
+    if gates:
+        gates += ((order[-1], order[0], 1),)
+    operators = {}
+    for name in order:
+        spec = spmd.operators[name]
+        policy = spec.async_policy
+        schedule = policy.schedule
+        if gates:
+            schedule = SchedulePolicy.phase_graph(
+                phase=name,
+                phase_order=order,
+                dependencies=gates,
+                lane=schedule.lane,
+                lane_order=schedule.lane_ordering,
+                lane_priorities=dict(schedule.lane_priorities),
+                base_priority=schedule.base_priority,
+            )
+        else:
+            schedule = SchedulePolicy.fifo(
+                base_priority=schedule.base_priority,
+                lane=schedule.lane,
+                lane_order=schedule.lane_ordering,
+                lane_priorities=dict(schedule.lane_priorities),
+            )
+        operators[name] = spec.updated(
+            async_policy=AsyncPolicy.sync(schedule=schedule, state=policy.state)
+        )
+    return replace(spmd, operators=freeze_mapping(operators))
 
 
 def _index_spmds(

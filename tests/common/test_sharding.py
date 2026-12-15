@@ -1,18 +1,15 @@
 """Tests for algebraic sharding: Layout + ShardingSpec + partition functions."""
 
 import pytest
-import jax.numpy as jnp
 
-from fluxway.common.tensor.backend import set_backend
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.tensor.sharding import ShardingSpec, P
 from fluxway.common.tensor.index_descriptor import RaggedIndex, ExplicitIndex
 
+jnp = pytest.importorskip("jax.numpy")
 
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    set_backend("jax")
-    yield
+
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 
 def assert_indices_equal(actual, expected):

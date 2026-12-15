@@ -10,7 +10,6 @@ from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.tensor.sharding import ShardingSpec, P
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.graph.transfer import WholeUnitRouting
-from fluxway.common.tensor.backend import set_hybrid_device
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.common.graph.context import OperatorInstanceContainer
 from fluxway.spmd.worker.operator_manager.operator_manager import OperatorManager
@@ -35,8 +34,7 @@ class Consumer:
 
 
 @pytest.mark.asyncio
-async def test_ordinary_operator_whole_unit_frames():
-    set_hybrid_device("cpu")
+async def test_ordinary_operator_whole_unit_frames(numba_cpu_backend):
     for sources, assignment in (
         (1, (0,)),
         (1, (0, 0, 0)),

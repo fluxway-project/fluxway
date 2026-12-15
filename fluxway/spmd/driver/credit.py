@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from collections import defaultdict
+from dataclasses import dataclass
 from typing import Any
 
-from fluxway.common.graph import CompiledDependency, CompiledGraph
+from fluxway.common.graph import (
+    CompiledDependency,
+    CompiledGraph,
+    GraphExecutionMode,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,9 +35,15 @@ class CreditEdge:
     max_inflight_steps: int
 
 
+def _validate_credit_epoch(epoch: int) -> int:
+    if type(epoch) is not int or epoch < 0:
+        raise ValueError(f"credit epoch must be a non-negative int, got {epoch!r}.")
+    return epoch
+
+
 class UpstreamCreditState:
     def __init__(self, edges: tuple[CreditEdge, ...], epoch: int):
-        self._epoch = epoch
+        self._epoch = _validate_credit_epoch(epoch)
         self._edges_by_id = {edge.edge_id: edge for edge in edges}
         self._edge_ids_by_source_op: dict[str, list[str]] = defaultdict(list)
         self._updates_by_edge_id: dict[str, CreditUpdate] = {}
@@ -110,12 +120,11 @@ def build_credit_edges(
     graph: CompiledGraph,
     async_step_config: Any,
 ) -> tuple[CreditEdge, ...]:
+    del async_step_config
     credit_edges: list[CreditEdge] = []
-    default_limit = int(getattr(async_step_config, "default_max_inflight_steps", 1))
-    if default_limit < 0:
-        raise ValueError(
-            f"default_max_inflight_steps must be non-negative, got {default_limit}."
-        )
+    if graph.execution_mode is GraphExecutionMode.STRICT_SYNC:
+        # Controller rendezvous replaces per-edge peer credit in strict mode.
+        return ()
     for dependency in graph.dependencies:
         edge = dependency.spec
         if edge.local_only:
@@ -140,6 +149,7 @@ def build_credit_edges(
                 max_inflight_steps=limit,
             )
         )
+
     return tuple(credit_edges)
 
 
@@ -181,8 +191,25 @@ class CreditManager:
         upstream_edges: tuple[CreditEdge, ...],
         downstream_edges: tuple[CreditEdge, ...],
         epoch: int = 0,
+        controller_only: tuple[CreditWindow, ...] = (),
     ) -> None:
-        self._credit_epoch = epoch
+        self._credit_epoch = _validate_credit_epoch(epoch)
+        if controller_only and upstream_edges:
+            raise ValueError(
+                f"Driver {self.spmd_id!r} cannot combine controller_only windows "
+                "with non-empty upstream_edges."
+            )
+        for window in controller_only:
+            if window.epoch != self._credit_epoch:
+                raise ValueError(
+                    f"Initial credit window epoch mismatch for {self.spmd_id}.{window.op_name}: "
+                    f"expected={self._credit_epoch}, got={window.epoch}."
+                )
+            if type(window.allowed_step) is not int or window.allowed_step < 0:
+                raise ValueError(
+                    f"Initial credit window cannot be negative for {self.spmd_id}.{window.op_name}: "
+                    f"{window.allowed_step!r}."
+                )
         self._upstream_driver_handles = dict(upstream_driver_handles)
         self._upstream_credit_state = UpstreamCreditState(
             tuple(upstream_edges), self._credit_epoch
@@ -210,7 +237,12 @@ class CreditManager:
         initial_allowed_steps = self._upstream_credit_state.allowed_steps()
         self._peer_credit_hints_by_op = dict(initial_allowed_steps)
         self._controller_credit_windows_by_op = dict(initial_allowed_steps)
-        self._apply_effective_credit_windows(tuple(initial_allowed_steps))
+        self._controller_credit_windows_by_op.update(
+            (w.op_name, w.allowed_step) for w in controller_only
+        )
+        self._apply_effective_credit_windows(
+            tuple(self._controller_credit_windows_by_op)
+        )
 
     def apply_credit_window(self, windows: tuple[CreditWindow, ...]) -> None:
         changed_ops: set[str] = set()
@@ -226,7 +258,7 @@ class CreditManager:
                     f"Credit window cannot be negative for {self.spmd_id}.{window.op_name}: "
                     f"{allowed_step}."
                 )
-            if window.op_name not in self._peer_credit_hints_by_op:
+            if window.op_name not in self._controller_credit_windows_by_op:
                 raise ValueError(
                     f"Driver {self.spmd_id!r} received controller credit window "
                     f"for unknown upstream op {window.op_name!r}."
@@ -234,9 +266,8 @@ class CreditManager:
             current = self._controller_credit_windows_by_op.get(window.op_name)
             if current is not None and allowed_step <= current:
                 continue
-            if current != allowed_step:
-                self._controller_credit_windows_by_op[window.op_name] = allowed_step
-                changed_ops.add(window.op_name)
+            self._controller_credit_windows_by_op[window.op_name] = allowed_step
+            changed_ops.add(window.op_name)
         self._apply_effective_credit_windows(changed_ops)
 
     def receive_credit_update(
@@ -270,13 +301,14 @@ class CreditManager:
                     f"Driver {self.spmd_id!r} has no controller credit window "
                     f"for op {op_name!r}."
                 )
-            if peer_allowed is None:
-                raise RuntimeError(
-                    f"Driver {self.spmd_id!r} has no peer credit hint "
-                    f"for op {op_name!r}."
-                )
-            effective_allowed = min(controller_allowed, peer_allowed)
-            self.synchronizer.update_allowed_step(op_name, effective_allowed)
+            effective_allowed = (
+                controller_allowed
+                if peer_allowed is None
+                else min(controller_allowed, peer_allowed)
+            )
+            self.synchronizer.update_allowed_step(
+                op_name, effective_allowed, epoch=self._credit_epoch
+            )
 
     def send_credit_updates(self, op_name: str, completed_count: int) -> None:
         edges = self._downstream_credit_edges_by_target_op.get(op_name, ())

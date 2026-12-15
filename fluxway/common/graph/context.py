@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
+from concurrent.futures import Future
 import inspect
 import threading
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -42,11 +44,170 @@ def operator_initialization_arguments(
     return {name: value for name, value in static_args.items() if name in accepted}
 
 
+@dataclass(frozen=True, slots=True)
+class _PendingWait:
+    scoped_key: tuple[type | None, str]
+    waiter: Future[None]
+
+
+class _EagerState:
+    """Reserve all resources atomically. Nested calls borrow same-task grants."""
+
+    def __init__(self) -> None:
+        self._owners: dict[tuple[type | None, str], object] = {}
+        self._waiters: dict[tuple[type | None, str], set[Future[None]]] = {}
+        self._guard = threading.Lock()
+        self._thread = threading.local()
+        self._next_thread_id = 0
+
+    def _wait_key(
+        self,
+        candidates: tuple[tuple[type | None, str], ...],
+        first_busy: tuple[type | None, str],
+    ) -> tuple[type | None, str]:
+        """Spread waiters across busy resources without changing grant order.
+
+        Called under _guard only on contention. Knuth's Fibonacci multiplier
+        maps consecutive thread numbers across the full 32-bit range.
+        """
+        if len(candidates) == 1:
+            return first_busy
+        seed = getattr(self._thread, "seed", None)
+        if seed is None:
+            seed = (self._next_thread_id * 0x9E3779B9) & 0xFFFFFFFF
+            self._next_thread_id += 1
+            self._thread.seed = seed
+        start = (seed * len(candidates)) >> 32
+        for index in range(start, len(candidates)):
+            if candidates[index] in self._owners:
+                return candidates[index]
+        # Wrapping around always reaches the first busy key.
+        return first_busy
+
+    def _reserve(
+        self,
+        keys: tuple[str, ...],
+        caller: object,
+        *,
+        owner: type | None = None,
+    ) -> _PendingWait | tuple[tuple[type | None, str], ...]:
+        if not keys:
+            return ()
+        scope, named, _ = keys[0].partition(":")
+        instance_key = (owner, scope)
+        scoped_keys = tuple((owner, key) for key in keys)
+        with self._guard:
+            # Eager calls can introduce previously unseen resources. Check the
+            # instance grant and all conflicting grants in one critical section.
+            if instance_key in self._owners:
+                if self._owners[instance_key] is caller:
+                    return ()
+                conflicts = (instance_key,)
+            elif named:
+                conflicts = scoped_keys
+            else:
+                conflicts = tuple(
+                    key
+                    for key in self._owners
+                    if key[0] is owner and key[1].partition(":")[0] == scope
+                )
+            for scoped_key in conflicts:
+                current_owner = self._owners.get(scoped_key)
+                if current_owner is None or current_owner is caller:
+                    continue
+                if caller in self._owners.values():
+                    raise RuntimeError(
+                        "Declare all contended nested resources on the outer operator."
+                    )
+                scoped_key = self._wait_key(conflicts, scoped_key)
+                waiter: Future[None] = Future()
+                self._waiters.setdefault(scoped_key, set()).add(waiter)
+                return _PendingWait(scoped_key=scoped_key, waiter=waiter)
+            acquired = tuple(k for k in scoped_keys if k not in self._owners)
+            for scoped_key in acquired:
+                self._owners[scoped_key] = caller
+            return acquired
+
+    def _discard_waiter(
+        self, scoped_key: tuple[type | None, str], waiter: Future[None]
+    ) -> None:
+        with self._guard:
+            waiters = self._waiters.get(scoped_key)
+            if waiters is not None:
+                waiters.discard(waiter)
+                if not waiters:
+                    del self._waiters[scoped_key]
+
+    def _release(self, scoped_keys: tuple[tuple[type | None, str], ...]) -> None:
+        with self._guard:
+            ready: list[Future[None]] = []
+            for scoped_key in scoped_keys:
+                del self._owners[scoped_key]
+                waiters = self._waiters.pop(scoped_key, None)
+                if waiters:
+                    ready.extend(waiters)
+        # Run completion callbacks outside the reservation lock.
+        for done in ready:
+            if not done.done():
+                done.set_result(None)
+
+    @asynccontextmanager
+    async def acquire_async(self, keys: tuple[str, ...], *, owner: type | None = None):
+        caller = asyncio.current_task() or threading.current_thread()
+        while True:
+            reserved = self._reserve(keys, caller, owner=owner)
+            if isinstance(reserved, _PendingWait):
+                try:
+                    await asyncio.wrap_future(reserved.waiter)
+                finally:
+                    self._discard_waiter(reserved.scoped_key, reserved.waiter)
+                continue
+            acquired = reserved
+            break
+        try:
+            yield
+        finally:
+            if acquired:
+                self._release(acquired)
+
+    @contextmanager
+    def acquire(self, keys: tuple[str, ...], *, owner: type | None = None):
+        try:
+            task = asyncio.current_task()
+            on_loop = True
+        except RuntimeError:
+            task = None
+            on_loop = False
+        caller = task or threading.current_thread()
+        while True:
+            reserved = self._reserve(keys, caller, owner=owner)
+            if isinstance(reserved, _PendingWait):
+                if on_loop:
+                    self._discard_waiter(reserved.scoped_key, reserved.waiter)
+                    raise RuntimeError(
+                        "Contended synchronous operator on an event loop. "
+                        "Use await asyncio.to_thread(operator, ...) to wait safely."
+                    )
+                try:
+                    reserved.waiter.result()
+                finally:
+                    self._discard_waiter(reserved.scoped_key, reserved.waiter)
+                continue
+            acquired = reserved
+            break
+        try:
+            yield
+        finally:
+            if acquired:
+                self._release(acquired)
+
+
 class OperatorInstanceContainer:
     """Own one lazily-created instance for each operator owner class."""
 
     def __init__(self) -> None:
         self._instances: dict[type, Any] = {}
+        self.eager_state = _EagerState()
         self._lock = threading.Lock()
 
     def get(self, owner_cls: type) -> Any | None:

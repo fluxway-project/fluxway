@@ -1,7 +1,5 @@
 import asyncio
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -11,7 +9,6 @@ from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.tensor.backend import (
     HybridBackend,
     get_backend,
-    use_backend,
     set_hybrid_device,
 )
 from fluxway.common.tensor.sharding import P, ShardingSpec
@@ -28,11 +25,10 @@ from fluxway.transport.manifest import (
 )
 from fluxway.transport.coherence import entry_layout_state
 
+jnp = pytest.importorskip("jax.numpy")
 
-@pytest.fixture(autouse=True)
-def use_hybrid_backend():
-    with use_backend("hybrid"), jax.default_device(jax.devices("cpu")[0]):
-        yield
+
+pytestmark = pytest.mark.usefixtures("hybrid_cpu_backend")
 
 
 async def _capture(local_rank, local_data, source, target, **kwargs):

@@ -1,8 +1,6 @@
 import asyncio
 from typing import Any
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -10,7 +8,7 @@ from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
 from fluxway.common.graph.execution_layout import ExecutionGroup
 from fluxway.common.graph.logical_partition_binding import LogicalPartitionBinding
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.tensor.backend import get_backend, use_backend
+from fluxway.common.tensor.backend import get_backend
 from fluxway.common.tensor.sharding import (
     AlgebraicRouting,
     FunctionPartition,
@@ -33,11 +31,10 @@ from fluxway.transport.manifest import (
 )
 from fluxway.transport.planner import TransportPlanner
 
+jnp = pytest.importorskip("jax.numpy")
 
-@pytest.fixture(autouse=True)
-def use_hybrid_backend():
-    with use_backend("hybrid"), jax.default_device(jax.devices("cpu")[0]):
-        yield
+
+pytestmark = pytest.mark.usefixtures("hybrid_cpu_backend")
 
 
 def test_multiaxis_flatten_routing_domain_derivation_and_plan():

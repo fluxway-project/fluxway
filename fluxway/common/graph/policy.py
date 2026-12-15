@@ -3,9 +3,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, ConfigDict, Field, PlainSerializer
+from pydantic import AfterValidator, ConfigDict, Field, PlainSerializer, model_validator
 
 from fluxway.common.core.frozen_mapping import freeze_mapping
 from fluxway.common.core.schema import FluxwayBaseSchema
@@ -24,6 +24,21 @@ class ArgumentType(StrEnum):
     STATIC = "static"
 
 
+class GraphExecutionMode(StrEnum):
+    """Graph-wide execution semantics compiled into operator and credit policies.
+
+    - ``PIPELINED`` (default): Honors each operator's ``AsyncPolicy`` and
+      permits inter-operator and cross-SPMD pipelining.
+    - ``STRICT_SYNC``: Forces whole-graph single-step serial execution by
+      converting all operators to ``AsyncPolicy.sync()``, injecting intra-SPMD
+      sequential + wrap-around ``phase_graph`` gates ``(last, first, 1)``, and
+      gating each first operator on the global completed-step watermark.
+    """
+
+    PIPELINED = "pipelined"
+    STRICT_SYNC = "strict_sync"
+
+
 class BarrierType(StrEnum):
     STANDARD = "standard"
     PERIODIC = "periodic"
@@ -39,47 +54,46 @@ class StandardBarrierConfig(BarrierConfig):
 
 class PeriodicBarrierConfig(BarrierConfig):
     type: BarrierType = BarrierType.PERIODIC
-    n: int = 1
+    n: int = Field(default=1, ge=1)
 
 
 class StatePolicy(FluxwayBaseSchema):
+    """Exclusive access covers the whole instance unless resources are named."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
-
-    access: str = "exclusive"
-    resource: str | None = None
-
-    @classmethod
-    def exclusive(
-        cls,
-        resource: str | None = None,
-    ) -> StatePolicy:
-        return cls(
-            access="exclusive",
-            resource=resource,
-        )
+    access: Literal["exclusive", "thread_safe"] = "exclusive"
+    resources: tuple[str, ...] = ()
 
     @classmethod
-    def thread_safe(
-        cls,
-    ) -> StatePolicy:
-        return cls(
-            access="thread_safe",
-            resource=None,
-        )
+    def exclusive(cls, *resources: str) -> StatePolicy:
+        return cls(resources=resources)
 
-    def model_post_init(self, __context: Any) -> None:
-        if self.access not in ("exclusive", "thread_safe"):
-            raise ValueError(
-                f"StatePolicy.access must be 'exclusive' or 'thread_safe', got {self.access!r}."
-            )
-        if self.resource is not None and not isinstance(self.resource, str):
-            raise ValueError(
-                f"StatePolicy.resource must be a string or None, got {type(self.resource).__name__}."
-            )
-        if self.access == "thread_safe" and self.resource is not None:
-            raise ValueError(
-                "StatePolicy.thread_safe() cannot be combined with a serialized resource."
-            )
+    @classmethod
+    def thread_safe(cls) -> StatePolicy:
+        return cls(access="thread_safe")
+
+    @model_validator(mode="after")
+    def _validate_resources(self) -> StatePolicy:
+        if self.resources:
+            if self.access == "thread_safe":
+                raise ValueError(
+                    "Thread-safe operators cannot declare state resources."
+                )
+            if any(not name or name != name.strip() for name in self.resources):
+                raise ValueError(
+                    "State resource names must be nonempty without surrounding whitespace."
+                )
+            object.__setattr__(self, "resources", tuple(sorted(set(self.resources))))
+        return self
+
+    def _shard_lock_order(self, owner: type | None) -> tuple[str, ...]:
+        """Compile stable owner-qualified keys for both scheduled and eager calls."""
+        if owner is None or self.access == "thread_safe":
+            return ()
+        scope = f"{owner.__module__}.{owner.__qualname__}"
+        if not self.resources:
+            return (scope,)
+        return tuple(f"{scope}:{name}" for name in self.resources)
 
 
 class SchedulePolicy(FluxwayBaseSchema):
@@ -308,11 +322,6 @@ class SchedulePolicy(FluxwayBaseSchema):
                     f"phase_priorities references phases outside phase_order: {sorted(unknown_phases)}."
                 )
 
-    def updated(self, **updates: Any) -> SchedulePolicy:
-        values = {name: getattr(self, name) for name in self.__class__.model_fields}
-        values.update(updates)
-        return self.__class__.model_validate(values)
-
 
 class AsyncPolicy(FluxwayBaseSchema):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -367,7 +376,7 @@ class AsyncPolicy(FluxwayBaseSchema):
             commit=commit,
             max_staleness=max_staleness,
             schedule=SchedulePolicy.deadline_boost() if schedule is None else schedule,
-            state=StatePolicy.thread_safe() if state is None else state,
+            state=StatePolicy.exclusive() if state is None else state,
         )
 
     def model_post_init(self, __context: Any) -> None:
@@ -408,8 +417,7 @@ class AsyncPolicy(FluxwayBaseSchema):
             commit_policy=self.commit,
             max_async_lag=max_async_lag,
             max_inflight_steps=0 if max_async_lag is None else max_async_lag,
-            state_access=self.state.access,
-            state_resource=self.state.resource,
+            state=self.state,
             schedule=self.schedule,
             priority=self.schedule.base_priority,
             max_staleness=self.max_staleness,
@@ -423,8 +431,7 @@ class CompiledAsyncPolicy:
     commit_policy: str
     max_async_lag: int | None
     max_inflight_steps: int
-    state_access: str
-    state_resource: str | None
+    state: StatePolicy
     schedule: SchedulePolicy
     priority: int
     max_staleness: int | None = None

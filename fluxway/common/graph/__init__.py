@@ -2,12 +2,22 @@
 
 from fluxway.common.graph.bind import bind_spmd
 from fluxway.common.graph.canonical_lanes import (
+    DEFAULT_EXECUTION_LANE,
     apply_canonical_lane_presets,
     compute_lane_priority,
+    compute_operator_static_priority,
     infer_canonical_lane,
     is_coroutine_operator,
     is_io_operator,
     resolve_operator_execution_trait,
+    uses_lane_aware_phase_priority,
+)
+from fluxway.common.graph.diagnostics import (
+    CrossLaneExclusiveLockWarning,
+    FluxwayGraphWarning,
+    GraphCompileDiagnostic,
+    PhaseGraphHOLBlockingWarning,
+    diagnose_compiled_spmds,
 )
 from fluxway.common.graph.compiler import GraphCompiler, compile_graph
 from fluxway.common.graph.config import (
@@ -62,6 +72,7 @@ from fluxway.common.graph.policy import (
     BarrierConfig,
     BarrierType,
     CompiledAsyncPolicy,
+    GraphExecutionMode,
     PeriodicBarrierConfig,
     SchedulePolicy,
     StandardBarrierConfig,
@@ -72,6 +83,7 @@ from fluxway.common.graph.schedule_semantics import (
     PhaseGate,
     compile_phase_schedule,
 )
+from fluxway.common.runtime.worker_env import WorkerEnvMode
 from fluxway.common.graph.spec import OperatorExecutionTrait, OperatorSpec
 from fluxway.common.graph.transfer import (
     TransferRelation,
@@ -92,12 +104,17 @@ __all__ = [
     "CompiledPhaseSchedule",
     "CompiledSPMDDeclaration",
     "CompiledTensorTransfer",
+    "CrossLaneExclusiveLockWarning",
+    "DEFAULT_EXECUTION_LANE",
     "DEFAULT_INACTIVITY_TIMEOUT_SECS",
     "DependencySpec",
     "ExecutionGroup",
     "ExecutionLayout",
+    "FluxwayGraphWarning",
     "Graph",
+    "GraphCompileDiagnostic",
     "GraphCompiler",
+    "GraphExecutionMode",
     "GraphValidationResult",
     "LogicalPartitionBinding",
     "MailboxStatus",
@@ -112,6 +129,7 @@ __all__ = [
     "OperatorSpec",
     "PeriodicBarrierConfig",
     "PhaseGate",
+    "PhaseGraphHOLBlockingWarning",
     "SPMDConfig",
     "SPMDGraphSpec",
     "SPMDGraphView",
@@ -123,13 +141,16 @@ __all__ = [
     "TransferRelation",
     "UnitRouting",
     "WholeUnitRouting",
+    "WorkerEnvMode",
     "apply_canonical_lane_presets",
     "bind_spmd",
     "compile_execution_layout",
     "compile_graph",
     "compile_phase_schedule",
     "compute_lane_priority",
+    "compute_operator_static_priority",
     "data_type",
+    "diagnose_compiled_spmds",
     "get_current_context",
     "get_spmd_config",
     "infer_canonical_lane",
@@ -142,4 +163,5 @@ __all__ = [
     "resolve_operator_execution_trait",
     "spmd",
     "spmd_source",
+    "uses_lane_aware_phase_priority",
 ]

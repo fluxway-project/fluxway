@@ -40,7 +40,6 @@ class SPMDObjectScope:
 class UserCallableSpec:
     callable_id: str
     fn: Callable[..., Any]
-    resource_id: int
     operator_lane: str
     operator_is_coroutine_function: bool
     operator_step: int | None = None
@@ -95,6 +94,5 @@ class UserCallableExecutor:
         return await self._worker_process_runtime.submit(
             spec.fn,
             callable_id=spec.callable_id,
-            resource_id=spec.resource_id,
             execution_lane=spec.operator_lane,
         )

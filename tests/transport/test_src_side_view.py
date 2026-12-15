@@ -14,7 +14,6 @@ import pytest
 
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
-from fluxway.common.tensor.backend import set_backend
 from fluxway.common.tensor.sharding import (
     IdentityIndices,
     P,
@@ -28,10 +27,7 @@ from fluxway.transport.communication import (
 from fluxway.transport.routing import TransportRoutingMode, select_routing_source
 
 
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    set_backend("jax")
-    yield
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 
 # ------------------------------------------------------------------
@@ -262,7 +258,7 @@ def test_view_rejects_non_indicesspec_value():
 
 
 def _build_chunked_tensor(local_shape, global_shape):
-    import jax.numpy as jnp
+    jnp = pytest.importorskip("jax.numpy")
     from fluxway.common.tensor.transport_tensor import TransportTensor
 
     flat = jnp.zeros(local_shape, dtype=jnp.float32)
@@ -351,7 +347,7 @@ def test_distributor_expected_n_for_dst_data_driven_falls_back():
     an arrival for every src rank (including those sending empty
     packets). Anything else would deadlock the SPMD round.
     """
-    import jax.numpy as jnp
+    jnp = pytest.importorskip("jax.numpy")
     from fluxway.common.tensor.transport_tensor import TransportTensor
     from fluxway.transport.communication import AsyncDataDistributor
 

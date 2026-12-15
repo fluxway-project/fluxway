@@ -56,6 +56,7 @@ from fluxway.control_plane.components import (
     build_driver_component_registry,
 )
 from fluxway.profiler import ProfilerRuntimeFactory
+from fluxway.profiler.record import RecordingChange, ProfilerSnapshot
 from fluxway.profiler.recorder import DRIVER_REGISTER_TOPOLOGY
 from fluxway.common.core.logging import get_logger
 
@@ -186,6 +187,12 @@ class SPMDDriver:  # pyright: ignore[reportRedeclaration]
             spmd_id=self.spmd_id,
             synchronizer=self.spmd_synchronizer,
         )
+        self.spmd_synchronizer.set_callbacks(
+            on_spmd_op_completed=self._on_spmd_op_completed,
+            block_worker_op=self.executor.block_worker_op,
+            unblock_worker_op=self.executor.unblock_worker_op,
+            update_worker_allowed_step=self._propagate_worker_allowed_step,
+        )
 
         logger.debug(
             f"Driver initialized spmd_id={spmd_id} num_workers={config.num_workers}"
@@ -209,12 +216,6 @@ class SPMDDriver:  # pyright: ignore[reportRedeclaration]
             span = None
         try:
             logger.debug(f"Initializing SPMD spmd_id={self.spmd_id}")
-
-            self.spmd_synchronizer.set_callbacks(
-                on_spmd_op_completed=self._on_spmd_op_completed,
-                block_worker_op=self.executor.block_worker_op,
-                unblock_worker_op=self.executor.unblock_worker_op,
-            )
 
             try:
                 self_handle = ray.get_runtime_context().current_actor
@@ -265,11 +266,37 @@ class SPMDDriver:  # pyright: ignore[reportRedeclaration]
     async def inspect_operator_state(self) -> dict[int, Any]:
         return await self.executor.inspect_operator_state()
 
-    async def export_profiler_snapshots(self) -> dict[Any, Any]:
-        snapshots = await self.executor.export_profiler_snapshots()
+    async def export_profiler_snapshots(
+        self,
+        *,
+        timeout_s: float | None = None,
+        best_effort: bool = False,
+    ) -> dict[Any, Any]:
+        snapshots = await self.executor.export_profiler_snapshots(
+            timeout_s=timeout_s,
+            best_effort=best_effort,
+        )
         if self._profiler_runtime.enabled:
-            snapshots["driver"] = self._profiler_runtime.snapshot()
+            try:
+                snapshots["driver"] = self._profiler_runtime.snapshot()
+            except Exception as exc:
+                if not best_effort:
+                    raise
+                logger.warning(
+                    "Driver profiler snapshot failed for spmd_id=%s: %r",
+                    self.spmd_id,
+                    exc,
+                )
         return snapshots
+
+    async def set_profiler_recording(
+        self, change: RecordingChange
+    ) -> dict[int | str, ProfilerSnapshot | None] | None:
+        workers = await self.executor.set_profiler_recording(change)
+        driver = self._profiler_runtime.transition(change)
+        if change.window == "capture":
+            return {**workers, "driver": driver}
+        return None
 
     def register_topology(
         self,
@@ -308,9 +335,14 @@ class SPMDDriver:  # pyright: ignore[reportRedeclaration]
         upstream_edges: tuple[Any, ...],
         downstream_edges: tuple[Any, ...],
         epoch: int = 0,
+        initial_windows: tuple[CreditWindow, ...] = (),
     ) -> None:
         self.credit_manager.register_credit_topology(
-            upstream_driver_handles, upstream_edges, downstream_edges, epoch
+            upstream_driver_handles,
+            upstream_edges,
+            downstream_edges,
+            epoch,
+            controller_only=initial_windows if not upstream_edges else (),
         )
 
     def apply_credit_window(self, windows: tuple[CreditWindow, ...]) -> None:
@@ -320,6 +352,13 @@ class SPMDDriver:  # pyright: ignore[reportRedeclaration]
         self, downstream_id: str, edge_id: str, update: CreditUpdate
     ) -> None:
         self.credit_manager.receive_credit_update(downstream_id, edge_id, update)
+
+    def _propagate_worker_allowed_step(self, op_name: str, allowed_step: int) -> None:
+        self.executor.update_worker_allowed_step(
+            op_name,
+            allowed_step,
+            self.credit_manager.get_credit_epoch(),
+        )
 
     def _block_all_workers(self) -> None:
         """Block all workers (internal method)."""

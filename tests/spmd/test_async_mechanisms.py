@@ -42,7 +42,7 @@ from fluxway.common.types.configs import (
     WorkerStatus,
 )
 from fluxway import OperatorSpec
-from fluxway.common.graph.policy import AsyncPolicy
+from fluxway.common.graph.policy import AsyncPolicy, GraphExecutionMode
 from tests.compiled_graph_fixtures import (
     compile_test_graph,
     single_spmd_config,
@@ -70,6 +70,7 @@ def _planned_graph(
     name: str,
     operators_by_spmd: Mapping[str, Mapping[str, OperatorSpec]],
     edges: tuple[DependencySpec, ...] = (),
+    execution_mode: GraphExecutionMode = GraphExecutionMode.PIPELINED,
 ) -> Graph:
     mesh = DeviceMesh(axis_names=("worker",), device_shape=(1,))
     compiled_graph = compile_test_graph(
@@ -79,6 +80,7 @@ def _planned_graph(
             for spmd_id, operators in operators_by_spmd.items()
         },
         dependencies=edges,
+        execution_mode=execution_mode,
     )
     return Graph(
         name=name,
@@ -283,6 +285,55 @@ def test_driver_credit_edge_limit():
     assert state.allowed_step(op_a) == 4
 
 
+def test_strict_barrier_waits_for_disconnected_branches_and_reentrant_paths():
+    graph = _planned_graph(
+        name="strict",
+        operators_by_spmd={
+            sid: {name: OperatorSpec(name=name) for name in names}
+            for sid, names in {
+                "A": ["read"],
+                "B": ["a", "z"],
+                "C": ["mid"],
+                "D": ["fast"],
+            }.items()
+        },
+        edges=(
+            _dependency_edge("A", "read", "B", "z"),
+            _dependency_edge("B", "z", "C", "mid"),
+            _dependency_edge("C", "mid", "B", "a"),
+        ),
+        execution_mode=GraphExecutionMode.STRICT_SYNC,
+    )
+    compiled = graph.require_compiled_graph()
+    assert compiled.spmd("B").operator(
+        "z"
+    ).spec.runtime_policy.schedule.phase_ordering == ("z", "a")
+    manager = FlowControlManager(graph)
+    assert manager.initial_windows_for_driver("B") == (CreditWindow(0, "z", 0),)
+    for sid, name in [("D", "fast"), ("A", "read"), ("B", "z"), ("C", "mid")]:
+        assert manager.observe_op_completed(sid, name, 1) == {}
+    released = manager.observe_op_completed("B", "a", 1)
+    assert released["D"] == (CreditWindow(0, "fast", 1),)
+    assert released["B"] == (CreditWindow(0, "z", 1),)
+    assert manager.observe_op_completed("B", "a", 1) == {}
+
+
+def test_strict_sync_rejects_global_same_step_cycle():
+    with pytest.raises(ValueError, match="cyclic"):
+        _planned_graph(
+            name="cycle",
+            operators_by_spmd={
+                "A": {"x": OperatorSpec(name="x")},
+                "B": {"y": OperatorSpec(name="y")},
+            },
+            edges=(
+                _dependency_edge("A", "x", "B", "y"),
+                _dependency_edge("B", "y", "A", "x"),
+            ),
+            execution_mode=GraphExecutionMode.STRICT_SYNC,
+        )
+
+
 def test_driver_credit_ignores_local_only_edges_for_flow_control():
     op_a = "prepare"
     op_b = "train"
@@ -485,7 +536,9 @@ def test_driver_combines_controller_window_and_peer_hint_by_min():
     )
 
     driver.register_credit_topology({}, (edge,), (), epoch=0)
-    driver.spmd_synchronizer.update_allowed_step.assert_called_with("produce", 2)
+    driver.spmd_synchronizer.update_allowed_step.assert_called_with(
+        "produce", 2, epoch=0
+    )
 
     driver.spmd_synchronizer.update_allowed_step.reset_mock()
     driver.receive_credit_update(
@@ -493,13 +546,17 @@ def test_driver_combines_controller_window_and_peer_hint_by_min():
         edge.edge_id,
         CreditUpdate(epoch=0, sequence=1, allowed_step=9),
     )
-    driver.spmd_synchronizer.update_allowed_step.assert_called_once_with("produce", 2)
+    driver.spmd_synchronizer.update_allowed_step.assert_called_once_with(
+        "produce", 2, epoch=0
+    )
 
     driver.spmd_synchronizer.update_allowed_step.reset_mock()
     driver.apply_credit_window(
         (CreditWindow(epoch=0, op_name="produce", allowed_step=5),)
     )
-    driver.spmd_synchronizer.update_allowed_step.assert_called_once_with("produce", 5)
+    driver.spmd_synchronizer.update_allowed_step.assert_called_once_with(
+        "produce", 5, epoch=0
+    )
 
     driver.spmd_synchronizer.update_allowed_step.reset_mock()
     driver.apply_credit_window(
@@ -659,4 +716,63 @@ class TestResumeSkewRecheck:
 
         assert sync._worker_op_locked[0].get("lookup", False), (
             "Genuine skew=2 > max_rank_step_skew=1 must remain blocked after recheck"
+        )
+
+
+def test_synchronizer_credit_epoch_advancement_and_strict_sync_uniform_max_steps():
+    from fluxway.common.graph.policy import GraphExecutionMode
+    from fluxway.common.types import AsyncStepConfig
+    from fluxway.control_plane.flow_control import FlowControlManager
+    from fluxway.spmd.driver.synchronizer.spmd_sync import SPMDSynchronizer
+
+    updates: list[tuple[str, int]] = []
+    sync = SPMDSynchronizer("A", num_workers=1)
+    sync.set_callbacks(
+        update_worker_allowed_step=lambda op, step: updates.append((op, step))
+    )
+    sync.update_allowed_step("op", 5, epoch=0)
+    sync.update_allowed_step("op", 3, epoch=0)  # stale in same epoch -> ignored
+    sync.update_allowed_step("op", 1, epoch=1)  # higher epoch -> accepted
+    assert updates == [("op", 5), ("op", 1)]
+
+    # CreditManager rejects controller_only combined with non-empty upstream_edges
+    driver = _make_driver("A", MagicMock())
+    edge = CreditEdge("A.p->B.c", "A", "p", "B", "c", max_inflight_steps=1)
+    with pytest.raises(ValueError, match="controller_only"):
+        driver.credit_manager.register_credit_topology(
+            {},
+            (edge,),
+            (),
+            epoch=0,
+            controller_only=(CreditWindow(0, "p", 0),),
+        )
+
+    # FlowControlManager rejects uneven node_max_steps under STRICT_SYNC
+    import fluxway as fw
+    from fluxway.common.graph.decorators import operator, spmd
+    from fluxway.resources import ResourceProfile
+
+    @spmd(
+        resource_profile=ResourceProfile(base={"CPU": 1}),
+        mesh_axis_names=("dp",),
+        mesh_axis_shapes=(1,),
+    )
+    class _Stage:
+        @operator(
+            name="run",
+            input_sharding={"x": {"type": "static", "axis": []}},
+            output_sharding={"x": {"type": "static", "axis": []}},
+        )
+        def run(self, x: int = 0) -> dict[str, int]:
+            return {"x": x}
+
+    b = fw.Builder()
+    b.add_node("s1", _Stage)
+    b.add_node("s2", _Stage)
+    b.add_func_edge("s1", "run", "s2", "run", tensor_map={"x": "x"})
+    g = b.build("uneven-strict", execution_mode=GraphExecutionMode.STRICT_SYNC)
+    with pytest.raises(ValueError, match="uniform max_steps"):
+        FlowControlManager(
+            g,
+            AsyncStepConfig(max_steps=4, node_max_steps={"s1": 2}),
         )

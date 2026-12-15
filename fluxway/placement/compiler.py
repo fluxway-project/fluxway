@@ -338,7 +338,7 @@ class _ConstraintCompiler:
                     * self._compiled.allocated_quanta[worker.spmd_id]
                 )
             terms.append(term)
-        return sum(terms)
+        return cp_model.LinearExpr.Sum(terms)
 
     @scalar.register(ResourceCapacityExpr)
     def _(self, expression: ResourceCapacityExpr) -> cp_model.LinearExprT:

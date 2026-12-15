@@ -11,13 +11,14 @@ on fluxway.example.
 from dataclasses import dataclass
 from typing import Any
 
-import jax.numpy as jnp
 import pytest
 
-from fluxway.common.tensor.backend import set_backend
 from fluxway.common.graph.context import OperatorInstanceContainer, operator_context
 from fluxway.common.graph.decorators import data_type, operator, spmd
 from fluxway.common.tensor.transport_tensor import TransportTensor
+
+jnp = pytest.importorskip("jax.numpy")
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 # ---------------------------------------------------------------------------
 # Inline data types (mirrors the structure of example/recommendation/data_types.py
@@ -217,11 +218,6 @@ def _ctx(step=0):
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture(autouse=True)
-def _set_jax_backend():
-    set_backend("jax")
 
 
 def test_input_op_dedup_and_inv():

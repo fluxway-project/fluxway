@@ -13,7 +13,7 @@ from fluxway.common.tensor.index_descriptor import (
 )
 from fluxway.common.coherence.types import PhysicalMutability
 from fluxway.common.runtime.numba_runtime import call_numba_cached
-from fluxway.common.tensor.dlpack import force_writable
+from fluxway.common.tensor.dlpack import force_writable, is_torch_tensor
 from fluxway.common.tensor.sharding import (
     IdentityIndices,
     IndicesSpec,
@@ -29,6 +29,8 @@ class TensorPayload:
 
     @classmethod
     def create(cls, values: Any) -> "TensorPayload":
+        if is_torch_tensor(values):
+            return cls(values, PhysicalMutability.PROVEN_WRITABLE)
         flags = getattr(values, "flags", None)
         if flags is None or not hasattr(flags, "writeable"):
             mutability = PhysicalMutability.UNKNOWN
@@ -426,7 +428,7 @@ def row_partition_sparse_feature(
             f"Fixed-width sparse field {field_name!r} must be a 2D array before "
             f"Reader packaging, got shape={ids.shape}."
         )
-    rows, width = int(ids.shape[0]), int(ids.shape[1])
+    rows, width = ids.shape[0], ids.shape[1]
     if rows <= 0 or width <= 0:
         raise ValueError(
             f"Fixed-width sparse field {field_name!r} must have positive rows and width, "
@@ -827,10 +829,10 @@ def fill_nested_dense_inv_with_pad(
                 f"out rows {out.shape[0]}."
             )
         lengths = splits[1:] - splits[:-1]
-        if lengths.size and int(lengths.max()) > int(out.shape[1]):
+        if lengths.size and int(lengths.max()) > out.shape[1]:
             raise ValueError(
                 f"single-level sparse row width {int(lengths.max())} exceeds "
-                f"dense width {int(out.shape[1])}."
+                f"dense width {out.shape[1]}."
             )
         fill_single_level_dense_inv_with_pad_kernel(
             flat_to_unique_local,
