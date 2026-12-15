@@ -13,7 +13,7 @@ from fluxway.common.types import (
     HeartbeatConfig,
     DEFAULT_INACTIVITY_TIMEOUT_SECS,
 )
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core.logging import get_logger
 
 logger = get_logger(__name__)
 

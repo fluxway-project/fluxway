@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 from fluxway.common.types import ExecutionWaitState, WorkerHeartbeat, WorkerStatus
@@ -13,7 +14,7 @@ from fluxway.spmd.worker.worker import (
 
 
 def _worker() -> SPMDWorker:
-    worker = object.__new__(SPMDWorker.__ray_metadata__.modified_class)
+    worker = object.__new__(cast(Any, SPMDWorker).__ray_metadata__.modified_class)
     worker._failure = None
     worker.spmd_id = "test"
     worker.rank = 0
@@ -50,7 +51,9 @@ def test_progress_warning_threshold_is_separate_from_liveness_timeout(caplog) ->
 def test_execution_phase_is_opaque_and_sequence_is_monotonic() -> None:
     worker = _worker()
     recorder = MagicMock()
-    worker._profiler_runtime = SimpleNamespace(enabled=True, recorder=recorder)
+    worker._profiler_runtime = cast(
+        Any, SimpleNamespace(enabled=True, recorder=recorder)
+    )
 
     worker._record_execution_phase("operator.invocation.begin", op_name="train", step=7)
     worker._record_execution_phase("operator.invocation.end", op_name="train", step=7)

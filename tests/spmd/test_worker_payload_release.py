@@ -2,6 +2,7 @@ import asyncio
 import gc
 import weakref
 from types import SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -51,7 +52,7 @@ async def test_completed_step_releases_frame_payload_without_manual_cleanup():
         events.append("mailbox")
         await clear_step(_op_name, _step)
 
-    raw_worker = SPMDWorker.__ray_actor_class__
+    raw_worker = cast(Any, SPMDWorker).__ray_actor_class__
     worker = SimpleNamespace(
         _finished_plan_steps={
             "op": {0: ExecutionResult(status=ExecutionStatus.SUCCESS)}

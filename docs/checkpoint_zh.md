@@ -16,7 +16,7 @@ from fluxway.checkpoint import (
     register_checkpoint_component,
     state_checkpoint_component,
 )
-from fluxway.common.decorators import spmd
+from fluxway.common.graph.decorators import spmd
 
 
 def restore_counter(owner, state, session):
@@ -91,7 +91,7 @@ with TemporaryDirectory(dir="tmp", prefix="checkpoint-example-") as temporary:
 
 `clear()` 要求有效的所有权标记，因此会拒绝删除上面无标记的 `application` 目录。打开已有目录不会接管它，也不会迁移其中的文件。
 
-清单、事务、清理意图和引用通过 `msgpack_codec` 保存为二进制 MessagePack。来源封装和事务摘要使用 `fluxway.common.metadata`，用户二进制元数据保持二进制。当前 `CheckpointManifest` 数据类定义清单根字段，解码拒绝缺失或多余字段，不提供按发行版本迁移的兼容层。编码成功不能证明来源游标和已发布任务在同一切点提交。
+清单、事务、清理意图和引用通过 `fluxway.common.core.metadata` 保存为二进制 MessagePack。来源封装和事务摘要使用 `fluxway.common.core.metadata`，用户二进制元数据保持二进制。当前 `CheckpointManifest` 数据类定义清单根字段，解码拒绝缺失或多余字段，不提供按发行版本迁移的兼容层。编码成功不能证明来源游标和已发布任务在同一切点提交。
 
 ## 进度与检查点身份
 

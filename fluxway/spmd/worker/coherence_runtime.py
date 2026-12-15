@@ -6,8 +6,8 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Protocol
 
-from fluxway.common.allocation import AllocationRegistry
-from fluxway.common.payload_lifetime import PayloadLifetime, payload_handle
+from fluxway.common.coherence.allocation import AllocationRegistry
+from fluxway.common.coherence.payload_lifetime import PayloadLifetime, payload_handle
 from fluxway.rpc.protocol import ReceiverIngressCompletion
 from fluxway.common.coherence import (
     CoherenceDirectory,
@@ -20,7 +20,7 @@ from fluxway.common.coherence import (
     GrantReady,
     GrantRejected,
 )
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.transport.communication import TransportFrameBatch
 from fluxway.spmd.worker.data_plane import CompiledSendPlan
 from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
@@ -242,7 +242,7 @@ async def _await_all_or_cancel(
 ) -> tuple[Any, ...]:
     if not awaitables:
         raise ValueError("coherence publication requires at least one enqueue.")
-    tasks = tuple(asyncio.create_task(awaitable) for awaitable in awaitables)
+    tasks = tuple(asyncio.ensure_future(awaitable) for awaitable in awaitables)
     try:
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
         failures: list[BaseException] = []

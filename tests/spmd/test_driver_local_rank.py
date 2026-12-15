@@ -1,7 +1,7 @@
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.types.configs import SPMDConfig
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.config import SPMDConfig
 from fluxway import OperatorSpec
-from fluxway.common.compiled_graph import compile_graph
+from fluxway.common.graph import compile_graph
 from fluxway.spmd.driver.driver import SPMDDriver
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 import pytest

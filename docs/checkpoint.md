@@ -23,7 +23,7 @@ from fluxway.checkpoint import (
     register_checkpoint_component,
     state_checkpoint_component,
 )
-from fluxway.common.decorators import spmd
+from fluxway.common.graph.decorators import spmd
 
 
 def restore_counter(owner, state, session):
@@ -109,8 +109,8 @@ with TemporaryDirectory(dir="tmp", prefix="checkpoint-example-") as temporary:
 nor migrates its contents.
 
 Manifests, transaction records, cleanup intents, and references use binary
-MessagePack through `msgpack_codec`. Source envelopes and transaction digests use
-`fluxway.common.metadata`. Binary user metadata stays binary. The current
+MessagePack through `fluxway.common.core.metadata`. Source envelopes and transaction digests use
+`fluxway.common.core.metadata`. Binary user metadata stays binary. The current
 `CheckpointManifest` dataclass defines the root fields; decoding rejects missing
 or extra fields. There is no release-version migration layer. Encoding alone
 does not prove that a source cursor and its published work share one committed cut.

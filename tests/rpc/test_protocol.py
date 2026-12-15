@@ -4,7 +4,7 @@ import pytest
 import ray
 import threading
 
-from fluxway.common.tensor_backend import ensure_cpu_serializable
+from fluxway.common.tensor.backend import ensure_cpu_serializable
 from fluxway.rpc.protocol import (
     AxonDataPlane,
     DataPlaneRegistry,
@@ -408,3 +408,58 @@ async def test_ray_actor_data_plane_receive_control_cancellation_cancels_object_
         assert cancelled_refs == [(ref, False)]
     finally:
         release_wait.set()
+
+
+def test_ensure_cpu_serializable_handles_extended_numpy_and_torch_dtypes():
+    import pickle
+    from fluxway.common.tensor.dlpack import (
+        ensure_cpu_serializable,
+        ensure_dlpack_compatible_ndarray,
+    )
+    from fluxway.common.tensor.dtype import DTypeRegistry
+
+    for dtype_name in (
+        "uint8",
+        "int8",
+        "uint16",
+        "int16",
+        "complex64",
+        "complex128",
+        "bfloat16",
+        "float8_e4m3fn",
+        "float8_e5m2",
+    ):
+        spec = DTypeRegistry.resolve(dtype_name)
+        dt = spec.numpy_dtype
+        raw = (
+            np.array([1.0 + 2.0j, -3.0 + 0.5j], dtype=dt)
+            if spec.is_complex
+            else np.array([1, 2], dtype=dt)
+        )
+        ser = ensure_cpu_serializable(ensure_dlpack_compatible_ndarray(raw))
+        assert ser.dtype == dt
+        assert payload_device_class(ser) is PayloadDeviceClass.CPU
+        roundtripped = pickle.loads(pickle.dumps(ser))
+        assert roundtripped.dtype == dt
+        np.testing.assert_array_equal(roundtripped.view(np.uint8), raw.view(np.uint8))
+
+    torch = pytest.importorskip("torch")
+    for td_name in ("uint8", "int8", "complex64", "bfloat16", "float8_e4m3fn"):
+        spec = DTypeRegistry.resolve(td_name)
+        assert spec.torch_attr is not None
+        tdt = getattr(torch, spec.torch_attr)
+        t = (
+            torch.tensor([1.0 + 2.0j, -1.0j], dtype=tdt)
+            if spec.is_complex
+            else torch.tensor([1, 2], dtype=torch.float32).to(tdt)
+        )
+        ser_t = ensure_cpu_serializable(t)
+        assert ser_t.dtype == spec.numpy_dtype
+        assert payload_device_class(ser_t) is PayloadDeviceClass.CPU
+        assert pickle.loads(pickle.dumps(ser_t)).dtype == spec.numpy_dtype
+
+    t_grad = torch.tensor([1.0, 2.0], dtype=torch.bfloat16, requires_grad=True)
+    assert (
+        ensure_cpu_serializable(t_grad).dtype
+        == DTypeRegistry.resolve("bfloat16").numpy_dtype
+    )

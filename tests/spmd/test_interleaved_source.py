@@ -6,17 +6,17 @@ from unittest.mock import AsyncMock, Mock, patch
 import numpy as np
 import pytest
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.driver_control import IngestionLayoutActivationRequest
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.execution_layout import compile_execution_layout
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.ingestion.driver_control import IngestionLayoutActivationRequest
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.execution_layout import compile_execution_layout
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import DrainBoundary, SPMDConfig
 from fluxway.common.ingestion import (
     CompiledSegment,
@@ -24,7 +24,7 @@ from fluxway.common.ingestion import (
     WorkerLayoutDescriptor,
     ingestion_worker_id,
 )
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.spmd.worker.data_plane import (
     SuccessorRouteContext,
     build_step_frame_groups,

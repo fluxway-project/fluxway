@@ -1,3 +1,5 @@
+from typing import Any, cast
+
 import pytest
 
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
@@ -14,7 +16,7 @@ def test_publication_batch_keeps_immutable_target_and_instance_sets() -> None:
     instance = CoherenceInstance(CoherenceSubject(1, 0, 1), 0)
     batch = object()
     publication = PublicationBatch(
-        (batch,),
+        (cast(Any, batch),),
         (InstancePublication(instance, (0, 1)),),
     )
     assert publication.batches == (batch,)

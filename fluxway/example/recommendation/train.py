@@ -5,10 +5,11 @@ os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
 import argparse
 from pathlib import Path
 import time
+from typing import Any, cast
 
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.decorators import spmd_source
-from fluxway.common.transfer import WholeUnitRouting
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.decorators import spmd_source
+from fluxway.common.graph.transfer import WholeUnitRouting
 from fluxway.example.recommendation.source_adapter import RecommendationSourceDescriptor
 from fluxway.common.types.configs import AsyncStepConfig
 import fluxway
@@ -194,7 +195,7 @@ async def run_training(args):
     dense_mesh = DeviceMesh(device_shape=(args.dp,), axis_names=("dp",))
 
     reader_type = spmd_source(
-        resource_profile=RecommendationReader.get_resource_profile(),
+        resource_profile=cast(Any, RecommendationReader).get_resource_profile(),
         mesh_axis_names=("worker",),
         interleaved=True,
         interleave_unit_size=args.dp,

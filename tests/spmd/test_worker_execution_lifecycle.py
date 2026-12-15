@@ -1,6 +1,7 @@
 import asyncio
 import time
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -24,7 +25,7 @@ from tests.spmd.test_driver_failure_channel import _driver
 
 
 def fresh_worker():
-    worker = object.__new__(SPMDWorker.__ray_metadata__.modified_class)
+    worker = object.__new__(cast(Any, SPMDWorker).__ray_metadata__.modified_class)
     worker.spmd_id = "proof"
     worker.rank = 0
     worker._execution_lifecycle = WorkerExecutionLifecycle()
@@ -152,7 +153,8 @@ async def test_driver_activation_reserves_phase_without_locking_heartbeat():
     task = asyncio.create_task(driver.activate_execution())
     await asyncio.wait_for(entered.wait(), 1)
     try:
-        assert driver.state_machine.state is DriverState.ACTIVATING
+        state = driver.state_machine.state
+        assert state is DriverState.ACTIVATING
         assert not driver.state_machine.can_transition(
             DriverState.ACTIVATING, DriverEvent.RESTORE_REQUESTED
         )

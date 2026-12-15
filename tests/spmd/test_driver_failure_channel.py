@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fluxway import OperatorSpec
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import (
     DriverEvent,
     DriverStatus,

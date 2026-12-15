@@ -1,3 +1,4 @@
+import importlib
 import json
 import os
 from pathlib import Path
@@ -6,7 +7,8 @@ import subprocess
 import sys
 
 import pytest
-import yaml
+
+yaml = importlib.import_module("yaml")
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]

@@ -4,9 +4,9 @@ from typing import cast
 import numpy as np
 import pytest
 
-from fluxway.common.allocation import AllocationRegistry
+from fluxway.common.coherence.allocation import AllocationRegistry
 from fluxway.common.coherence import CoherenceDirectory, ExecutionFenceState
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     CompiledLogicalTensor,
     CompiledTensorTransfer,
     OperatorKey,
@@ -14,8 +14,8 @@ from fluxway.common.compiled_graph import (
     SPMDGraphView,
     TensorTransfer,
 )
-from fluxway.common.operator_policy import AsyncPolicy
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
+from fluxway.common.graph.policy import AsyncPolicy
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.spmd.worker.assembly import compile_assemble_plan
 from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
 from fluxway.spmd.worker.operator_manager.dispatcher import (
@@ -368,3 +368,51 @@ async def test_receive_mixed_tensor_and_routing_miss_bus_rd_preserves_lease_sema
 
     grants = worker._coherence_input_grants[("lookup", 2)]
     assert {grant.parent_return_required for grant in grants.values()} == {True, False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend_name", ["hybrid", "torch"])
+@pytest.mark.parametrize(
+    "dtype_name",
+    ["uint8", "int8", "complex64", "bfloat16", "float8_e4m3fn"],
+)
+async def test_routing_miss_resolves_extended_dtypes_across_backends(
+    backend_name, dtype_name
+):
+    from fluxway.common.tensor.dlpack import ensure_dlpack_compatible_ndarray
+    from fluxway.common.tensor.dtype import DTypeRegistry
+    from fluxway.common.tensor.backend import get_backend, use_backend
+
+    spec = DTypeRegistry.resolve(dtype_name)
+    mailbox = WorkerMailbox()
+    mailbox.declare_step("lookup", 2, {52: 2}, [])
+    for rank in range(2):
+        builder = TransportFrameBuilder(
+            step=2,
+            sender_spmd_code=0,
+            sender_rank=rank,
+            sender_world_size=2,
+        )
+        entry_index = builder.add_tensor_transfer_entry(
+            transfer_code=52,
+            layout_state=0,
+            tensor_kind=TensorEntryKind.ROUTING_MISS,
+            expected_count=2,
+            global_shape=(4,),
+            coherence_epoch=2,
+        )
+        builder.add_payload(
+            entry_index,
+            PayloadRole.VALUES,
+            ensure_dlpack_compatible_ndarray(np.empty((0,), dtype=spec.numpy_dtype)),
+            0,
+        )
+        await mailbox.deposit_transport_frame("lookup", "Input", builder.build())
+
+    with use_backend(backend_name):
+        worker = _worker(mailbox)
+        prepared = await worker._assemble_input("lookup", 2)
+        tensor = prepared.value["value"]
+        backend = get_backend()
+        assert tuple(backend.shape(tensor.flat_values)) == (0,)
+        assert backend.dtype(tensor.flat_values) == backend.resolve_dtype(dtype_name)

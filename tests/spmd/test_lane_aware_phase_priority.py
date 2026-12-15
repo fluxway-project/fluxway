@@ -1,4 +1,4 @@
-from fluxway.common.operator_policy import AsyncPolicy, SchedulePolicy
+from fluxway.common.graph.policy import AsyncPolicy, SchedulePolicy
 from fluxway import OperatorSpec
 from fluxway.spmd.worker.worker import SPMDWorker
 

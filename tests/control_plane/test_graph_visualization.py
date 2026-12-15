@@ -6,8 +6,8 @@ from typing import Any
 import pytest
 
 import fluxway as fw
-from fluxway.common.decorators import operator, spmd
-from fluxway.common.operator_policy import AsyncPolicy, SchedulePolicy
+from fluxway.common.graph.decorators import operator, spmd
+from fluxway.common.graph.policy import AsyncPolicy, SchedulePolicy
 
 
 _REP = {"type": "static", "axis": []}

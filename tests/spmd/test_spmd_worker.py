@@ -17,8 +17,8 @@ import pytest
 
 sys.path.append(os.getcwd())
 
-from fluxway.common.sync import ArrivalBarrier
-from fluxway.common.compiled_graph import (
+from fluxway.common.runtime import ArrivalBarrier
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort,
@@ -28,14 +28,14 @@ from fluxway.spmd.worker.mailbox.mailbox import StepBarrier, WorkerMailbox
 from fluxway.spmd.worker.worker import SPMDWorker
 from fluxway.spmd.worker.source_scope import SourceExecutionScope
 from fluxway.spmd.worker.operator_manager import OperatorManager
-from fluxway.common.types.configs import SPMDConfig
+from fluxway.common.graph.config import SPMDConfig
 from fluxway.common.types import DrainBoundary, DrainPhase
-from fluxway.common.operator_policy import ArgumentType, PeriodicBarrierConfig
-from fluxway.common.operator_instances import OperatorInstanceContainer
+from fluxway.common.graph.policy import ArgumentType, PeriodicBarrierConfig
+from fluxway.common.graph.context import OperatorInstanceContainer
 from fluxway import OperatorSpec
-from fluxway.common.types.tensor import TransportTensor
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.types.sharding import ShardingSpec, PartitionSpec
+from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.sharding import ShardingSpec, PartitionSpec
 from fluxway.transport.manifest import PayloadRole
 from tests.compiled_graph_fixtures import (
     compile_test_graph,

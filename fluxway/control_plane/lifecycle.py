@@ -14,8 +14,8 @@ from fluxway.common.types import (
     SaveCheckpointRequest,
 )
 from fluxway.common.types.drain import DrainAdmission
-from fluxway.common.utils.logging import get_logger
-from fluxway.common.effect_scheduler import (
+from fluxway.common.core.logging import get_logger
+from fluxway.common.runtime.effect_scheduler import (
     BoundedLifecycleEffectScheduler,
     LifecycleEffectSubmission,
 )

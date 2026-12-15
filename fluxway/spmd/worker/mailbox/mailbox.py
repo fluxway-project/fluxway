@@ -17,12 +17,12 @@ from dataclasses import dataclass, field
 from typing import Any, Optional, cast
 from collections.abc import Callable
 
-from fluxway.common.tensor_backend import get_backend
-from fluxway.common.index_descriptor import ContinuousIndex, ExplicitIndex
-from fluxway.common.ragged import ragged_level_count
-from fluxway.common.sync import ArrivalBarrier
-from fluxway.common.operator_policy import BarrierConfig
-from fluxway.common.types.tensor import Scalar, TransportTensor
+from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.index_descriptor import ContinuousIndex, ExplicitIndex
+from fluxway.common.tensor.ragged import ragged_level_count
+from fluxway.common.runtime import ArrivalBarrier
+from fluxway.common.graph.policy import BarrierConfig
+from fluxway.common.tensor.transport_tensor import Scalar, TransportTensor
 from fluxway.transport.manifest import (
     DependencyDecision,
     DependencyDecisionMismatchError,
@@ -165,7 +165,7 @@ class TransportShardView:
     @property
     def receipt(self) -> Any:
         if self._receipt_cache is _MISSING:
-            from fluxway.common.types.tensor import SymmetryReceipt
+            from fluxway.common.tensor.transport_tensor import SymmetryReceipt
 
             self._receipt_cache = SymmetryReceipt(
                 self.sender_world_size, self.sender_rank
@@ -682,7 +682,7 @@ class WorkerMailbox:
             expected_states: list of required state names
             barrier_config: Configuration for the step barrier
         """
-        from fluxway.common.operator_policy import BarrierType
+        from fluxway.common.graph.policy import BarrierType
 
         is_periodic = (
             barrier_config.type == BarrierType.PERIODIC if barrier_config else False
@@ -710,7 +710,7 @@ class WorkerMailbox:
                 # Use n from barrier_config if available
                 # Note: StepBarrier currently assumes n is the same for all inputs in periodic mode.
                 # For now we use barrier_config.n if it is PeriodicBarrierConfig.
-                from fluxway.common.operator_policy import PeriodicBarrierConfig
+                from fluxway.common.graph.policy import PeriodicBarrierConfig
 
                 n = (
                     barrier_config.n

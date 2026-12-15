@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from fluxway.common.async_close import AsyncCloseOnce
+from fluxway.common.runtime.async_close import AsyncCloseOnce
 
 
 @pytest.mark.asyncio

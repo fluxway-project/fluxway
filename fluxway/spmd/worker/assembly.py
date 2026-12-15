@@ -4,12 +4,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol, TYPE_CHECKING
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     CompiledDependency,
     CompiledLogicalTensor,
     CompiledTensorTransfer,
 )
-from fluxway.common.types.sharding import PhysicalLayout
+from fluxway.common.tensor.sharding import PhysicalLayout
 from fluxway.transport.manifest import TensorEntryKind
 
 if TYPE_CHECKING:

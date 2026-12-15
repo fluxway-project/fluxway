@@ -1,12 +1,12 @@
 import pytest
 import jax.numpy as jnp
-from fluxway.common.index_descriptor import (
+from fluxway.common.tensor.index_descriptor import (
     IndexDescriptor,
     ContinuousIndex,
     IndexPattern,
     ExplicitIndex,
 )
-from fluxway.common.tensor_backend import set_backend, get_backend
+from fluxway.common.tensor.backend import set_backend, get_backend
 
 
 @pytest.fixture(autouse=True)

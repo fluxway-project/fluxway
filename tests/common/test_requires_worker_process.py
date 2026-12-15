@@ -4,11 +4,13 @@ from pathlib import Path
 import pytest
 
 import fluxway
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.decorators import (
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.context import (
+    OperatorInstanceContainer,
     _is_worker_process_required,
     _validate_worker_process_marker,
+)
+from fluxway.common.graph.decorators import (
     operator,
     requires_worker_process,
     spmd,

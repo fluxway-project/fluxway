@@ -18,6 +18,8 @@ from fluxway.transport.manifest import (
     TransportFrameHeader,
     TransportFrameBuilder,
     TransportFrameTemplate,
+    dtype_code,
+    dtype_from_code,
 )
 from fluxway.transport.coherence import entry_tensor_kind, pack_entry_state_flags
 
@@ -374,3 +376,99 @@ def test_absent_tensor_entry_rejects_nonzero_payload_count(tensor_kind):
 
     with pytest.raises(ValueError, match="requires zero payload valid counts"):
         builder.build()
+
+
+@pytest.mark.parametrize(
+    "dtype_name",
+    [
+        "int8",
+        "int16",
+        "int32",
+        "int64",
+        "uint8",
+        "uint16",
+        "uint32",
+        "uint64",
+        "bool",
+        "float16",
+        "float32",
+        "float64",
+        "bfloat16",
+        "complex64",
+        "complex128",
+        "float8_e4m3fn",
+        "float8_e5m2",
+        "float8_e4m3fnuz",
+        "float8_e5m2fnuz",
+    ],
+)
+def test_manifest_frame_and_template_roundtrip_all_dlpack_dtypes(dtype_name):
+    from fluxway.common.tensor.dlpack import ensure_dlpack_compatible_ndarray
+    from fluxway.common.tensor.dtype import DTypeRegistry
+
+    spec = DTypeRegistry.resolve(dtype_name)
+    dt = spec.numpy_dtype
+    if spec.is_bool:
+        raw = np.array([True, False, True], dtype=dt)
+    elif spec.is_complex:
+        raw = np.array([1.0 - 2.0j, 3.5 + 0.25j, -4.0 + 0.0j], dtype=dt)
+    else:
+        raw = np.array([1, 2, 3], dtype=dt)
+    payload = ensure_dlpack_compatible_ndarray(raw)
+
+    assert dtype_code(dt) == int(spec.wire_code)
+    assert dtype_from_code(int(spec.wire_code)) == dt
+
+    builder = TransportFrameBuilder(
+        step=2, sender_spmd_code=1, sender_rank=0, sender_world_size=2
+    )
+    entry_index = builder.add_tensor_transfer_entry(
+        transfer_code=7,
+        layout_state=0,
+        tensor_kind=TensorEntryKind.TENSOR,
+        expected_count=2,
+        coherence_epoch=2,
+    )
+    builder.add_payload(entry_index, PayloadRole.VALUES, payload, 3)
+    frame = builder.build()
+    frame.validate()
+    assert int(frame.payload_i32[0, PAYLOAD_DTYPE]) == int(spec.wire_code)
+
+    template = TransportFrameTemplate.from_frame(frame)
+    rebuilt = template.instantiate(
+        step=3,
+        payload_segments=(payload,),
+        payload_valid_counts=(3,),
+        global_shapes=(None,),
+        coherence_epochs=(3,),
+    )
+    rebuilt.validate()
+    assert int(rebuilt.payload_i32[0, PAYLOAD_DTYPE]) == int(spec.wire_code)
+
+
+def test_manifest_accepts_torch_tensors_and_rejects_unsupported_dtypes():
+    torch = pytest.importorskip("torch")
+    for td in (torch.uint8, torch.int8, torch.complex64, torch.bfloat16):
+        segment = torch.ones((2,), dtype=td)
+        builder = TransportFrameBuilder(
+            step=1, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        )
+        entry_index = builder.add_tensor_transfer_entry(
+            transfer_code=9,
+            layout_state=0,
+            tensor_kind=TensorEntryKind.TENSOR,
+            expected_count=1,
+            coherence_epoch=1,
+        )
+        builder.add_payload(entry_index, PayloadRole.VALUES, segment, 2)
+        frame = builder.build()
+        frame.validate()
+        assert dtype_from_code(int(frame.payload_i32[0, PAYLOAD_DTYPE])) == (
+            dtype_from_code(dtype_code(td))
+        )
+
+    for bad_dtype in (np.dtype("object"), np.dtype(">f4"), "int4"):
+        with pytest.raises(TypeError):
+            dtype_code(bad_dtype)
+    with pytest.raises(ValueError):
+        dtype_from_code(999)

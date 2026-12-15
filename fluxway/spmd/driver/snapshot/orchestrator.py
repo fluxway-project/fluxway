@@ -23,7 +23,7 @@ from fluxway.common.types import (
     DrainEventKind,
     RestoreOptionsByRank,
 )
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core.logging import get_logger
 from fluxway.control_plane.components import DriverComponentRegistry
 from fluxway.spmd.driver.state_machine import DriverStateMachine
 

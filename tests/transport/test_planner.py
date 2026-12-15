@@ -17,10 +17,10 @@ import dataclasses
 import jax.numpy as jnp
 import pytest
 
-from fluxway.common.index_descriptor import RaggedIndex
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.index_descriptor import RaggedIndex
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.backend import set_backend
+from fluxway.common.tensor.sharding import (
     IdentityIndices,
     LiteralIndices,
     P,
@@ -29,7 +29,7 @@ from fluxway.common.types.sharding import (
     ShardingConfig,
     ShardingSpec,
 )
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.transport.planner import TransportPlanner
 
 
@@ -472,7 +472,7 @@ def test_zip_mode_const_axis_does_not_inflate_sort_indices():
     sort_indices to ``primary_len * aux_len`` (the original sparse
     embedding bug where ``sort_indices.len = N * D``).
     """
-    from fluxway.common.types.sharding import ConstantIndices
+    from fluxway.common.tensor.sharding import ConstantIndices
 
     # dst sharded on (dp=2, tp=2). Use isomorphic src so the aux dim
     # collapses to ConstantIndices.  Primary axis carries N=8 routing
@@ -510,7 +510,7 @@ def test_zip_mode_const_axis_does_not_inflate_sort_indices():
 
 def test_zip_mode_const_axis_value_routes_correctly():
     """ConstantIndices.value selects the dst sub-rank for the aux dim."""
-    from fluxway.common.types.sharding import ConstantIndices
+    from fluxway.common.tensor.sharding import ConstantIndices
 
     dst_mesh = DeviceMesh(device_shape=(2, 2), axis_names=("dp", "tp"))
     dst_layout = ShardingSpec.chunk(P("dp", "tp")).bind(dst_mesh)
@@ -557,7 +557,7 @@ def test_zip_mode_rejects_inconsistent_axis_lengths():
 
 def test_zip_mode_rejects_unfinalised_constant_indices():
     """ConstantIndices(length=-1) must be finalised before reaching planner."""
-    from fluxway.common.types.sharding import ConstantIndices
+    from fluxway.common.tensor.sharding import ConstantIndices
 
     dst_mesh = DeviceMesh(device_shape=(2,), axis_names=("x",))
     dst_layout = ShardingSpec.chunk(P("x")).bind(dst_mesh)

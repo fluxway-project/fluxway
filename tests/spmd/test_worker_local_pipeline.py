@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fluxway.common.operator_policy import AsyncPolicy, SchedulePolicy
-from fluxway.common.schedule_semantics import compile_phase_schedule
+from fluxway.common.graph.policy import AsyncPolicy, SchedulePolicy
+from fluxway.common.graph.schedule_semantics import compile_phase_schedule
 from fluxway.common.types import DrainBoundary
 from fluxway import OperatorSpec
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory

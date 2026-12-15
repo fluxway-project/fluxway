@@ -583,9 +583,9 @@ transport so missing direct-parent handlers fail immediately:
 
 ```python
 from collections.abc import Mapping
-from fluxway.common.allocation import AllocationRegistry
+from fluxway.common.coherence.allocation import AllocationRegistry
 from fluxway.common.coherence import CoherenceDirectory, CoherenceInstance
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.spmd.worker.coherence_runtime import (
     CoherenceAdmissionRuntime,
     InputCoherenceRelease,
@@ -685,7 +685,7 @@ exact allocation relation before transferring either binding:
 
 ```python
 import numpy as np
-from fluxway.common.allocation import AllocationRegistry, AllocationRelation
+from fluxway.common.coherence.allocation import AllocationRegistry, AllocationRelation
 from fluxway.common.coherence import (
     CoherenceDirectory,
     CoherenceInstance,
@@ -694,7 +694,7 @@ from fluxway.common.coherence import (
     ExecutionToken,
     GrantReady,
 )
-from fluxway.common.tensor_backend import HybridBackend
+from fluxway.common.tensor.backend import HybridBackend
 
 backend = HybridBackend(default_device="cpu")
 values = np.array([10, 20, 30], dtype=np.int32)

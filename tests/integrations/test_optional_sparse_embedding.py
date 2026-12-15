@@ -3,11 +3,11 @@ from __future__ import annotations
 import importlib
 import sys
 from contextlib import contextmanager
-from collections.abc import Iterator
+from collections.abc import Generator
 
 
 @contextmanager
-def _without_sparse_embedding() -> Iterator[None]:
+def _without_sparse_embedding() -> Generator[None, None, None]:
     prefixes = ("sparse_embedding", "fluxway.integrations.sparse_embedding")
     saved = {
         name: module

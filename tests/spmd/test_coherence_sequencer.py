@@ -446,7 +446,7 @@ def test_fsm_state_setter_enforces_transition_rules():
 
 @pytest.mark.asyncio
 async def test_transport_tensor_ticket_id_lease_propagation():
-    from fluxway.common.types.tensor import TransportTensor
+    from fluxway.common.tensor.transport_tensor import TransportTensor
     import numpy as np
 
     deliver_gate = asyncio.Event()

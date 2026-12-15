@@ -1,7 +1,7 @@
 import pytest
 
 import fluxway
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import AsyncStepConfig
 from fluxway.control_plane.graph.functional import FunctionalGraph
 from fluxway.placement import AFFINITY_FIRST, PlacementRecipe

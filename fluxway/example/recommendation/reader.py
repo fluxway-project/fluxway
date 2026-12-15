@@ -1,8 +1,12 @@
 import numpy as np
 from typing import Any
 
-from fluxway.common.decorators import spmd_source, operator, requires_worker_process
-from fluxway.common.operator_policy import AsyncPolicy
+from fluxway.common.graph.decorators import (
+    spmd_source,
+    operator,
+    requires_worker_process,
+)
+from fluxway.common.graph.policy import AsyncPolicy
 from fluxway.example.recommendation.source_adapter import RecommendationSourceDescriptor
 from fluxway.reader import BaseReader
 from fluxway import ResourceProfile

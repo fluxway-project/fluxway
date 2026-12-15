@@ -1,13 +1,14 @@
+import importlib
 import os
 
 import pytest
-from ray._raylet import (
-    AuthenticationMode,
-    AuthenticationTokenLoader,
-    get_authentication_mode,
-)
 
 from tests.ray_cluster_process import _ray_authentication
+
+_raylet = importlib.import_module("ray._raylet")
+AuthenticationMode = _raylet.AuthenticationMode
+AuthenticationTokenLoader = _raylet.AuthenticationTokenLoader
+get_authentication_mode = _raylet.get_authentication_mode
 
 
 def test_cluster_authentication_is_runtime_only_and_restored_after_failure():

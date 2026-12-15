@@ -1,11 +1,11 @@
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 from ray import cloudpickle
 
 import fluxway as fw
-from fluxway.common.decorators import operator, spmd
+from fluxway.common.graph.decorators import operator, spmd
 
 
 _REP = {"type": "static", "axis": []}
@@ -116,7 +116,9 @@ def test_rebuilding_builder_retentions_existing_compiled_graph_isolated():
     assert first.nodes["source"].spmd_config.graph_view is first_plan.spmd("source")
     assert second.nodes["source"].spmd_config.graph_view is second_plan.spmd("source")
     with pytest.raises(ValidationError, match="Field is frozen"):
-        first.nodes["source"].spmd_config.graph_view = second_plan.spmd("source")
+        cast(Any, first.nodes["source"].spmd_config).graph_view = second_plan.spmd(
+            "source"
+        )
 
 
 def test_builder_preserves_dependency_attributes_in_compiled_graph():

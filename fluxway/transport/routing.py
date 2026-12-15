@@ -7,13 +7,13 @@ from typing import Any
 
 import numpy as np
 
-from fluxway.common.tensor_backend import get_backend
-from fluxway.common.tensor_components import (
+from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.components import (
     select_destination_content_index_source,
     select_source_geometry_index_source,
 )
-from fluxway.common.types.sharding import PhysicalLayout, ChunkPartition
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.tensor.sharding import PhysicalLayout, ChunkPartition
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.transport.planner import DestinationAssignment
 
 

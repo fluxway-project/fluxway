@@ -1,4 +1,4 @@
-from fluxway.common.decorators import spmd, operator
+from fluxway.common.graph.decorators import spmd, operator
 from fluxway.control_plane.graph.builder import Builder
 from fluxway import ResourceProfile
 

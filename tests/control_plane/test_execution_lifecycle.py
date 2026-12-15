@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -22,8 +23,8 @@ from fluxway.spmd.driver.snapshot.orchestrator import SnapshotOrchestrator
 from fluxway.spmd.driver.state_machine import DriverStateMachine
 from fluxway.spmd.driver.synchronizer import SPMDSynchronizer
 
-Controller = ControllerActor.__ray_metadata__.modified_class
-Driver = SPMDDriver.__ray_metadata__.modified_class
+Controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
+Driver = cast(Any, SPMDDriver).__ray_metadata__.modified_class
 
 
 def harness(count=2):
@@ -50,7 +51,7 @@ def harness(count=2):
     controller._finalize_runtime = AsyncMock()
     controller._state_machine = machine
     controller._execution_lifecycle = ExecutionLifecycle(controller)
-    calls = []
+    calls: list[tuple[Any, ...]] = []
     receivers = {}
     handles = {}
     for index in range(count):
@@ -82,8 +83,8 @@ def harness(count=2):
             sync,
             None,
             fsm,
-            SimpleNamespace(enabled=False),
-            None,
+            cast(Any, SimpleNamespace(enabled=False)),
+            cast(Any, None),
             AsyncMock(),
         )
         receivers[name] = receiver
@@ -376,7 +377,9 @@ async def test_resume_defers_terminal_until_every_driver_resumed():
     await controller.start()
     for receiver in receivers.values():
         receiver.synchronizer.report_worker_op_completed(0, "read", 10)
-        await receiver._drained_component_notification
+        notification = receiver._drained_component_notification
+        assert notification is not None
+        await notification
     await controller._reduce_drain_event(DrainEvent(DrainEventKind.DRAIN_COMPLETE, 10))
     await controller._reduce_drain_event(DrainEvent(DrainEventKind.SNAPSHOT_BEGIN, 10))
     await controller._reduce_drain_event(
@@ -448,7 +451,9 @@ async def test_drained_save_commit_resume_or_complete(terminal):
     await controller.start()
     receiver = receivers["driver0"]
     receiver.synchronizer.report_worker_op_completed(0, "read", 10)
-    await receiver._drained_component_notification
+    notification = receiver._drained_component_notification
+    assert notification is not None
+    await notification
     await controller.report_driver_drained("driver0", controller._admission)
     await asyncio.wait_for(controller._checkpoint_task, 2)
     assert controller._drain_boundary.committed_cut == 10
@@ -478,7 +483,9 @@ async def test_failed_save_is_visible_and_never_resumes():
     await controller.start()
     receiver = receivers["driver0"]
     receiver.synchronizer.report_worker_op_completed(0, "read", 10)
-    await receiver._drained_component_notification
+    notification = receiver._drained_component_notification
+    assert notification is not None
+    await notification
     await controller.report_driver_drained("driver0", controller._admission)
     with pytest.raises(RuntimeError, match="save failed"):
         await asyncio.wait_for(controller._checkpoint_task, 2)

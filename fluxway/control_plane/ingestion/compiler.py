@@ -25,7 +25,7 @@ from fluxway.common.ingestion.segment import (
     _id,
     validate_canonical_work_intervals,
 )
-from fluxway.common.metadata import metadata_digest
+from fluxway.common.core.metadata import metadata_digest
 from fluxway.control_plane.logical_work_ledger import LogicalWorkEpoch
 
 

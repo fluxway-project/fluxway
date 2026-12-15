@@ -1,7 +1,7 @@
 import numpy as np
 
-from fluxway.common.index_descriptor import ExplicitIndex
-from fluxway.common.tensor_components import (
+from fluxway.common.tensor.index_descriptor import ExplicitIndex
+from fluxway.common.tensor.components import (
     descriptor_to_indices_spec,
     TensorLayout,
     TensorLineage,
@@ -14,13 +14,13 @@ from fluxway.common.tensor_components import (
     nested_path_position_maps,
     row_partition_sparse_feature,
 )
-from fluxway.common.tensor_backend import get_backend, set_backend
-from fluxway.common.types.sharding import RangeIndices
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.backend import get_backend, set_backend
+from fluxway.common.tensor.sharding import RangeIndices
+from fluxway.common.tensor.transport_tensor import TransportTensor
 
 
 def test_continuous_index_converts_to_range_indices_without_materialize():
-    from fluxway.common.index_descriptor import ContinuousIndex
+    from fluxway.common.tensor.index_descriptor import ContinuousIndex
 
     set_backend("hybrid")
     backend = get_backend()
@@ -198,3 +198,21 @@ def test_fill_nested_dense_inv_with_pad_empty_splits_raises():
             -1,
             out,
         )
+
+
+def test_padded_literal_values_handles_unsigned_integer_dtypes():
+    from fluxway.common.tensor.backend import get_backend
+    from fluxway.common.tensor.components import padded_literal_values
+
+    backend = get_backend()
+    for dt in (np.uint8, np.uint16, np.uint32, np.uint64):
+        src = np.array([1, 2, 3], dtype=dt)
+        padded = padded_literal_values(
+            src,
+            length=6,
+            valid_length=3,
+            backend=backend,
+        )
+        assert padded.dtype == np.dtype(dt)
+        assert padded.shape == (6,)
+        assert padded.tolist() == [1, 2, 3, 0, 0, 0]

@@ -1,15 +1,15 @@
 import threading
 import pytest
 
-from fluxway.common.resource_registry import (
+from fluxway.common.runtime.resource_registry import (
     ResourceHandle,
     ResourceRegistry,
     bind_resource_registry,
     get_active_resource_registry,
     set_active_resource_registry,
 )
-from fluxway.common.logical_partition_binding import LogicalPartitionBinding
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.graph.logical_partition_binding import LogicalPartitionBinding
+from fluxway.common.tensor.mesh import DeviceMesh
 
 
 def test_registry_registration_and_resolution() -> None:
@@ -124,7 +124,7 @@ def test_set_active_resource_registry_and_type_check() -> None:
     registry = ResourceRegistry()
     set_active_resource_registry(registry)
     assert get_active_resource_registry() is registry
-    from fluxway.common.resource_registry import reset_active_resource_registry
+    from fluxway.common.runtime.resource_registry import reset_active_resource_registry
 
     reset_active_resource_registry()
 

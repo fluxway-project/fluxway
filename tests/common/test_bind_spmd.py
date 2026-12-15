@@ -1,9 +1,10 @@
 import copy
+from typing import Any, cast
 
 import pytest
 
-from fluxway.common.decorators import spmd, operator
-from fluxway.common.bind import bind_spmd, _apply_operator_configs
+from fluxway.common.graph.decorators import spmd, operator
+from fluxway.common.graph.bind import bind_spmd, _apply_operator_configs
 from fluxway import ResourceProfile
 
 
@@ -118,7 +119,7 @@ def test_bind_spmd_preserves_business_class_identity() -> None:
 
 
 def test_spmd_decorator_sets_per_spmd_rank_step_skew():
-    assert DecoratedSPMD.get_spmd_config().max_rank_step_skew == 3
+    assert cast(Any, DecoratedSPMD).get_spmd_config().max_rank_step_skew == 3
 
 
 def test_bind_spmd_multiple_operators():

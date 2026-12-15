@@ -1,7 +1,7 @@
 """Control Plane: Core coordination layer for the training framework."""
 
 # Ensure INFO logs are visible even when importing this subpackage directly.
-from fluxway.common.utils.logging import ensure_logging_configured
+from fluxway.common.core.logging import ensure_logging_configured
 
 
 from .graph import Builder

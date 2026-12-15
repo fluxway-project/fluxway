@@ -5,12 +5,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.coherence import CoherenceSubject, CoherenceInstance
-from fluxway.common.ragged import ragged_level_count
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.sharding import P, ShardingSpec
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.ragged import ragged_level_count
+from fluxway.common.tensor.backend import use_backend
+from fluxway.common.tensor.sharding import P, ShardingSpec
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
 from fluxway.transport.communication import AsyncDataDistributor
 from fluxway.transport.coherence import entry_layout_state, entry_tensor_kind
@@ -42,6 +42,7 @@ async def _capture_frame(distributor, **kwargs):
     captured = {}
 
     transfer_codes = kwargs.get("transfer_codes")
+    assert transfer_codes is not None
     codes = (
         tuple(transfer_codes)
         if isinstance(transfer_codes, list | tuple)

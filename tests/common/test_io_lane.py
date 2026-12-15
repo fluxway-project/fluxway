@@ -4,7 +4,7 @@ from threading import Event, get_ident
 
 import pytest
 
-from fluxway.common.io_lane import IOLane
+from fluxway.common.runtime.io_lane import IOLane
 
 
 @pytest.mark.asyncio
@@ -34,7 +34,9 @@ async def test_independent_loop_and_executor_capacity():
         release.set()
         await blocked
         await lane.close()
+    assert lane._exited is not None
     assert lane._exited.done()
+    assert lane._thread is not None
     assert not lane._thread.is_alive()
 
 
@@ -74,7 +76,9 @@ async def test_cancelled_waiter_retains_capacity_and_close_owns_cleanup():
     finally:
         release.set()
         await lane.close()
+    assert lane._exited is not None
     assert lane._exited.done()
+    assert lane._thread is not None
     assert not lane._thread.is_alive()
     assert not second_entered.is_set()
 
@@ -100,7 +104,9 @@ async def test_cancelled_waiter_failure_is_reported_at_close():
     with pytest.raises(ExceptionGroup, match="unobserved") as caught:
         await lane.close()
     assert str(caught.value.exceptions[0]) == "late write failure"
+    assert lane._exited is not None
     assert lane._exited.done()
+    assert lane._thread is not None
     assert not lane._thread.is_alive()
 
 
@@ -138,6 +144,7 @@ async def test_abandoned_failure_blocks_queued_write_before_capacity_transfer(
         assert mutations == []
         with pytest.raises(BaseExceptionGroup, match="unobserved"):
             await asyncio.wait_for(lane.close(), timeout=2)
+        assert lane._thread is not None
         assert not lane._thread.is_alive()
     finally:
         if not release.done():

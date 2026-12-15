@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import replace
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -67,7 +68,7 @@ async def test_worker_local_records_require_exact_topology(tmp_path):
         saved_topology=source,
         restore_topology=changed,
         component_id="local",
-        component_checkpoint=None,
+        component_checkpoint=cast(Any, None),
     )
     component = WorkerLocalCheckpointComponent("local", save, restore)
     await component.open(
@@ -204,7 +205,7 @@ async def test_orbax_restore_rejects_noncollective_topology(tmp_path, monkeypatc
         saved_topology=TopologySnapshot(2, ("data",), (2,)),
         restore_topology=TopologySnapshot(2, ("data",), (2,)),
         component_id="orbax",
-        component_checkpoint=None,
+        component_checkpoint=cast(Any, None),
     )
     record = CheckpointObjectRecord(
         checkpoint_objects=(

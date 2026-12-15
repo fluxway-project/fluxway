@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from fluxway.common.coherence import CoherenceAction
-from fluxway.common.ragged import RAGGED_META_LEVEL_MASK, RAGGED_META_LEVEL_SHIFT
+from fluxway.common.tensor.ragged import RAGGED_META_LEVEL_MASK, RAGGED_META_LEVEL_SHIFT
 
 
 LAYOUT_FLAG_MASK = 0xFF

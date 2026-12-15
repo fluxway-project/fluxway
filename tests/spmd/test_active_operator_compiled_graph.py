@@ -3,11 +3,11 @@ from __future__ import annotations
 import pytest
 
 from fluxway import OperatorSpec
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     SPMDGraphView,
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import AsyncStepConfig, Graph, Node, SPMDConfig
 from fluxway.control_plane.async_manager.manager import AsyncStepManager
 from fluxway.spmd.driver.driver import SPMDDriver

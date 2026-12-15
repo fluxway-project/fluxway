@@ -12,10 +12,10 @@ stack. These tests pin its three structural responsibilities:
 
 import pytest
 
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.backend import set_backend
+from fluxway.common.tensor.sharding import (
     IdentityIndices,
     P,
     RangeIndices,
@@ -113,7 +113,7 @@ def test_per_dim_indices_src_replicated_dim_uses_full_extent():
     # -> isomorphic chunk geometry -> ConstantIndices fast path (Patch L).
     # value is the GLOBAL chunk start; length=-1 is the placeholder that
     # ``_build_routing_domain`` finalises to the primary axis length.
-    from fluxway.common.types.sharding import ConstantIndices
+    from fluxway.common.tensor.sharding import ConstantIndices
 
     assert isinstance(dims[0], ConstantIndices)
     assert dims[0].value == 0  # rank 0 -> shard 0 -> start = 0
@@ -263,7 +263,7 @@ def test_view_rejects_non_indicesspec_value():
 
 def _build_chunked_tensor(local_shape, global_shape):
     import jax.numpy as jnp
-    from fluxway.common.types.tensor import TransportTensor
+    from fluxway.common.tensor.transport_tensor import TransportTensor
 
     flat = jnp.zeros(local_shape, dtype=jnp.float32)
     tensor = TransportTensor(flat, global_shape=global_shape, source_step=0)
@@ -352,7 +352,7 @@ def test_distributor_expected_n_for_dst_data_driven_falls_back():
     packets). Anything else would deadlock the SPMD round.
     """
     import jax.numpy as jnp
-    from fluxway.common.types.tensor import TransportTensor
+    from fluxway.common.tensor.transport_tensor import TransportTensor
     from fluxway.transport.communication import AsyncDataDistributor
 
     src_mesh = DeviceMesh(device_shape=(2,), axis_names=("x",))

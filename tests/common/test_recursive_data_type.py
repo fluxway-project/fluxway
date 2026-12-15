@@ -1,8 +1,8 @@
 import unittest
 from dataclasses import dataclass
-from fluxway.common.decorators import data_type, operator, _get_fluxway_streams
-from fluxway.common.types.tensor import TransportTensor
-from fluxway.common.types.sharding import ShardingConfig
+from fluxway.common.graph.decorators import data_type, operator, _get_fluxway_streams
+from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway.common.tensor.sharding import ShardingConfig
 
 # --- Test Data Types ---
 

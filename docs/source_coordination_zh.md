@@ -121,7 +121,7 @@ sequenceDiagram
 
 ```python
 from fluxway.common.ingestion import SourceBindingIdentity, ingestion_worker_id
-from fluxway.common.metadata import metadata_digest
+from fluxway.common.core.metadata import metadata_digest
 from fluxway.common.types.configs import SourceControlConfig
 from fluxway.control_plane.ingestion import (
     RankDemand,

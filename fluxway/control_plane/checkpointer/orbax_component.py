@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from fluxway.common import msgpack_codec
+from fluxway.common.core import metadata as msgpack_codec
 
 from fluxway.common.types.checkpoint import (
     CheckpointComponentPublication,
@@ -149,19 +149,16 @@ class OrbaxCheckpointComponent(FilesystemCheckpointComponent):
 
             def write_model() -> None:
                 model_staging.parent.mkdir(parents=True, exist_ok=True)
+                mp_options = (
+                    ocp.options.MultiprocessingOptions(
+                        barrier_sync_key_prefix=_barrier_sync_key(session, "model-save")
+                    )
+                    if collective
+                    else ocp.options.MultiprocessingOptions()
+                )
                 checkpointer = ocp.Checkpointer(
                     self._get_handler(),
-                    multiprocessing_options=ocp.options.MultiprocessingOptions(
-                        **(
-                            {
-                                "barrier_sync_key_prefix": _barrier_sync_key(
-                                    session, "model-save"
-                                )
-                            }
-                            if collective
-                            else {}
-                        )
-                    ),
+                    multiprocessing_options=mp_options,
                 )
                 try:
                     checkpointer.save(
@@ -172,6 +169,8 @@ class OrbaxCheckpointComponent(FilesystemCheckpointComponent):
                 finally:
                     checkpointer.close()
 
+            await asyncio.to_thread(write_model)
+
         shared_staging = self._staging_root(session.attempt_id) / "shared"
         completion_marker = shared_staging.parent / ".shared-save-complete"
         shared_final = (
@@ -179,16 +178,13 @@ class OrbaxCheckpointComponent(FilesystemCheckpointComponent):
         )
         shared_staging.parent.mkdir(parents=True, exist_ok=True)
 
-        if self.descriptor.output_path is not None:
-            await asyncio.to_thread(write_model)
-
         def write_global() -> None:
-            options = ocp.options.MultiprocessingOptions(
-                **(
-                    {"barrier_sync_key_prefix": _barrier_sync_key(session, "save")}
-                    if collective
-                    else {}
+            options = (
+                ocp.options.MultiprocessingOptions(
+                    barrier_sync_key_prefix=_barrier_sync_key(session, "save")
                 )
+                if collective
+                else ocp.options.MultiprocessingOptions()
             )
             checkpointer = ocp.Checkpointer(
                 self._get_handler(),
@@ -357,12 +353,12 @@ class OrbaxCheckpointComponent(FilesystemCheckpointComponent):
         checkpoint_path = self._file_path(record.checkpoint_objects[0].storage_locator)
 
         def read() -> Any:
-            options = ocp.options.MultiprocessingOptions(
-                **(
-                    {"barrier_sync_key_prefix": _barrier_sync_key(context, "restore")}
-                    if collective
-                    else {}
+            options = (
+                ocp.options.MultiprocessingOptions(
+                    barrier_sync_key_prefix=_barrier_sync_key(context, "restore")
                 )
+                if collective
+                else ocp.options.MultiprocessingOptions()
             )
             checkpointer = ocp.Checkpointer(
                 self._get_handler(), multiprocessing_options=options

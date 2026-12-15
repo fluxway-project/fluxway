@@ -5,7 +5,7 @@ Unit tests for DeviceMesh.
 import numpy as np
 import pytest
 
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 
 
 def test_device_mesh_initialization():

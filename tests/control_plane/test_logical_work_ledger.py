@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from fluxway.common.ingestion import SourceWorkAcknowledgement, WorkerLayoutDescriptor
-from fluxway.common.metadata import metadata_digest
+from fluxway.common.core.metadata import metadata_digest
 from fluxway.common.types import CheckpointCommitPermit, CheckpointCut
 from fluxway.control_plane.ingestion.compiler import AlgebraicLayoutCompiler
 from fluxway.control_plane.logical_work_ledger import LogicalWorkLedger
@@ -102,7 +102,12 @@ async def test_publication_rejects_incomplete_source_identity(
     compiled = source_layout()
     ledger = LogicalWorkLedger(max_in_flight_steps=2)
     bound = list(bindings(compiled))
-    bound[0] = replace(bound[0], **{field: f"changed-{field}"})
+    if field == "view_identity":
+        bound[0] = replace(bound[0], view_identity=f"changed-{field}")
+    elif field == "lineage_digest":
+        bound[0] = replace(bound[0], lineage_digest=f"changed-{field}")
+    else:
+        raise AssertionError(f"unexpected field: {field}")
     with pytest.raises(ValueError, match="source, view, schema, or lineage"):
         await ledger.publish(compiled.work_epoch, tuple(bound))
 

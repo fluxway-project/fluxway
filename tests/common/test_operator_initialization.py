@@ -1,6 +1,6 @@
 import pytest
 
-from fluxway.common.operator_initialization import (
+from fluxway.common.graph.context import (
     OperatorInitializationError,
     operator_initialization_arguments,
 )

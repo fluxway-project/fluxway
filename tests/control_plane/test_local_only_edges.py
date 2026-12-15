@@ -2,7 +2,7 @@ from typing import Any
 
 import pytest
 
-from fluxway.common.decorators import operator, spmd
+from fluxway.common.graph.decorators import operator, spmd
 from fluxway.control_plane.graph.builder import Builder
 from fluxway.control_plane.graph.functional import FunctionalGraph
 from fluxway.control_plane.scheduler import build_topology

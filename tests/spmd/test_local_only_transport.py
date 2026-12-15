@@ -5,9 +5,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from fluxway.common.decorators import operator, spmd
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.graph.decorators import operator, spmd
+from fluxway.common.graph.context import OperatorInstanceContainer
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.control_plane.graph.builder import Builder
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
 from fluxway.rpc.protocol import LocalWorkerDataPlane, RayActorDataPlane

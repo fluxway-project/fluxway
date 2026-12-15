@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fluxway import OperatorSpec
-from fluxway.common.compiled_graph import compile_graph
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.graph import compile_graph
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import SPMDConfig, DriverEvent
 from fluxway.spmd.driver.driver import SPMDDriver
 from fluxway.spmd.driver.executor import ray_executor

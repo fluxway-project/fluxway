@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 from fluxway.profiler.config import ProfilerConfig, ProfilerDiagnostic
 from fluxway.profiler.clock import ClockCalibration
@@ -49,7 +49,7 @@ class ProfilerRuntimeFactory:
         )
         return cls(
             recorder,
-            diagnostics=cast(frozenset[ProfilerDiagnostic], config.diagnostics),
+            diagnostics=config.diagnostics,
         )
 
     @property

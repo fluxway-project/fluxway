@@ -11,7 +11,7 @@ import logging
 from types import MappingProxyType
 from typing import Any
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     CompiledDependency,
     CompiledOperator,
     CompiledTensorTransfer,
@@ -22,13 +22,13 @@ from fluxway.common.coherence import (
     CoherenceSubject,
     CoherenceInstance,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_policy import ArgumentType
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.policy import ArgumentType
+from fluxway.common.tensor.sharding import (
     PhysicalLayout,
     ReferentialRouting,
 )
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.transport.communication import (
     AsyncDataDistributor,
     TransportFrameBatch,

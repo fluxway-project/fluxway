@@ -1,13 +1,15 @@
+from typing import Any, cast
+
 import pytest
 
-from fluxway.common.decorators import (
+from fluxway.common.graph.context import (
+    OperatorInstanceContainer,
     _STATIC_CONTEXT_ATTR_NAMES,
     get_current_context,
-    operator,
     operator_context,
 )
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.graph.decorators import operator
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.spmd.worker.operator_manager import OperatorManager
 from fluxway.spmd.worker.worker import SPMDWorker
 from fluxway.resources import ResourceProfile
@@ -266,12 +268,12 @@ def test_operator_wrapper_supports_slotted_owner():
         __slots__ = tuple(_STATIC_CONTEXT_ATTR_NAMES) + ("extra",)
 
         def __init__(self):
-            seen["rank"] = self.rank
-            seen["world_size"] = self.world_size
+            seen["rank"] = cast(Any, self).rank
+            seen["world_size"] = cast(Any, self).world_size
 
         @operator(name="slotted_op")
         def slotted_op(self):
-            return self.rank
+            return cast(Any, self).rank
 
     with operator_context(
         static_args={},

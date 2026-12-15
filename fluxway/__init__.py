@@ -9,40 +9,38 @@ Features:
 
 Usage:
     import fluxway
+    from fluxway.common.core.markers import Control, Data
 
-    @fluxway.data_type(control_argument=["id"], data_argument=["tensor"])
+    @fluxway.data_type
     class MyData:
-        id: int
-        tensor: torch.Tensor
+        id: Control[int]
+        tensor: Data[torch.Tensor]
 
     # Use tuple-based mesh with user-defined axis names
-    from fluxway.common.decorators import spmd
+    from fluxway.common.graph.decorators import spmd
     from fluxway import ResourceProfile
 
     @spmd(
         resource_profile=ResourceProfile(base={"CPU": 4, "GPU": 2}),
         mesh_axis_names=("data", "model"),
         mesh_axis_shapes=(4, 2),
-        max_async_steps=10
     )
     class MySPMD:
         def forward(self, data):
             return process(data)
 """
 
-import ml_dtypes  # noqa: F401
+import ml_dtypes as _ml_dtypes  # noqa: F401
 
 # Force logging to be visible across driver + Ray worker processes.
 # Users of this repo want INFO logs by default.
-from fluxway.common.utils.logging import ensure_logging_configured
+from fluxway.common.core.logging import (
+    ensure_logging_configured as _ensure_logging_configured,
+)
 
 # SPMD & Common Types (imported first to initialize type definitions and prevent circular imports)
-from fluxway.common.types import (
-    ExecutionFailure,
-    Graph,
-    Node,
-    SPMDConfig,
-    # Sharding & Layout Primitives
+from fluxway.common.graph.config import Graph, Node, SPMDConfig
+from fluxway.common.tensor.sharding import (
     ChunkPartition,
     CyclicPartition,
     FunctionPartition,
@@ -51,17 +49,18 @@ from fluxway.common.types import (
     PhysicalLayout,
     ShardingSpec,
 )
+from fluxway.common.types.failure import ExecutionFailure
 
 # Decorators & Operator Declarations
-from fluxway.common.decorators import (
+from fluxway.common.graph.decorators import (
     data_type,
     operator,
     requires_worker_process,
 )
-from fluxway.common.bind import bind_spmd
+from fluxway.common.graph.bind import bind_spmd
 
 # Resource Registry & Execution Binding
-from fluxway.common.resource_registry import (
+from fluxway.common.runtime.resource_registry import (
     ResourceHandle,
     ResourceRegistry,
     bind_resource_registry,
@@ -69,7 +68,7 @@ from fluxway.common.resource_registry import (
     reset_active_resource_registry,
     set_active_resource_registry,
 )
-from fluxway.common.logical_partition_binding import LogicalPartitionBinding
+from fluxway.common.graph.logical_partition_binding import LogicalPartitionBinding
 
 # Control Plane, Graph & Orchestration
 from fluxway.control_plane import (
@@ -79,7 +78,7 @@ from fluxway.control_plane import (
     start,
 )
 from fluxway.runner import run_in_sandbox
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.coherence import TensorAccessIntent
 from fluxway import profiler
 from fluxway.visualization import view_graph, visualize_graph
@@ -226,4 +225,5 @@ __all__ = [
     "workers",
 ]
 
-ensure_logging_configured()
+_ensure_logging_configured()
+del _ml_dtypes, _ensure_logging_configured

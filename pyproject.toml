@@ -160,6 +160,7 @@ disallow_untyped_defs = false
 [tool.pyrefly]
 ignore-missing-imports = [
     "cupy",
+    "cupyx",
     "flax",
     "grain",
     "grain.python",
@@ -167,19 +168,26 @@ ignore-missing-imports = [
     "jax.numpy",
     "jax.sharding",
     "jax.tree_util",
+    "lance",
     "ml_dtypes",
     "numba",
     "numpy",
     "orbax",
     "orbax.checkpoint",
+    "pyarrow",
     "pydantic",
     "pytest",
     "ray",
+    "ray._raylet",
+    "ray.core.generated.*",
     "safetensors",
     "safetensors.numpy",
     "setuptools",
+    "sparse_embedding",
+    "sparse_embedding.*",
     "torch.utils.dlpack",
     "perfetto.protos.perfetto.trace",
+    "yaml",
 ]
 
 [tool.pyright]

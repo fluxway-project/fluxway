@@ -7,7 +7,7 @@ import json
 import msgpack
 import pytest
 
-from fluxway.common.metadata import pack_metadata, unpack_metadata
+from fluxway.common.core.metadata import pack_metadata, unpack_metadata
 
 from fluxway.common.ingestion import (
     CompiledSegment,
@@ -240,6 +240,7 @@ def test_worker_layout_descriptor_rejects_noncanonical_metadata(encoding) -> Non
         if encoding == "json"
         else msgpack.packb(dict(reversed(tuple(decoded.items()))), use_bin_type=True)
     )
+    assert isinstance(payload, bytes)
     noncanonical = EncodedWorkerLayoutDescriptor(
         value.worker_id,
         payload,

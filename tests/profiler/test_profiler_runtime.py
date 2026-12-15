@@ -12,11 +12,11 @@ import numpy as np
 import pytest
 
 import fluxway as fw
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.profiler import (
     CausalClockViolation,
     MissingAxonNativeHlc,
@@ -891,7 +891,7 @@ async def test_perfetto_writer_decodes_interned_debug_annotations(tmp_path):
 
     trace = proto.Trace()
     trace.ParseFromString(path.read_bytes())
-    annotations = {}
+    annotations: dict[str, Any] = {}
     for packet in trace.packet:
         event = packet.track_event
         if event.name != "user_callable.execute":
@@ -900,7 +900,7 @@ async def test_perfetto_writer_decodes_interned_debug_annotations(tmp_path):
             if annotation.HasField("string_value"):
                 annotations[annotation.name] = annotation.string_value
             elif annotation.HasField("int_value"):
-                annotations[annotation.name] = int(annotation.int_value)
+                annotations[annotation.name] = annotation.int_value
         break
 
     assert annotations["graph_id"] == _TRACE_PLAN.graph_id
@@ -914,7 +914,7 @@ async def test_perfetto_writer_decodes_interned_debug_annotations(tmp_path):
     assert "input_signature_id" not in annotations
     assert "output_signature_id" not in annotations
 
-    local_step_annotations = {}
+    local_step_annotations: dict[str, Any] = {}
     for packet in trace.packet:
         event = packet.track_event
         if event.name != "local_step_plan.execute":
@@ -923,7 +923,7 @@ async def test_perfetto_writer_decodes_interned_debug_annotations(tmp_path):
             if annotation.HasField("string_value"):
                 local_step_annotations[annotation.name] = annotation.string_value
             elif annotation.HasField("int_value"):
-                local_step_annotations[annotation.name] = int(annotation.int_value)
+                local_step_annotations[annotation.name] = annotation.int_value
         break
 
     assert local_step_annotations["op_id"] == "lookup"
@@ -983,19 +983,19 @@ async def test_perfetto_writer_assigns_overlapping_slices_to_lanes(
             if event.name != "local_step_plan.execute":
                 continue
             step = next(
-                int(annotation.int_value)
+                annotation.int_value
                 for annotation in event.debug_annotations
                 if annotation.name == "step"
             )
-            active_by_track[int(event.track_uuid)] = step
+            active_by_track[event.track_uuid] = step
         elif event.type == proto.TrackEvent.TYPE_SLICE_END:
             assert event.name == ""
             assert not event.debug_annotations
-            step = active_by_track.pop(int(event.track_uuid))
+            step = active_by_track.pop(event.track_uuid)
         else:
             continue
         events_by_step[step].append(
-            (int(event.type), int(packet.timestamp), int(event.track_uuid))
+            (int(event.type), packet.timestamp, event.track_uuid)
         )
     assert not active_by_track
 
@@ -1054,7 +1054,7 @@ def test_perfetto_writer_expands_user_profiler_attrs(tmp_path):
 
     trace = proto.Trace()
     trace.ParseFromString(path.read_bytes())
-    annotations = {}
+    annotations: dict[str, Any] = {}
     for packet in trace.packet:
         event = packet.track_event
         if event.name != "user.embedding_lookup":
@@ -1063,9 +1063,9 @@ def test_perfetto_writer_expands_user_profiler_attrs(tmp_path):
             if annotation.HasField("string_value"):
                 annotations[annotation.name] = annotation.string_value
             elif annotation.HasField("int_value"):
-                annotations[annotation.name] = int(annotation.int_value)
+                annotations[annotation.name] = annotation.int_value
             elif annotation.HasField("bool_value"):
-                annotations[annotation.name] = bool(annotation.bool_value)
+                annotations[annotation.name] = annotation.bool_value
             elif annotation.HasField("double_value"):
                 annotations[annotation.name] = float(annotation.double_value)
         break

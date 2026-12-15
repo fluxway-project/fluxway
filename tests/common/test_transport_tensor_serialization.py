@@ -2,9 +2,9 @@ import pickle
 
 import numpy as np
 
-from fluxway.common.index_descriptor import ExplicitIndex
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.tensor.index_descriptor import ExplicitIndex
+from fluxway.common.tensor.backend import use_backend
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 
 
 def test_transport_tensor_pickle_preserves_receipt_for_ray_dataplane_cache():

@@ -3,17 +3,17 @@ from dataclasses import FrozenInstanceError
 import pytest
 from ray import cloudpickle
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.coherence import TensorAccessIntent
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 
@@ -323,7 +323,7 @@ def test_compiler_resolves_referential_sharding_without_rewriting_spec():
     )
 
     compiled = plan.spmd("source").operator("produce")
-    from fluxway.common.types.sharding import ReferentialRouting
+    from fluxway.common.tensor.sharding import ReferentialRouting
 
     assert isinstance(produce.output_sharding["mirror"].routing, ReferentialRouting)
     assert produce.output_sharding["mirror"].routing.tuuid is None

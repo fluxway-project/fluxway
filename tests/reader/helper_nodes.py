@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from fluxway.common.decorators import data_type, operator, spmd
+from fluxway.common.graph.decorators import data_type, operator, spmd
 from fluxway.common.types import Data
 from fluxway.reader.grain_reader import GrainReader
 

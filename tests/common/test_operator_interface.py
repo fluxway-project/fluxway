@@ -1,14 +1,14 @@
 from dataclasses import dataclass
 import pytest
 
-from fluxway.common.decorators import operator, data_type
-from fluxway.common.operator_policy import (
+from fluxway.common.graph.decorators import operator, data_type
+from fluxway.common.graph.policy import (
     AsyncPolicy,
     BarrierType,
     SchedulePolicy,
     StatePolicy,
 )
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 
 
 @data_type()

@@ -20,7 +20,7 @@ from typing import Any
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 from fluxway.common.types import SPMDConfig
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core.logging import get_logger
 from fluxway.placement import SPMDWorkerGroup
 from fluxway.placement.worker_group import ray_actor_options
 

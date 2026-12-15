@@ -242,7 +242,7 @@ maps the producer's `value` output to the consumer's `item` input.
 
 ```python
 import fluxway as fw
-from fluxway.common.decorators import spmd
+from fluxway.common.graph.decorators import spmd
 
 
 @spmd(
@@ -392,7 +392,7 @@ before the global commit marker is written, startup fences the transaction via `
 to `ABANDONED`. If the commit marker was already written, startup fencing replays component
 `acknowledge_save(permit)` and advances the transaction to `COMMITTED`. Only `COMMITTED` manifests
 are restorable and visible. Manifests, transactions, and cleanup intents are persisted
-using binary MessagePack via `msgpack_codec`. This format does not imply a fixed
+using binary MessagePack via `fluxway.common.core.metadata`. This format does not imply a fixed
 storage size or a latency guarantee.
 
 ## Placement and execution
@@ -408,7 +408,7 @@ the plan. Multi-node execution requires compatible node environments and a share
 checkpoint repository when recovery is enabled.
 
 Runtime-bound dynamic resources (such as dynamic routing tables, device meshes, or rank
-providers) are managed through `ResourceRegistry` (`fluxway.common.resource_registry`)
+providers) are managed through `ResourceRegistry` (`fluxway.common.runtime.resource_registry`)
 and referenced via `ResourceHandle(namespace, resource_id)`. The active registry context is established
 by `bind_resource_registry`. `LogicalPartitionBinding` selects worker-local values
 by logical partition, optionally projecting selected layout axes. It does not define

@@ -1,5 +1,6 @@
 import asyncio
 import gc
+from typing import Any, cast
 import weakref
 
 import numpy as np
@@ -160,7 +161,7 @@ async def test_one_instance_fanout_dispatches_all_children_without_sibling_wait(
             context_index=0,
             target_rank=target_rank,
             batch_seq=0,
-            frames=((object(), ()),),
+            frames=((cast(Any, object()), ()),),
             delegations=(TransportDelegationDescriptor(1, 7),),
         )
         for target_rank in (0, 1)
@@ -209,7 +210,7 @@ async def test_remote_publication_releases_producer_payload_after_all_acceptance
             context_index=0,
             target_rank=target_rank,
             batch_seq=0,
-            frames=((object(), ()),),
+            frames=((cast(Any, object()), ()),),
             delegations=(TransportDelegationDescriptor(1, 7),),
         )
         for target_rank in (0, 1)
@@ -257,7 +258,7 @@ async def test_failed_publication_cancels_sibling_and_releases_all_child_receipt
             context_index=0,
             target_rank=target_rank,
             batch_seq=0,
-            frames=((object(), ()),),
+            frames=((cast(Any, object()), ()),),
             delegations=(TransportDelegationDescriptor(1, 7),),
         )
         for target_rank in (0, 1)

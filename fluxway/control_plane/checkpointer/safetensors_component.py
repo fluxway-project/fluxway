@@ -6,25 +6,33 @@ Tensors are stored in a ``.safetensors`` file; non-tensor metadata
 (scalars, strings, lists) is stored in a companion ``.meta.json`` sidecar.
 """
 
+import asyncio
 import json
 from collections.abc import Mapping
+from math import prod
 from pathlib import Path
 from typing import Any
 
-import asyncio
 import numpy as np
 
+from fluxway.common.tensor.dlpack import (
+    ensure_cpu_serializable,
+    ensure_dlpack_compatible_ndarray,
+    strip_dlpack_ndarray_subclass,
+)
+from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.types.checkpoint import (
     CheckpointObjectRecord,
-    SaveSession,
     RestoreSession,
     RestoreTopologyMode,
+    SaveSession,
 )
 from fluxway.control_plane.checkpointer._filesystem_component import (
     FilesystemCheckpointComponent,
 )
 
 _SEP = "\x00"  # Separator for composite keys; cannot appear in field names
+_EXTENDED_DTYPE_META_KEY = "__fluxway_tensor_dtypes__"
 
 
 class SafeTensorsCheckpointComponent(FilesystemCheckpointComponent):
@@ -105,7 +113,7 @@ def _flatten_worker_state(
         if isinstance(value, np.ndarray):
             flat_tensors[key] = value
         elif hasattr(value, "detach"):  # PyTorch tensor
-            flat_tensors[key] = value.detach().cpu().numpy()
+            flat_tensors[key] = ensure_cpu_serializable(value)
         elif hasattr(value, "__jax_array__") or (
             not isinstance(value, int | float | bool | str | dict | list | type(None))
             and type(value).__module__.startswith("jax")
@@ -170,13 +178,80 @@ def _unflatten_worker_state(
     return state
 
 
+def _encode_safetensors_payload(
+    flat_tensors: dict[str, np.ndarray],
+) -> tuple[dict[str, np.ndarray], dict[str, dict[str, Any]]]:
+    encoded: dict[str, np.ndarray] = {}
+    extended_dtypes: dict[str, dict[str, Any]] = {}
+    for key, arr in flat_tensors.items():
+        spec = DTypeRegistry.resolve(arr.dtype)
+        contiguous = (
+            arr if arr.flags.c_contiguous else np.array(arr, copy=True, order="C")
+        )
+        if spec.safetensors_native:
+            encoded[key] = contiguous
+            continue
+        encoded[key] = (
+            strip_dlpack_ndarray_subclass(contiguous).reshape(-1).view(np.uint8)
+        )
+        extended_dtypes[key] = {
+            "dtype": spec.name,
+            "shape": list(contiguous.shape),
+        }
+    return encoded, extended_dtypes
+
+
+def _decode_safetensors_payload(
+    flat_tensors: dict[str, np.ndarray],
+    extended_dtypes: Mapping[str, Any],
+) -> dict[str, np.ndarray]:
+    decoded = dict(flat_tensors)
+    for key, raw_info in extended_dtypes.items():
+        if key not in decoded:
+            raise ValueError(
+                f"Checkpoint metadata declares extended dtype for missing tensor {key!r}."
+            )
+        if not isinstance(raw_info, Mapping):
+            raise TypeError(
+                f"Invalid extended dtype metadata for tensor {key!r}: {raw_info!r}."
+            )
+        spec = DTypeRegistry.resolve(raw_info["dtype"])
+        shape = tuple(int(dim) for dim in raw_info["shape"])
+        if any(dim < 0 for dim in shape):
+            raise ValueError(
+                f"Extended dtype tensor {key!r} declares negative shape {shape}."
+            )
+        raw_arr = decoded[key]
+        if raw_arr.dtype != np.dtype(np.uint8) or raw_arr.ndim != 1:
+            raise ValueError(
+                f"Extended dtype tensor {key!r} must be stored as 1D uint8 bytes, "
+                f"got dtype={raw_arr.dtype}, shape={raw_arr.shape}."
+            )
+        expected_nbytes = prod(shape) * spec.itemsize
+        if raw_arr.nbytes != expected_nbytes:
+            raise ValueError(
+                f"Extended dtype tensor {key!r} byte length {raw_arr.nbytes} does not "
+                f"match shape={shape} and dtype={spec.name!r} (expected {expected_nbytes})."
+            )
+        restored = raw_arr.view(spec.numpy_dtype).reshape(shape)
+        decoded[key] = ensure_dlpack_compatible_ndarray(restored)
+    return decoded
+
+
 def save_worker_state(state: dict[str, Any], tensors_path: str, meta_path: str) -> None:
     from safetensors.numpy import save_file
 
     flat_tensors, meta_fields = _flatten_worker_state(state)
+    if _EXTENDED_DTYPE_META_KEY in meta_fields:
+        raise ValueError(
+            f"Metadata key {_EXTENDED_DTYPE_META_KEY!r} is reserved for Fluxway tensor dtype encoding."
+        )
+    encoded_tensors, extended_dtypes = _encode_safetensors_payload(flat_tensors)
+    if extended_dtypes:
+        meta_fields[_EXTENDED_DTYPE_META_KEY] = extended_dtypes
     Path(tensors_path).parent.mkdir(parents=True, exist_ok=True)
-    if flat_tensors:
-        save_file(flat_tensors, tensors_path)
+    if encoded_tensors:
+        save_file(encoded_tensors, tensors_path)
     with open(meta_path, "w") as f:
         json.dump(meta_fields, f)
 
@@ -203,5 +278,13 @@ def load_worker_state(tensors_path: str, meta_path: str) -> dict[str, Any]:
 
     with open(meta_path) as f:
         meta_fields = json.load(f)
+
+    extended_dtypes = meta_fields.pop(_EXTENDED_DTYPE_META_KEY, None)
+    if extended_dtypes is not None:
+        if not isinstance(extended_dtypes, Mapping):
+            raise TypeError(
+                f"Invalid {_EXTENDED_DTYPE_META_KEY!r} metadata: {type(extended_dtypes).__name__}."
+            )
+        flat_tensors = _decode_safetensors_payload(flat_tensors, extended_dtypes)
 
     return _unflatten_worker_state(flat_tensors, meta_fields)

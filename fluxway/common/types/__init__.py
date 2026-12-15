@@ -1,12 +1,21 @@
 """Common type definitions for Fluxway framework."""
 
-from .configs import (
-    # SPMD Configuration
-    SPMDConfig,
-    # Graph Builder Types
-    Node,
+from fluxway.common.core.markers import (
+    Control,
+    ControlFlow,
+    Data,
+    DataFlow,
+)
+from fluxway.common.graph.config import (
+    DEFAULT_INACTIVITY_TIMEOUT_SECS,
     Graph,
     GraphValidationResult,
+    MailboxStatus,
+    Node,
+    NodeType,
+    SPMDConfig,
+)
+from .configs import (
     # Resource and Scheduling Types
     DriverResourceSpec,
     # State Management Types
@@ -17,7 +26,6 @@ from .configs import (
     LogicalHandle,
     ActualHandle,
     NodeView,
-    NodeType,
     # Driver and Worker Status Types
     DriverStatus,
     WorkerStatus,
@@ -31,27 +39,20 @@ from .configs import (
     DriverHeartbeat,
     FlowControlState,
     HeartbeatConfig,
-    MailboxStatus,
     # Step/Lock Types
     AsyncStepConfig,
     SPMDOpStep,
     OpLockState,
-    # Transport markers
-    Data,
-    Control,
-    DataFlow,
-    ControlFlow,
     # Source Control Types
     SourceControlConfig,
     DEFAULT_SOURCE_MAX_IN_FLIGHT_STEPS,
     # Checkpoint Types
     CheckpointConfig,
     DEFAULT_SNAPSHOT_TIMEOUT_SECS,
-    DEFAULT_INACTIVITY_TIMEOUT_SECS,
 )
 
 # Sharding types: algebraic layer
-from .sharding import (
+from fluxway.common.tensor.sharding import (
     PartitionSpec,
     P,
     PartitionStrategy,
@@ -67,7 +68,7 @@ from .sharding import (
 )
 
 # Unified tensor wrapper
-from .tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from .failure import ExecutionFailure
 
 from .drain import (
@@ -124,8 +125,8 @@ from .checkpoint import (
     TopologySnapshot,
     validate_restore_options,
 )
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.compiled_graph import DependencySpec
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.graph.ir import DependencySpec
 
 __all__ = [
     "SPMDConfig",

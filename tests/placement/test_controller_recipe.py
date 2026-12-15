@@ -2,7 +2,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from fluxway import ResourceProfile, operator
-from fluxway.common.decorators import spmd
+from fluxway.common.graph.decorators import spmd
 from fluxway.control_plane.controller import ControllerActor
 from fluxway.control_plane.graph.functional import FunctionalGraph
 from fluxway.placement import PlacementRuntimeConfig

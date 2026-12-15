@@ -107,7 +107,7 @@ check the revision before applying a result.
 import asyncio
 from threading import get_ident
 
-from fluxway.common.effect_scheduler import (
+from fluxway.common.runtime.effect_scheduler import (
     BoundedLifecycleEffectScheduler,
     LifecycleEffectExecutionMode,
     LifecycleEffectSubmission,

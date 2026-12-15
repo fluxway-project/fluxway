@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from fluxway.common.compiled_graph import OperatorKey
+from fluxway.common.graph import OperatorKey
 from fluxway.profiler.errors import GraphTraceSymbolConflict, MissingGraphTraceSymbol
 from fluxway.profiler.graph_symbols import (
     GraphTraceSymbols,

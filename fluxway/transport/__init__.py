@@ -1,11 +1,11 @@
 """Transport layer: Data transmission between SPMDs."""
 
 # Ensure INFO logs are visible even when importing this subpackage directly.
-from fluxway.common.utils.logging import ensure_logging_configured
+from fluxway.common.core.logging import ensure_logging_configured
 
 
 from fluxway.common.types import TransportTensor
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.sharding import (
     ShardingSpec,
     PhysicalLayout,
     PartitionStrategy,

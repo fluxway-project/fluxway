@@ -2,19 +2,19 @@ import pickle
 
 import numpy as np
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.index_descriptor import ExplicitIndex
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.sharding import AlgebraicRouting, P, ShardingSpec
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.tensor.index_descriptor import ExplicitIndex
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.tensor.backend import use_backend
+from fluxway.common.tensor.sharding import AlgebraicRouting, P, ShardingSpec
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.spmd.worker.data_plane import (
     SuccessorRouteContext,
     build_step_frame_groups,

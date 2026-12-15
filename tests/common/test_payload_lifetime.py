@@ -5,7 +5,7 @@ from fluxway.common.coherence import (
     CoherenceStateTransitionError,
     CoherenceSubject,
 )
-from fluxway.common.payload_lifetime import (
+from fluxway.common.coherence.payload_lifetime import (
     PayloadHandle,
     PayloadLifetime,
     ReceiverAcceptanceReceipt,

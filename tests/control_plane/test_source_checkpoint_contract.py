@@ -132,13 +132,15 @@ async def test_source_checkpoint_replans_from_consumed_cut_across_topology_chang
         assert restored_planner.resume_cursor == InMemorySourceScanAdapter.cursor(
             consumed_steps * 4
         )
+        restored_topology = restored_planner._topology
+        assert restored_topology is not None
         await restored_planner.plan_source_scan(
             InMemorySourceScanAdapter((result,)),
             _fixed_initial_cursor(restored_planner.resume_cursor),
             restored_control.work_ledger,
             restored_planner.resume_cursor,
             budget=SourceScanBudget(14, 1),
-            topology=restored_planner._topology,
+            topology=restored_topology,
             tail_layout_mode=TailLayoutMode.RETAIN_PENDING,
             assignment_policy=AssignmentPolicy.default(),
             epoch=0,

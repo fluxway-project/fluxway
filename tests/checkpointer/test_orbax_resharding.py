@@ -13,4 +13,6 @@ def test_orbax_declares_global_reshard_and_requires_restore_layout():
         return {}
 
     component = OrbaxCheckpointComponent("dense", save, restore, layout)
-    assert component.descriptor.restore.topology is RestoreTopologyMode.GLOBAL_RESHARD
+    restore_spec = component.descriptor.restore
+    assert restore_spec is not None
+    assert restore_spec.topology is RestoreTopologyMode.GLOBAL_RESHARD

@@ -10,15 +10,15 @@ import tempfile
 from typing import Any
 from urllib.parse import quote
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     CompiledDependency,
     CompiledOperator,
     CompiledGraph,
     OperatorKey,
     SPMDGraphView,
 )
-from fluxway.common.operator_policy import ArgumentType
-from fluxway.common.schedule_semantics import compile_phase_schedule
+from fluxway.common.graph.policy import ArgumentType
+from fluxway.common.graph.schedule_semantics import compile_phase_schedule
 from fluxway.common.types import Graph, Node
 
 

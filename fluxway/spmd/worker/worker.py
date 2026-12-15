@@ -32,30 +32,31 @@ from collections.abc import Awaitable, Callable, Mapping
 
 import ray
 
-from fluxway.common.tensor_backend import (
+from fluxway.common.tensor.dtype import DTypeRegistry
+from fluxway.common.tensor.backend import (
     get_backend,
     force_writable,
     ensure_cpu_serializable,
     set_hybrid_device,
 )
-from fluxway.common.decorators import (
-    operator_context,
-    get_current_context,
-    _inject_context_properties,
+from fluxway.common.graph.canonical_lanes import compute_lane_priority
+from fluxway.common.graph.context import (
+    OperatorInstanceContainer,
     _STATIC_CONTEXT_ATTR_NAMES,
+    _inject_context_properties,
     _validate_worker_process_marker,
+    get_current_context,
+    operator_context,
 )
-from fluxway.common.canonical_lanes import compute_lane_priority
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.execution import compile
-from fluxway.common.compiled_graph import CompiledDependency
+from fluxway.common.tensor.execution import compile
+from fluxway.common.graph import CompiledDependency
 from fluxway.common.ingestion import (
     SourceWorkAcknowledgement,
     SourceWorkItem,
     SourceWorkLease,
 )
 from fluxway.common.ingestion.segment import CompiledSegment
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import (
     CheckpointComponentPublication,
     CheckpointCommitPermit,
@@ -94,27 +95,27 @@ from fluxway.common.coherence import (
     CoherenceInstance,
     UnsupportedAllocationHandoffError,
 )
-from fluxway.common.allocation import AllocationRegistry, AllocationRelation
-from fluxway.common.types.tensor import (
+from fluxway.common.coherence.allocation import AllocationRegistry, AllocationRelation
+from fluxway.common.tensor.transport_tensor import (
     SymmetryReceipt,
     TransportTensor,
     runtime_allocation_descriptor,
 )
-from fluxway.common.resource_registry import (
+from fluxway.common.runtime.resource_registry import (
     ResourceRegistry,
     set_active_resource_registry,
     reset_active_resource_registry,
 )
-from fluxway.common.logical_partition_binding import LogicalPartitionBinding
+from fluxway.common.graph.logical_partition_binding import LogicalPartitionBinding
 from fluxway.control_plane.ledger_client import ControlPlaneClient
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.sharding import (
     ShardingSpec,
     PhysicalLayout,
 )
-from fluxway.common.index_descriptor import ContinuousIndex, IndexDescriptor
-from fluxway.common.operator_initialization import operator_initialization_arguments
-from fluxway.common.operator_policy import SchedulePolicy
-from fluxway.common.schedule_semantics import (
+from fluxway.common.tensor.index_descriptor import ContinuousIndex, IndexDescriptor
+from fluxway.common.graph.context import operator_initialization_arguments
+from fluxway.common.graph.policy import SchedulePolicy
+from fluxway.common.graph.schedule_semantics import (
     CompiledPhaseSchedule,
     compile_phase_schedule,
 )
@@ -136,9 +137,9 @@ from fluxway.transport.manifest import (
     TransportFrameHeader,
 )
 from fluxway.transport.coherence import entry_coherence_action, entry_tensor_kind
-from fluxway.common.utils import ensure_logging_configured
-from fluxway.common.utils.logging import get_logger
-from fluxway.common.utils.tree import tree_flatten, tree_unflatten
+from fluxway.common.core import ensure_logging_configured
+from fluxway.common.core.logging import get_logger
+from fluxway.common.core.tree import tree_flatten, tree_unflatten
 from fluxway.diagnostics import register_system_signal_metadata
 from fluxway.rpc.protocol import (
     DataPlaneCallable,
@@ -816,21 +817,21 @@ class SPMDWorker:
         self._initialize_execution_lanes()
 
         # --- Backpressure components ---
-        self._max_in_flight = int(getattr(self.config, "data_plane_max_in_flight", 50))
+        self._max_in_flight = getattr(self.config, "data_plane_max_in_flight", 50)
         if self._max_in_flight <= 0:
             raise ValueError(
                 f"data_plane_max_in_flight must be positive, got {self._max_in_flight}."
             )
-        self._data_plane_batch_max_frames = int(
-            getattr(self.config, "data_plane_batch_max_frames", 8)
+        self._data_plane_batch_max_frames = getattr(
+            self.config, "data_plane_batch_max_frames", 8
         )
         if self._data_plane_batch_max_frames <= 0:
             raise ValueError(
                 "data_plane_batch_max_frames must be positive, "
                 f"got {self._data_plane_batch_max_frames}."
             )
-        self._data_plane_batch_flush_us = int(
-            getattr(self.config, "data_plane_batch_flush_us", 100)
+        self._data_plane_batch_flush_us = getattr(
+            self.config, "data_plane_batch_flush_us", 100
         )
         if self._data_plane_batch_flush_us < 0:
             raise ValueError(
@@ -1700,7 +1701,9 @@ class SPMDWorker:
         )
 
     async def dispatch_control(self, request: Any) -> object:
-        from fluxway.common.driver_control import IngestionLayoutActivationRequest
+        from fluxway.common.ingestion.driver_control import (
+            IngestionLayoutActivationRequest,
+        )
         from fluxway.common.ingestion import (
             IngestionLayoutActivation,
             IngestionLayoutReceiver,
@@ -5580,10 +5583,12 @@ class SPMDWorker:
         if not shape:
             shape = [0]
         shape[0] = 0
-        from fluxway.common.types.tensor import SymmetryReceipt
+        from fluxway.common.tensor.transport_tensor import SymmetryReceipt
 
         backend = get_backend()
-        values = backend.zeros(tuple(shape), dtype=value_schema[0]["dtype"])
+        values = backend.zeros(
+            tuple(shape), dtype=backend.resolve_dtype(value_schema[0]["dtype"])
+        )
         global_shapes = {
             None if meta.get("global_shape") is None else tuple(meta["global_shape"])
             for meta in routing_miss_arrivals.values()
@@ -6215,7 +6220,12 @@ class SPMDWorker:
                         merged_values, actual_len, cap, pad_value=0
                     )
                     sort_origin = _pad_tensor_to_power_of_2(
-                        merged_origin_indices, actual_len, cap, pad_value=2147483647
+                        merged_origin_indices,
+                        actual_len,
+                        cap,
+                        pad_value=DTypeRegistry.max_integer_sentinel(
+                            backend.dtype(merged_origin_indices)
+                        ),
                     )
                     sort_routing = _pad_tensor_to_power_of_2(
                         sort_routing, actual_len, cap, pad_value=0
@@ -6869,7 +6879,7 @@ class SPMDWorker:
 
     def _reconstruct_data_type_from_dict(self, cls: type, data: dict[str, Any]) -> Any:
         """Reconstruct a @data_type or dataclass from a nested dictionary of fields."""
-        from fluxway.common.decorators import _is_fluxway_data_type
+        from fluxway.common.graph.decorators import _is_fluxway_data_type
 
         if not _is_fluxway_data_type(cls):
             # If not a data_type, it might be a simple type or a raw dict

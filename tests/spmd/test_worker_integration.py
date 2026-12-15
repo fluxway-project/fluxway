@@ -4,15 +4,15 @@ from unittest.mock import AsyncMock
 import numpy as np
 import pytest
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.rpc.protocol import TransportFrameEnvelope
 from fluxway.spmd.worker.worker import SPMDWorker
 from fluxway.transport.manifest import (

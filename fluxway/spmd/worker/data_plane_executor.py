@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import heapq
 from typing import Any
 
+from fluxway.common.tensor.dtype import is_gpu_device_type
 from fluxway.rpc.protocol import (
     DataPlaneCallable,
     TransportFrameEnvelope,
@@ -201,7 +202,7 @@ def _object_requires_cuda_visible(obj: Any, seen: set[int] | None = None) -> boo
     dlpack_device = getattr(obj, "__dlpack_device__", None)
     if callable(dlpack_device):
         device = dlpack_device()
-        if isinstance(device, tuple) and device and int(device[0]) == 2:
+        if isinstance(device, tuple) and device and is_gpu_device_type(int(device[0])):
             return True
     if isinstance(obj, dict):
         return any(_object_requires_cuda_visible(value, seen) for value in obj.values())

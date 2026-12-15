@@ -1,5 +1,11 @@
 """Common protocols, descriptors, and segment models for ingestion pipelines."""
 
+from fluxway.common.ingestion.driver_control import (
+    DriverComponentCapabilities,
+    DriverControlRequest,
+    IngestionLayoutActivationRequest,
+    WorkerControlTransport,
+)
 from fluxway.common.ingestion.segment import (
     CanonicalWorkInterval,
     LayoutUnitDescriptor,
@@ -37,6 +43,10 @@ from fluxway.common.ingestion.source_scan import (
 )
 
 __all__ = [
+    "DriverComponentCapabilities",
+    "DriverControlRequest",
+    "IngestionLayoutActivationRequest",
+    "WorkerControlTransport",
     "CanonicalWorkInterval",
     "LayoutUnitDescriptor",
     "SourceWorkAssignment",

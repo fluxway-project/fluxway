@@ -26,14 +26,13 @@ from fluxway.spmd.driver.credit import (
     credit_topology_for_driver,
 )
 from fluxway.control_plane.async_manager.manager import AsyncStepManager
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
 )
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.config import Graph, Node
 from fluxway.common.types.configs import (
-    Graph,
-    Node,
     AsyncStepConfig,
     DriverHeartbeat,
     DriverState,
@@ -43,7 +42,7 @@ from fluxway.common.types.configs import (
     WorkerStatus,
 )
 from fluxway import OperatorSpec
-from fluxway.common.operator_policy import AsyncPolicy
+from fluxway.common.graph.policy import AsyncPolicy
 from tests.compiled_graph_fixtures import (
     compile_test_graph,
     single_spmd_config,

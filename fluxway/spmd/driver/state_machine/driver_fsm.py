@@ -95,7 +95,10 @@ class DriverStateMachine:
                 if transition is None:
                     invalid_reason = f"No transition for: {current} + {event}"
 
-            if invalid_reason is not None:
+            old_state = current
+            next_state = current
+            state_revision = self._state_revision
+            if invalid_reason is not None or transition is None:
                 pass
             else:
                 next_state = transition.target_state
@@ -119,7 +122,7 @@ class DriverStateMachine:
                 self._state_revision += 1
                 state_revision = self._state_revision
 
-        if invalid_reason is not None:
+        if invalid_reason is not None or transition is None:
             logger.debug("%s", invalid_reason)
             return False
         logger.debug(

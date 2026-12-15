@@ -35,7 +35,10 @@ def report_actor_exit(
 
 
 def report_actor_exit_to_dashboard(error: ActorDiedError, *, spmd_id: str) -> None:
-    logs_dir = global_worker.node.get_logs_dir_path()
+    node = global_worker.node
+    if node is None:
+        raise RuntimeError("Ray global_worker.node is not initialized.")
+    logs_dir = node.get_logs_dir_path()
     event_logger = get_event_logger(Event.SourceType.CORE_WORKER, logs_dir)
     report_actor_exit(error, spmd_id=spmd_id, emit=event_logger.error)
 

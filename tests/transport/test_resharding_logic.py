@@ -9,9 +9,9 @@ mandatory — bare tensors and ``None`` are rejected at the API boundary.
 import jax.numpy as jnp
 import pytest
 
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.tensor_backend import get_backend, set_backend
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.backend import get_backend, set_backend
+from fluxway.common.tensor.sharding import (
     LiteralIndices,
     P,
     RangeIndices,

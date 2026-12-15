@@ -39,8 +39,12 @@ def test_worker_can_register_orbax_and_worker_local_components() -> None:
         "training",
         "worker-local",
     )
-    assert orbax.descriptor.restore.topology.value == "global_reshard"
-    assert local.descriptor.restore.topology.value == "exact_topology"
+    orbax_restore = orbax.descriptor.restore
+    local_restore = local.descriptor.restore
+    assert orbax_restore is not None
+    assert local_restore is not None
+    assert orbax_restore.topology.value == "global_reshard"
+    assert local_restore.topology.value == "exact_topology"
 
 
 @pytest.mark.asyncio

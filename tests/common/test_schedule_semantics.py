@@ -1,7 +1,7 @@
 import pytest
 
-from fluxway.common.operator_policy import SchedulePolicy
-from fluxway.common.schedule_semantics import (
+from fluxway.common.graph.policy import SchedulePolicy
+from fluxway.common.graph.schedule_semantics import (
     CompiledPhaseSchedule,
     PhaseGate,
     compile_phase_schedule,

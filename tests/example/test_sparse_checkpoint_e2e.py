@@ -4,7 +4,7 @@ import inspect
 from dataclasses import replace
 from typing import Any
 
-from fluxway.common.decorators import data_type, operator, spmd
+from fluxway.common.graph.decorators import data_type, operator, spmd
 from fluxway.control_plane.graph.functional import FunctionalGraph
 from fluxway.resources import ResourceProfile
 

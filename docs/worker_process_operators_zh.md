@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import fluxway as fw
-from fluxway.common.operator_policy import AsyncPolicy, StatePolicy
+from fluxway.common.graph.policy import AsyncPolicy, StatePolicy
 
 
 @fw.requires_worker_process
@@ -482,7 +482,7 @@ flowchart TD
 
 ### 1. 标准泳道粗粒度自动规划规则
 
-在 `Builder.build` 编译图阶段，框架根据算子的静态元数据语义特征解析执行特征（Execution Trait）并自动执行泳道推导（实现位于 `fluxway.common.canonical_lanes`）：
+在 `Builder.build` 编译图阶段，框架根据算子的静态元数据语义特征解析执行特征（Execution Trait）并自动执行泳道推导（实现位于 `fluxway.common.graph.canonical_lanes`）：
 
 * **`OperatorExecutionTrait.IO_SOURCE`**：凡是算子标记为 `is_source=True`、声明了 `source` 描述符或所属类继承自 `BaseReader` 的算子，默认归入 `"io"` 泳道。
 * **`OperatorExecutionTrait.SYNC_COMPUTE`**：普通的同步计算算子（非 IO 的 `def` 算子）默认归入 `"compute"` 泳道，并在专属有界工作线程池中执行，C 扩展完全释放 GIL，不阻塞主事件循环。
@@ -506,14 +506,14 @@ flowchart TD
 以下独立示例展示了静态特征解析、标准泳道推导与优先级计算：
 
 ```python
-from fluxway.common.canonical_lanes import (
+from fluxway.common.graph.canonical_lanes import (
     compute_lane_priority,
     infer_canonical_lane,
     resolve_operator_execution_trait,
 )
-from fluxway.common.decorators import get_spmd_config, operator, spmd
-from fluxway.common.operator_policy import SchedulePolicy
-from fluxway.common.operator_spec import OperatorExecutionTrait
+from fluxway.common.graph.decorators import get_spmd_config, operator, spmd
+from fluxway.common.graph.policy import SchedulePolicy
+from fluxway.common.graph.spec import OperatorExecutionTrait
 from fluxway.resources import ResourceProfile
 
 

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from collections import defaultdict
 from typing import Any
 
-from fluxway.common.compiled_graph import CompiledDependency, CompiledGraph
+from fluxway.common.graph import CompiledDependency, CompiledGraph
 
 
 @dataclass(frozen=True, slots=True)

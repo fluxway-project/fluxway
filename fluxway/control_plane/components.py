@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from typing import Any, Protocol, cast, runtime_checkable
 
 from fluxway.common.types import CheckpointCut, ControllerState, DriverState
-from fluxway.common.driver_control import DriverComponentCapabilities
-from fluxway.common.metadata import metadata_digest
+from fluxway.common.ingestion.driver_control import DriverComponentCapabilities
+from fluxway.common.core.metadata import metadata_digest
 
 type ComponentState = ControllerState | DriverState
 
@@ -101,7 +101,7 @@ class ControlPlaneComponent(Protocol):
 
 
 @runtime_checkable
-class TransactionalControlPlaneComponent(Protocol):
+class TransactionalControlPlaneComponent(ControlPlaneComponent, Protocol):
     """Explicit Controller transaction capability."""
 
     component_id: str

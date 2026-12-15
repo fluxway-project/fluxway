@@ -13,7 +13,7 @@ from fluxway.spmd.worker.runtime import (
 )
 
 if TYPE_CHECKING:
-    from fluxway.common.compiled_graph import CompiledOperator
+    from fluxway.common.graph import CompiledOperator
 
 
 USER_CALLABLE_DEFAULT_OPERATOR_LANE = WORKER_PROCESS_DEFAULT_EXECUTION_LANE

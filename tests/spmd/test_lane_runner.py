@@ -4,8 +4,7 @@ import threading
 from typing import Any
 import pytest
 
-from fluxway.common.decorators import operator_context
-from fluxway.common.types.configs import OperatorContext
+from fluxway.common.graph.context import OperatorContext, operator_context
 from fluxway.reader.base_reader import BaseReader
 from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
 

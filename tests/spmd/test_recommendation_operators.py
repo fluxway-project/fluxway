@@ -14,10 +14,10 @@ from typing import Any
 import jax.numpy as jnp
 import pytest
 
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.decorators import data_type, operator, operator_context, spmd
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.backend import set_backend
+from fluxway.common.graph.context import OperatorInstanceContainer, operator_context
+from fluxway.common.graph.decorators import data_type, operator, spmd
+from fluxway.common.tensor.transport_tensor import TransportTensor
 
 # ---------------------------------------------------------------------------
 # Inline data types (mirrors the structure of example/recommendation/data_types.py

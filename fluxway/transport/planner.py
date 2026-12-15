@@ -28,8 +28,8 @@ import logging
 
 import numpy as np
 
-from fluxway.common.tensor_backend import get_backend
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.sharding import (
     ConstantIndices,
     IdentityIndices,
     IndicesSpec,
@@ -353,7 +353,7 @@ class TransportPlanner:
                     )
                 else:
                     safe = backend.tensor(
-                        [int(spec.value)], dtype=backend.int32(), device="cpu"
+                        [spec.value], dtype=backend.int32(), device="cpu"
                     )
                     ranks_axis = axis.strategy(
                         safe,

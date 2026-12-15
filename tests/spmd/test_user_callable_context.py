@@ -8,12 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 import fluxway as fw
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     SPMDGraphView,
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import SPMDConfig
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
 from fluxway.profiler.record import PAYLOAD_START_COLUMN

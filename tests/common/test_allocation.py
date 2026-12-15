@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from fluxway.common.allocation import (
+from fluxway.common.coherence.allocation import (
     AllocationRegistry,
     AllocationRelation,
     AllocationIdentity,
@@ -11,9 +11,9 @@ from fluxway.common.coherence import (
     CoherenceInstance,
     UnsupportedAllocationHandoffError,
 )
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.tensor_backend import HybridBackend
-from fluxway.common.types.tensor import (
+from fluxway.common.tensor.backend import set_backend
+from fluxway.common.tensor.backend import HybridBackend
+from fluxway.common.tensor.transport_tensor import (
     runtime_allocation_descriptor,
     runtime_allocation_relation,
 )

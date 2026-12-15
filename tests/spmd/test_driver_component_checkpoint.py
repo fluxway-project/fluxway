@@ -1,9 +1,10 @@
 import asyncio
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import (
     CheckpointCommitPermit,
     CheckpointCut,
@@ -163,8 +164,8 @@ def _orchestrator(events, *, state=DriverState.DRAINED, profiler_runtime=None):
             synchronizer=_Synchronizer(events),
             controller_handle=controller,
             state_machine=state_machine,
-            profiler_runtime=profiler_runtime,
-            component_registry=registry,
+            profiler_runtime=cast(Any, profiler_runtime),
+            component_registry=cast(Any, registry),
             notify_component_state=notify,
         ),
         controller,
@@ -317,7 +318,7 @@ def test_unassembled_snapshot_failure_uses_prepublication_cleanup_once():
 
 
 def test_driver_uses_snapshot_publication_protocol_names():
-    raw_driver = SPMDDriver.__ray_actor_class__
+    raw_driver = cast(Any, SPMDDriver).__ray_actor_class__
     orchestrator = _PublicationOrchestrator()
     driver = SimpleNamespace(snapshot_orchestrator=orchestrator)
     permit = CheckpointCommitPermit("attempt", 1, b"permit")
@@ -440,7 +441,7 @@ def test_profiled_driver_restore_same_and_resized_topology(
         controller_handle=None,
         state_machine=machine,
         profiler_runtime=profiler_runtime,
-        component_registry=registry,
+        component_registry=cast(Any, registry),
         notify_component_state=notify,
     )
 

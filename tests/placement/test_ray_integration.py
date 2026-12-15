@@ -5,7 +5,7 @@ import pytest
 import ray
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import Node, SPMDConfig
 from fluxway.placement import (
     AFFINITY_FIRST,

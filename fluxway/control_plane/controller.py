@@ -58,8 +58,8 @@ from fluxway.common.types import (
     reduce_drain_boundary,
     RestoreOptions,
 )
-from fluxway.common.utils import ensure_logging_configured
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core import ensure_logging_configured
+from fluxway.common.core.logging import get_logger
 from fluxway.control_plane.monitor import Monitor
 from fluxway.control_plane.scheduler import Scheduler, build_topology
 from fluxway.control_plane.spmd_manager import SPMDManager, SPMDHandle

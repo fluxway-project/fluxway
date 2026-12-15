@@ -11,20 +11,21 @@ Uses lightweight stubs (no Ray actors) matching the pattern in test_drain_barrie
 
 import asyncio
 import types
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
 
-from fluxway.common.allocation import AllocationRegistry
+from fluxway.common.coherence.allocation import AllocationRegistry
 from fluxway.common.coherence import (
     CoherenceDirectory,
     CoherenceInstance,
     CoherenceSubject,
     ExecutionFenceState,
 )
-from fluxway.common.types.tensor import TransportTensor
-from fluxway.common.operator_instances import OperatorInstanceContainer
+from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway.common.graph.context import OperatorInstanceContainer
 from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
 from fluxway.spmd.worker.lifecycle import WorkerExecutionLifecycle
 from fluxway.spmd.worker.source_scope import SourceExecutionScope
@@ -41,7 +42,7 @@ def _make_worker_stub():
     stub = types.SimpleNamespace(
         _execution_lifecycle=WorkerExecutionLifecycle(),
         _driver_handle=None,
-        _drain_step_count=5,
+        _drain_step_count=cast(int | None, 5),
         _drain_cond=asyncio.Condition(),
         _execution_queue=asyncio.PriorityQueue(),
         _execution_queues={},
@@ -111,7 +112,8 @@ class TestStopWakesDrainCondition:
     @pytest.mark.asyncio
     async def test_drain_cond_woken_by_stop(self):
         stub = _make_worker_stub()
-        assert stub._drain_step_count == 5
+        initial_drain = stub._drain_step_count
+        assert initial_drain == 5
 
         woke_up = asyncio.Event()
 

@@ -1,10 +1,11 @@
 import sys
 from types import ModuleType, SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
 import pytest
 
-from fluxway.common.tensor_backend import prepare_dlpack_input
+from fluxway.common.tensor.backend import prepare_dlpack_input
 
 
 class _ReadonlyFlags:
@@ -30,7 +31,9 @@ class _CudaArray:
 @pytest.fixture(params=[False, True], ids=["foreign", "cupy"])
 def cupy_adoption(monkeypatch, request):
     module = ModuleType("cupy")
-    module.ndarray = _CudaArray if request.param else type("CupyArray", (), {})
+    cast(Any, module).ndarray = (
+        _CudaArray if request.param else type("CupyArray", (), {})
+    )
     monkeypatch.setitem(sys.modules, "cupy", module)
     return module, _CudaArray()
 

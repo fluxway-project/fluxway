@@ -23,15 +23,16 @@ distributed execution.
 ```python
 import numpy as np
 
-from fluxway.common.decorators import operator, operator_context
+from fluxway.common.graph.context import operator_context
+from fluxway.common.graph.decorators import operator
 from fluxway.common.ingestion import (
     LayoutUnitDescriptor,
     SourceWorkAssignment,
     SourceWorkItem,
 )
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.types.configs import OperatorContext
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.backend import set_backend
+from fluxway.common.graph.context import OperatorContext
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.reader import BaseReader
 
 
@@ -141,10 +142,11 @@ An explicitly coordinated source without work items must supply
 ```python
 import numpy as np
 
-from fluxway.common.decorators import operator, operator_context
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.types.configs import OperatorContext
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.graph.context import operator_context
+from fluxway.common.graph.decorators import operator
+from fluxway.common.tensor.backend import set_backend
+from fluxway.common.graph.context import OperatorContext
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.reader import BaseReader
 
 

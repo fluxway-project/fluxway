@@ -11,10 +11,10 @@ import math
 import asyncio
 import numpy as np
 
-from fluxway.common.tensor_backend import get_backend
+from fluxway.common.tensor.backend import get_backend
 from fluxway.common.coherence import CoherenceInstance
 from fluxway.transport.planner import DestinationAssignment, TransportPlanner
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.sharding import (
     PhysicalLayout,
     RoutingAxis,
     RoutingDomain,
@@ -26,11 +26,11 @@ from fluxway.common.types.sharding import (
     LiteralIndices,
     RangeIndices,
 )
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
-from fluxway.common.execution import compile
-from fluxway.common.index_descriptor import ContinuousIndex, IndexDescriptor
-from fluxway.common.ragged import encode_ragged_level_count, ragged_level_count
-from fluxway.common.tensor_components import (
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.tensor.execution import compile
+from fluxway.common.tensor.index_descriptor import ContinuousIndex, IndexDescriptor
+from fluxway.common.tensor.ragged import encode_ragged_level_count, ragged_level_count
+from fluxway.common.tensor.components import (
     index_descriptor_length,
     index_source_to_indices_spec,
     routing_entity_count,
@@ -1008,7 +1008,7 @@ class BaseDataDistributor:
                     f"primary={actual_req} tensor[{tt_idx}]={tensor_entity_count}."
                 )
             payloads.append(
-                backend.tensor(tt.flat_values, device=backend.default_device)
+                backend.as_tensor(tt.flat_values, device=backend.default_device)
             )
             payload_routing_axes.append(tt.routing_axes)
             meta_tensor_state = 0
@@ -1020,7 +1020,7 @@ class BaseDataDistributor:
                 )
                 level_lengths = []
                 for splits in tt.nested_splits:
-                    adopted_splits = backend.tensor(
+                    adopted_splits = backend.as_tensor(
                         splits, device=backend.default_device
                     )
                     level_lengths.append(adopted_splits[1:] - adopted_splits[:-1])
@@ -2453,7 +2453,7 @@ class TransportReceiver:
         periodic: bool = False,
         profiler_recorder: Any | None = None,
     ):
-        from fluxway.common.sync import ArrivalBarrier
+        from fluxway.common.runtime import ArrivalBarrier
 
         self._barrier = ArrivalBarrier(wait_for_n_slices, periodic=periodic)
         self._periodic = periodic

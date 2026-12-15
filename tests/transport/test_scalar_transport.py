@@ -4,11 +4,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.tensor_backend import set_backend
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.backend import set_backend
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
-from fluxway.common.types.sharding import ShardingConfig
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.sharding import ShardingConfig
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.transport.communication import AsyncDataDistributor
 from fluxway.transport.manifest import ENTRY_EXPECTED_COUNT, FRAME_SENDER_SPMD_CODE
 

@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from fluxway.common.ragged import encode_ragged_level_count
-from fluxway.common.tensor_backend import set_backend
+from fluxway.common.tensor.ragged import encode_ragged_level_count
+from fluxway.common.tensor.backend import set_backend
 from fluxway.spmd.worker.mailbox.mailbox import TransportShardView, WorkerMailbox
 from fluxway.transport.manifest import PayloadRole
 from tests.spmd.mailbox_frame_helpers import TensorFrameEntry, deposit_tensor_frame

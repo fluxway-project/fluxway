@@ -96,9 +96,9 @@ async def test_inline_recovery_does_not_require_a_live_worker(
     )
 
     assert await checkpointer.restore_latest() is None
-    assert repository.transaction(manifest.checkpoint_id).status is (
-        CheckpointTransactionState.ABANDONED
-    )
+    tx = repository.transaction(manifest.checkpoint_id)
+    assert tx is not None
+    assert tx.status is CheckpointTransactionState.ABANDONED
 
 
 @pytest.mark.asyncio
@@ -122,14 +122,16 @@ async def test_failed_owner_recovery_preserves_the_transaction_for_retry(
 
     with pytest.raises(OSError, match="owner .* failed"):
         await checkpointer._fence_incomplete_transactions()
-    assert repository.transaction(manifest.checkpoint_id).status is (
-        CheckpointTransactionState.COMMIT_DECIDED
-    )
+    tx = repository.transaction(manifest.checkpoint_id)
+    assert tx is not None
+    assert tx.status is CheckpointTransactionState.COMMIT_DECIDED
     assert repository.is_committed(manifest.checkpoint_id) is committed
 
     owner.fail_abort = owner.fail_acknowledge = False
     await checkpointer._fence_incomplete_transactions()
-    assert repository.transaction(manifest.checkpoint_id).status is (
+    tx = repository.transaction(manifest.checkpoint_id)
+    assert tx is not None
+    assert tx.status is (
         CheckpointTransactionState.COMMITTED
         if committed
         else CheckpointTransactionState.ABANDONED
@@ -162,9 +164,9 @@ async def test_missing_committed_owner_does_not_complete_recovery(
     with pytest.raises(KeyError):
         await checkpointer._fence_incomplete_transactions()
     assert repository.is_committed(manifest.checkpoint_id)
-    assert repository.transaction(manifest.checkpoint_id).status is (
-        CheckpointTransactionState.COMMIT_DECIDED
-    )
+    tx = repository.transaction(manifest.checkpoint_id)
+    assert tx is not None
+    assert tx.status is CheckpointTransactionState.COMMIT_DECIDED
 
 
 def test_repository_cannot_abandon_a_committed_marker(tmp_path):
@@ -174,9 +176,9 @@ def test_repository_cannot_abandon_a_committed_marker(tmp_path):
     with pytest.raises(RuntimeError, match="globally committed"):
         repository.abandon_transaction(manifest.checkpoint_id, permit)
     assert repository.read(manifest.checkpoint_id) == manifest
-    assert repository.transaction(manifest.checkpoint_id).status is (
-        CheckpointTransactionState.COMMIT_DECIDED
-    )
+    tx = repository.transaction(manifest.checkpoint_id)
+    assert tx is not None
+    assert tx.status is CheckpointTransactionState.COMMIT_DECIDED
 
 
 async def write_worker_files(root, topology, permit, component_type, workers):
@@ -288,9 +290,9 @@ async def test_filesystem_recovery_removes_all_ranks_of_only_the_failed_attempt(
     )
 
     await checkpointer._fence_incomplete_transactions()
-    assert repository.transaction(manifest.checkpoint_id).status is (
-        CheckpointTransactionState.ABANDONED
-    )
+    tx = repository.transaction(manifest.checkpoint_id)
+    assert tx is not None
+    assert tx.status is CheckpointTransactionState.ABANDONED
     assert all(not path.exists() for path in failed_paths)
     assert all(path.is_dir() for path in retained_paths)
     await checkpointer._fence_incomplete_transactions()

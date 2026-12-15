@@ -1,13 +1,13 @@
 import pytest
 import numpy as np
-from fluxway.common.tensor_backend import (
+from fluxway.common.tensor.backend import (
     JaxBackend,
     as_native_zerocopy,
     get_backend,
     prepare_dlpack_input,
     use_backend,
 )
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.common.coherence import CoherenceStateTransitionError
 
 
@@ -135,7 +135,7 @@ def test_jax_dlpack_slice_multidim():
     except ImportError:
         pytest.skip("JAX not available")
 
-    from fluxway.common.tensor_backend import JAXViewWrapper
+    from fluxway.common.tensor.backend import JAXViewWrapper
 
     with use_backend("jax"):
         backend = get_backend()
@@ -253,7 +253,7 @@ def test_contiguous_view_jax_returns_wrapper():
     """JaxBackend.get_contiguous_view returns a JAXViewWrapper with the
     original array reference and the correct slice (zero-copy guarantee)."""
     try:
-        from fluxway.common.tensor_backend import JaxBackend, JAXViewWrapper
+        from fluxway.common.tensor.backend import JaxBackend, JAXViewWrapper
         import jax.numpy as jnp
     except ImportError:
         pytest.skip("JAX not available")
@@ -275,7 +275,7 @@ def test_contiguous_view_jax_returns_wrapper():
 def test_contiguous_view_jax_wrapper_array_interface():
     """JAXViewWrapper.__array_interface__ exposes the correct shape and dtype."""
     try:
-        from fluxway.common.tensor_backend import JAXViewWrapper
+        from fluxway.common.tensor.backend import JAXViewWrapper
     except ImportError:
         pytest.skip("JAX not available")
         return  # unreachable, but informs pyrefly that imports are always bound
@@ -298,6 +298,7 @@ def test_as_native_zerocopy_numba_cuda():
         pytest.skip("Numba or CuPy not available")
 
     nb_arr = cuda.to_device(np.arange(16, dtype=np.float32))
+    assert nb_arr is not None
     native = as_native_zerocopy(nb_arr)
 
     assert isinstance(native, cp.ndarray)
@@ -310,7 +311,7 @@ def test_jax_asarray_transport_tensor_and_numba_zero_copy():
         import jax
         import cupy as cp
         from numba import cuda
-        from fluxway.common.types.tensor import TransportTensor
+        from fluxway.common.tensor.transport_tensor import TransportTensor
 
         if not cuda.is_available():
             pytest.skip("CUDA not available")
@@ -338,6 +339,7 @@ def test_jax_asarray_transport_tensor_and_numba_zero_copy():
 
         # Numba TransportTensor unwrapping
         nb_arr = cuda.to_device(np.arange(16, dtype=np.float32))
+        assert nb_arr is not None
         tt_nb = TransportTensor(flat_values=nb_arr)
         jax_nb = b.asarray(tt_nb, copy=False)
         assert isinstance(jax_nb, jax.Array)
@@ -350,6 +352,138 @@ def test_jax_asarray_transport_tensor_and_numba_zero_copy():
         np.testing.assert_array_equal(
             np.asarray(jax.device_get(jax_sliced)), np.arange(16)[::2]
         )
+
+
+def test_jax_backend_x64_preservation_wrapper_slicing_and_argsort():
+    import pickle
+
+    jax = pytest.importorskip("jax")
+    from fluxway.common.tensor.backend import JAXViewWrapper, JaxBackend
+
+    backend = JaxBackend()
+
+    # Verify x64 is preserved even when global jax_enable_x64 is False.
+    prev_x64 = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", False)
+    try:
+        for dt in (np.int64, np.uint64, np.float64, np.complex128):
+            arr = backend.tensor([1, 2, 3], dtype=dt)
+            assert arr.dtype == np.dtype(dt)
+            copied = backend.asarray(arr, copy=True)
+            assert copied.dtype == np.dtype(dt)
+
+            empty = backend.zeros((0, 2), dtype=dt)
+            gathered = backend.gather(empty, 0, backend.zeros((2, 2), dtype=np.int32))
+            taken = backend.take(empty, backend.zeros((2,), dtype=np.int32))
+            selected = backend.select(empty, 0, 0)
+            assert gathered.dtype == np.dtype(dt)
+            assert taken.dtype == np.dtype(dt)
+            assert selected.dtype == np.dtype(dt)
+
+            wrapper = JAXViewWrapper(arr, slice(0, 2))
+            restored = pickle.loads(pickle.dumps(wrapper))
+            assert restored.dtype == np.dtype(dt)
+    finally:
+        jax.config.update("jax_enable_x64", prev_x64)
+
+    # JAXViewWrapper slicing works for bfloat16, uint8, complex64, float8_e4m3fn.
+    for dt_name in ("uint8", "int8", "bfloat16", "complex64", "float8_e4m3fn"):
+        arr = backend.tensor([1, 2, 3, 4], dtype=dt_name)
+        wrapper = JAXViewWrapper(arr, slice(1, 3))
+        iface = wrapper.__array_interface__
+        assert iface["shape"] == (2,)
+        assert wrapper.dtype == arr.dtype
+        np.testing.assert_array_equal(
+            np.asarray(wrapper).view(np.uint8),
+            np.asarray(arr[1:3]).view(np.uint8),
+        )
+
+    # argsort descending works for bool and uint8 without negating unsigned/bool.
+    u8 = backend.tensor([0, 255, 1, 255, 0], dtype=np.uint8)
+    assert backend.argsort(u8, dim=0, descending=True, stable=True).tolist() == [
+        1,
+        3,
+        2,
+        0,
+        4,
+    ]
+    b_arr = backend.tensor([False, True, False, True], dtype=np.bool_)
+    assert backend.argsort(b_arr, dim=0, descending=True, stable=True).tolist() == [
+        1,
+        3,
+        0,
+        2,
+    ]
+
+
+def test_torch_backend_extended_dtypes_unique_readonly_and_mean():
+    torch = pytest.importorskip("torch")
+    from fluxway.common.tensor.backend import TorchBackend
+
+    backend = TorchBackend()
+    for dtype_name in (
+        "uint8",
+        "int8",
+        "uint16",
+        "int16",
+        "uint32",
+        "uint64",
+        "bool",
+        "complex64",
+        "complex128",
+        "bfloat16",
+        "float8_e4m3fn",
+        "float8_e5m2",
+    ):
+        tdt = backend.resolve_dtype(dtype_name)
+        assert isinstance(tdt, torch.dtype)
+
+        if dtype_name == "bool":
+            raw = np.array([True, False, True], dtype=np.bool_)
+        elif dtype_name.startswith("complex"):
+            raw = np.array([1.0 + 2.0j, -3.0 + 0.5j, 0.0 - 1.0j], dtype=dtype_name)
+        else:
+            raw = np.array([1, 2, 3], dtype=dtype_name)
+
+        t = backend.as_tensor(raw, dtype=dtype_name)
+        assert t.dtype == tdt
+        np_back = backend.to_numpy(t)
+        assert np_back.dtype == raw.dtype
+        np.testing.assert_array_equal(np_back.view(np.uint8), raw.view(np.uint8))
+
+        cap = backend.to_dlpack(t)
+        reimported = backend.from_dlpack(cap)
+        assert reimported.dtype == tdt
+        np.testing.assert_array_equal(
+            backend.to_numpy(reimported).view(np.uint8), raw.view(np.uint8)
+        )
+
+    # unique with return_index=True matches NumPy semantics including empty tensors.
+    x = backend.tensor([30, 10, 20, 10, 30], dtype="int64")
+    u, idx, inv, counts = backend.unique(
+        x, return_index=True, return_inverse=True, return_counts=True
+    )
+    assert u.tolist() == [10, 20, 30]
+    assert idx.tolist() == [1, 2, 0]
+    assert inv.tolist() == [2, 0, 1, 0, 2]
+    assert counts.tolist() == [2, 1, 2]
+
+    empty_u, empty_idx = backend.unique(
+        backend.zeros((0,), dtype="int64"), return_index=True
+    )
+    assert empty_u.numel() == 0 and empty_idx.numel() == 0
+
+    # readonly_view accepts torch.Tensor and mean works on integer/bool tensors.
+    assert backend.readonly_view(x) is x
+    assert (
+        backend.item(backend.mean(backend.tensor([1, 2, 3, 4], dtype="uint8"))) == 2.5
+    )
+    assert (
+        backend.item(
+            backend.mean(backend.tensor([True, False, True, True], dtype="bool"))
+        )
+        == 0.75
+    )
 
 
 def test_backend_asarray_tree():

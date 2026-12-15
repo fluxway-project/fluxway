@@ -18,12 +18,12 @@ except ImportError:
 
 from dataclasses import dataclass
 
-from fluxway.common.decorators import data_type
-from fluxway.common.decorators import spmd_source
+from fluxway.common.graph.decorators import data_type
+from fluxway.common.graph.decorators import spmd_source
 from fluxway.reader.grain_reader import GrainReader, StridedIndexSampler
 from fluxway.spmd.worker.operator_manager.dispatcher import ExecutionDispatcher
-from fluxway.common.execution_layout import compile_execution_layout
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.graph.execution_layout import compile_execution_layout
+from fluxway.common.tensor.mesh import DeviceMesh
 
 
 @data_type()
@@ -221,10 +221,11 @@ class TestGrainReaderSharding:
         reader = _make_reader(ds, rank=0, world_size=2)
         assert [int(reader.next_item().features[0]) for _ in range(2)] == [0, 2]
         from fluxway.common.types import (
-            SaveSession,
-            RestoreSession,
             CheckpointCommitPermit,
+            CheckpointComponentPublication,
             CheckpointCut,
+            RestoreSession,
+            SaveSession,
             TopologySnapshot,
         )
 
@@ -254,7 +255,9 @@ class TestGrainReaderSharding:
                 saved_topology=topology,
                 restore_topology=topology,
                 component_id=save_session.component_id,
-                component_checkpoint=None,
+                component_checkpoint=CheckpointComponentPublication(
+                    component_id=save_session.component_id
+                ),
             ),
         )
         batch = restored.next_item()

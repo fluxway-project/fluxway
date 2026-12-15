@@ -85,10 +85,12 @@ class TestSnapshotHappyPath:
         fsm = DriverStateMachine(MagicMock(spmd_id="test_spmd"))
         fsm.require_transition(DriverEvent.INIT_COMPLETE)
         fsm.require_transition(DriverEvent.RESTORE_REQUESTED)
-        assert fsm.state is DriverState.RESTORING
+        state = fsm.state
+        assert state is DriverState.RESTORING
         assert not fsm.trigger(DriverEvent.START)
         fsm.require_transition(DriverEvent.RESTORE_COMPLETE)
-        assert fsm.state is DriverState.READY
+        state = fsm.state
+        assert state is DriverState.READY
         fsm.require_transition(DriverEvent.START)
         fsm.require_transition(DriverEvent.ACTIVATION_COMPLETE)
         assert fsm.state is DriverState.RUNNING

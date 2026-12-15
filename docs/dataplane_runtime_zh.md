@@ -14,9 +14,9 @@
 
 ```python
 import numpy as np
-from fluxway.common.index_descriptor import ContinuousIndex
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.tensor.index_descriptor import ContinuousIndex
+from fluxway.common.tensor.backend import use_backend
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 
 with use_backend("numba_cpu"):
     values = np.array([[10, 11], [20, 21]], dtype=np.int32)
@@ -41,8 +41,8 @@ with use_backend("numba_cpu"):
 
 ```python
 import numpy as np
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.backend import use_backend
+from fluxway.common.tensor.transport_tensor import TransportTensor
 
 with use_backend("numba_cpu"):
     tensor = TransportTensor.from_lists(
@@ -144,7 +144,7 @@ sequenceDiagram
 ```python
 import numpy as np
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
-from fluxway.common.payload_lifetime import (
+from fluxway.common.coherence.payload_lifetime import (
     PayloadLifetime,
     ReceiverAcceptanceReceipt,
     ReferencePayloadRecycler,
@@ -223,7 +223,7 @@ flowchart TD
 
 ```python
 import numpy as np
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.spmd.worker.mailbox import (
     DirectLocalMailbox,
     create_operator_mailbox,
@@ -284,7 +284,7 @@ assert not mailbox.is_ready(0)
 
 ```python
 import numpy as np
-from fluxway.common.tensor_backend import HybridBackend
+from fluxway.common.tensor.backend import HybridBackend
 
 backend = HybridBackend(default_device="cpu")
 values = np.array([10, 20], dtype=np.float32)
@@ -304,7 +304,7 @@ np.testing.assert_array_equal(adopted, values)
 ```python
 from collections.abc import Callable
 from typing import Any
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 
 
 def consume_dlpack(tensor: TransportTensor, consume: Callable[[Any], Any]) -> Any:
@@ -329,7 +329,7 @@ def consume_dlpack(tensor: TransportTensor, consume: Callable[[Any], Any]) -> An
 有界过时策略声明如下：
 
 ```python
-from fluxway.common.operator_policy import AsyncPolicy
+from fluxway.common.graph.policy import AsyncPolicy
 
 policy = AsyncPolicy.bounded_stale(depth=8, max_staleness=7)
 assert policy.max_staleness == 7

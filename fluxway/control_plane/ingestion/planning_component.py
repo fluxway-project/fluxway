@@ -11,8 +11,8 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from typing import Any, TypeVar
 
-from fluxway.common.async_close import AsyncCloseOnce
-from fluxway.common.async_operations import AsyncOperationSupervisor
+from fluxway.common.runtime.async_close import AsyncCloseOnce
+from fluxway.common.runtime.async_operations import AsyncOperationSupervisor
 from fluxway.common.ingestion import (
     LayoutUnitDescriptor,
     SourceLayoutActivation,
@@ -27,8 +27,8 @@ from fluxway.common.ingestion.source_scan import (
     SourceScanResult,
     SourceScanStatus,
 )
-from fluxway.common.io_lane import IOLane
-from fluxway.common.metadata import metadata_digest
+from fluxway.common.runtime.io_lane import IOLane
+from fluxway.common.core.metadata import metadata_digest
 from fluxway.common.types import CheckpointCut
 from fluxway.common.types.checkpoint import CheckpointCommitPermit
 from fluxway.control_plane.checkpoint_transaction import (

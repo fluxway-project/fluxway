@@ -29,7 +29,7 @@ from sparse_embedding.checkpoint.base import (  # type: ignore
     SparseCheckpointStorage,
 )
 
-from fluxway.common.io_lane import IOLane
+from fluxway.common.runtime.io_lane import IOLane
 
 from fluxway.common.types.checkpoint import (
     CheckpointObjectRef,

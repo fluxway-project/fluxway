@@ -2,9 +2,9 @@ import numpy as np
 import pytest
 import ray.cloudpickle
 
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.backend import use_backend
+from fluxway.common.tensor.sharding import (
     FunctionPartition,
     LiteralIndices,
     P,
@@ -135,7 +135,7 @@ def test_custom_dynamic_routing_arguments_must_be_hashable() -> None:
 
 
 def test_indexed_modulo_uses_common_backend_and_rejects_invalid_worker_count() -> None:
-    from fluxway.common.types.sharding import IndexedModuloPartition
+    from fluxway.common.tensor.sharding import IndexedModuloPartition
 
     strategy = IndexedModuloPartition()
     values = np.asarray([-5, -1, 0, 5, 8], dtype=np.int64)

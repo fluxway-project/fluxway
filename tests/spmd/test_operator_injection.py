@@ -1,10 +1,10 @@
 import unittest
 
 from fluxway import OperatorSpec
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.operator_spec import OperatorExecutionTrait
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.context import OperatorInstanceContainer
+from fluxway.common.graph.spec import OperatorExecutionTrait
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.spmd.worker.operator_manager import OperatorManager
 from tests.compiled_graph_fixtures import single_spmd_config
 

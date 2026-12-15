@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from fluxway import OperatorSpec
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_policy import ArgumentType
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.policy import ArgumentType
 from fluxway.profiler.record import TraceArena
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.spmd.worker.worker import SPMDWorker

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import ray
 
-from fluxway.common.compiled_graph import CompiledGraph
+from fluxway.common.graph import CompiledGraph
 from fluxway.common.types import Graph
 from fluxway.control_plane.scheduler.pg_manager import PGManager
 from fluxway.placement import (

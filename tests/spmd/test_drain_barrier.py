@@ -134,6 +134,7 @@ def test_restore_projection_discards_transient_drain_state() -> None:
         revision=41,
     )
 
+    assert historical.committed_cut is not None
     restored = DrainBoundary.from_committed_cut(historical.committed_cut)
 
     assert restored == DrainBoundary(

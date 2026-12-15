@@ -8,7 +8,7 @@ from typing import cast
 import numpy as np
 import pytest
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     GraphCompiler,
     OperatorKey,
@@ -16,9 +16,9 @@ from fluxway.common.compiled_graph import (
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.profiler.errors import GraphTraceSymbolConflict, MissingGraphTraceSymbol
 from fluxway.profiler.graph_symbols import GraphTraceSymbols
 from fluxway.profiler.perfetto_writer import (

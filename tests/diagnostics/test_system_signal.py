@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 import threading
 from types import SimpleNamespace
 
@@ -57,7 +58,7 @@ def test_prepare_worker_runtime_env_rejects_conflicting_ray_hook() -> None:
 
 def test_system_signal_reporter_emits_and_delegates(monkeypatch) -> None:
     previous_calls: list[tuple[int, object]] = []
-    installed: dict[int, object] = {}
+    installed: dict[int, Callable[[int, object], object]] = {}
     events: list[tuple[str, dict[str, str]]] = []
     delivered = threading.Event()
 
@@ -125,7 +126,7 @@ def test_system_signal_reporter_emits_and_delegates(monkeypatch) -> None:
 
 
 def test_system_signal_reporter_preserves_ignored_signal(monkeypatch) -> None:
-    installed: dict[int, object] = {}
+    installed: dict[int, Callable[[int, object], object]] = {}
     monkeypatch.setattr(
         system_signal,
         "global_worker",
@@ -188,7 +189,7 @@ def test_system_signal_reporter_does_not_install_from_non_main_thread(
 
 def test_signal_reporter_delegates_when_event_queue_is_full(monkeypatch) -> None:
     previous_calls: list[tuple[int, object]] = []
-    installed: dict[int, object] = {}
+    installed: dict[int, Callable[[int, object], object]] = {}
     emitter = system_signal._SignalEventEmitter()
     logger_started = threading.Event()
     logger_release = threading.Event()

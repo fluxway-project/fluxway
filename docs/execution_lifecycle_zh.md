@@ -69,7 +69,7 @@ CPython 的事件循环采用单线程协作式调度。`async def` 不会将同
 import asyncio
 from threading import get_ident
 
-from fluxway.common.effect_scheduler import (
+from fluxway.common.runtime.effect_scheduler import (
     BoundedLifecycleEffectScheduler,
     LifecycleEffectExecutionMode,
     LifecycleEffectSubmission,

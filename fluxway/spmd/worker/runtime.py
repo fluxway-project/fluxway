@@ -15,7 +15,7 @@ import threading
 from typing import Any, cast
 import weakref
 
-from fluxway.common import asyncio_runtime
+from fluxway.common.runtime import asyncio_runtime
 from fluxway.profiler.recorder import WORKER_OUTBOUND_TASK
 
 

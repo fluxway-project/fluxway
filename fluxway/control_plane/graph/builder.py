@@ -17,12 +17,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
-from fluxway.common.transfer import UnitRouting
+from fluxway.common.graph.transfer import UnitRouting
 from fluxway.common.types import (
     Graph,
     Node,
 )
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort as ExecutionOperatorPort,
@@ -30,14 +30,14 @@ from fluxway.common.compiled_graph import (
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.resources import ResourceProfile
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.sharding import (
     ShardingSpec,
     AlgebraicRouting,
 )
-from fluxway.common.operator_policy import ArgumentType
+from fluxway.common.graph.policy import ArgumentType
 from fluxway.control_plane.checkpointer.component import CheckpointComponentBinding
 
 
@@ -133,7 +133,7 @@ class Builder:
             spmd_config.runtime_env = runtime_env_override
 
         if operator_configs is not None:
-            from fluxway.common.bind import _apply_operator_configs
+            from fluxway.common.graph.bind import _apply_operator_configs
 
             _apply_operator_configs(spmd_config, operator_configs, spmd_class)
 
@@ -239,7 +239,7 @@ class Builder:
                              that will be passed to the reader as static_args.
         """
         from fluxway.reader.grain_reader import GrainReader
-        from fluxway.common.mesh import DeviceMesh
+        from fluxway.common.tensor.mesh import DeviceMesh
 
         reader_cls = reader_class or GrainReader
 

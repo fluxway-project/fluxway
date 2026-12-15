@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 import numpy as np
-from fluxway.common.allocation import AllocationRegistry
+from fluxway.common.coherence.allocation import AllocationRegistry
 
 from fluxway.common.coherence import (
     CoherenceAction,
@@ -18,8 +18,8 @@ from fluxway.common.coherence import (
     TensorAccessIntent,
     CoherenceInstance,
 )
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.backend import set_backend
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.spmd.worker.worker import LocalSendToken, SPMDWorker, _InputCoherenceGrant
 from fluxway.spmd.worker.coherence_runtime import (
     CoherenceAdmissionRuntime,

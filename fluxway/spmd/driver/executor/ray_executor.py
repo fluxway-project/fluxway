@@ -23,7 +23,7 @@ from fluxway.common.types import (
     TopologySnapshot,
     RestoreOptionsByRank,
 )
-from fluxway.common.driver_control import (
+from fluxway.common.ingestion.driver_control import (
     DriverControlRequest,
     IngestionLayoutActivationRequest,
 )
@@ -34,7 +34,7 @@ from fluxway.placement.worker_group import (
     ray_actor_options,
     worker_tensor_device,
 )
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core.logging import get_logger
 from fluxway.diagnostics import prepare_worker_runtime_env
 from fluxway.spmd.driver.executor.base import AbstractWorkerExecutor
 

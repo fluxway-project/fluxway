@@ -2,10 +2,10 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Any
 
-from fluxway.common.execution_layout import ExecutionGroup, ExecutionLayout
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.types.configs import OperatorContext
-from fluxway.common.types.sharding import PhysicalLayout, ShardingSpec
+from fluxway.common.graph.execution_layout import ExecutionGroup, ExecutionLayout
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.context import OperatorContext
+from fluxway.common.tensor.sharding import PhysicalLayout, ShardingSpec
 
 
 class ExecutionStatus(Enum):

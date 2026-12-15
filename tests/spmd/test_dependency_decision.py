@@ -6,18 +6,18 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.coherence import ExecutionFenceState
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.operator_policy import PeriodicBarrierConfig
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.graph.policy import PeriodicBarrierConfig
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.common.types import DrainBoundary
 from fluxway.spmd.worker.data_plane import (
     CompiledDependencyCondition,

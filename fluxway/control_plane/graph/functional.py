@@ -2,7 +2,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar, Token
 from typing import Any, Optional
 
-from fluxway.common.transfer import UnitRouting
+from fluxway.common.graph.transfer import UnitRouting
 from fluxway.common.types import Graph
 from fluxway.control_plane.graph.builder import Builder
 
@@ -82,7 +82,7 @@ class NodeProxy:
             if target_node:
                 target_meta = target_node.spmd_config.operator_specs.get(op_name)
                 if target_meta:
-                    from fluxway.common.operator_policy import ArgumentType
+                    from fluxway.common.graph.policy import ArgumentType
 
                     data_args = target_meta.get_arguments(
                         is_output=False, arg_type=ArgumentType.DATA
@@ -108,7 +108,7 @@ class NodeProxy:
                         in_handle.op_name
                     )
                     if src_meta:
-                        from fluxway.common.operator_policy import ArgumentType
+                        from fluxway.common.graph.policy import ArgumentType
 
                         src_output_names = src_meta.get_arguments(
                             is_output=True, arg_type=ArgumentType.DATA
@@ -158,7 +158,7 @@ class NodeProxy:
                         in_handle.op_name
                     )
                     if src_meta:
-                        from fluxway.common.operator_policy import ArgumentType
+                        from fluxway.common.graph.policy import ArgumentType
 
                         src_output_names = src_meta.get_arguments(
                             is_output=True, arg_type=ArgumentType.DATA

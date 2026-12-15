@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import fluxway as fw
-from fluxway.common.canonical_lanes import (
+from fluxway.common.graph.canonical_lanes import (
     CANONICAL_LANE_COMPUTE,
     CANONICAL_LANE_IO,
     compute_lane_priority,
@@ -10,9 +10,9 @@ from fluxway.common.canonical_lanes import (
     is_io_operator,
     resolve_operator_execution_trait,
 )
-from fluxway.common.decorators import get_spmd_config, operator, spmd
-from fluxway.common.operator_policy import AsyncPolicy, SchedulePolicy
-from fluxway.common.operator_spec import OperatorExecutionTrait, OperatorSpec
+from fluxway.common.graph.decorators import get_spmd_config, operator, spmd
+from fluxway.common.graph.policy import AsyncPolicy, SchedulePolicy
+from fluxway.common.graph.spec import OperatorExecutionTrait, OperatorSpec
 from fluxway.reader.base_reader import BaseReader
 from fluxway.spmd.worker.worker import SPMDWorker
 

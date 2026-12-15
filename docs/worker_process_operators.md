@@ -20,7 +20,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import fluxway as fw
-from fluxway.common.operator_policy import AsyncPolicy, StatePolicy
+from fluxway.common.graph.policy import AsyncPolicy, StatePolicy
 
 
 @fw.requires_worker_process
@@ -498,7 +498,7 @@ flowchart TD
 
 ### 1. Canonical lane classification rules
 
-During graph compilation (`Builder.build`), the framework resolves operator execution traits and infers canonical lanes based on static operator metadata (`fluxway.common.canonical_lanes`):
+During graph compilation (`Builder.build`), the framework resolves operator execution traits and infers canonical lanes based on static operator metadata (`fluxway.common.graph.canonical_lanes`):
 
 * **`OperatorExecutionTrait.IO_SOURCE`**: Operators marked with `is_source=True`, declaring a `source` descriptor, or belonging to a class inheriting from `BaseReader` default to the `"io"` lane.
 * **`OperatorExecutionTrait.SYNC_COMPUTE`**: Regular synchronous compute operators (`def` methods) default to the `"compute"` lane and run on bounded worker thread pools where C extensions release the GIL without blocking the event loop.
@@ -522,14 +522,14 @@ The helper `compute_lane_priority(policy, lane)` serves as the single source of 
 The following example demonstrates static trait resolution, canonical lane inference, and priority computation:
 
 ```python
-from fluxway.common.canonical_lanes import (
+from fluxway.common.graph.canonical_lanes import (
     compute_lane_priority,
     infer_canonical_lane,
     resolve_operator_execution_trait,
 )
-from fluxway.common.decorators import get_spmd_config, operator, spmd
-from fluxway.common.operator_policy import SchedulePolicy
-from fluxway.common.operator_spec import OperatorExecutionTrait
+from fluxway.common.graph.decorators import get_spmd_config, operator, spmd
+from fluxway.common.graph.policy import SchedulePolicy
+from fluxway.common.graph.spec import OperatorExecutionTrait
 from fluxway.resources import ResourceProfile
 
 

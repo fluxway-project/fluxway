@@ -13,8 +13,9 @@ from typing import Any, ClassVar
 
 import ray
 
-from fluxway.common.tensor_backend import ensure_cpu_serializable
-from fluxway.common.tensor_protocol import DLPackTensor, dlpack_device
+from fluxway.common.tensor.dtype import DLDeviceType
+from fluxway.common.tensor.backend import ensure_cpu_serializable
+from fluxway.common.tensor.protocol import DLPackTensor, dlpack_device
 from fluxway.transport.manifest import TransportFrameHeader
 
 
@@ -49,10 +50,6 @@ class AxonCompletionMode(StrEnum):
     SEND_ENQUEUED = "send_enqueued"
 
 
-_DLPACK_CPU_DEVICE_TYPE = 1
-_DLPACK_CUDA_DEVICE_TYPE = 2
-
-
 def _coerce_payload_device_class(value: PayloadDeviceClass | str) -> PayloadDeviceClass:
     if isinstance(value, PayloadDeviceClass):
         return value
@@ -73,9 +70,9 @@ def _coerce_axon_completion_mode(value: AxonCompletionMode | str) -> AxonComplet
 
 def payload_device_class(payload_iov: Any) -> PayloadDeviceClass:
     device_type, _ = dlpack_device(payload_iov, name="Axon payload iov")
-    if device_type == _DLPACK_CPU_DEVICE_TYPE:
+    if device_type == int(DLDeviceType.CPU):
         return PayloadDeviceClass.CPU
-    if device_type == _DLPACK_CUDA_DEVICE_TYPE:
+    if device_type == int(DLDeviceType.CUDA):
         return PayloadDeviceClass.CUDA
     raise TypeError(
         f"Unsupported DLPack device type {device_type} for Axon payload iov."

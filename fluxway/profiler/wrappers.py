@@ -4,8 +4,8 @@ from collections.abc import Callable
 from contextlib import AsyncExitStack
 from typing import Any
 
-from fluxway.common.operator_policy import BarrierConfig
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.graph.policy import BarrierConfig
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.profiler.clock import AxonNativeHlcBridge, RayFluxwayHlcBridge
 from fluxway.profiler.record import TraceCarrier
 from fluxway.profiler.recorder import TraceRecorder

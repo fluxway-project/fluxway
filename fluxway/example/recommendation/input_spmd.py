@@ -5,16 +5,16 @@ import numpy as np
 import sparse_embedding as se  # type: ignore
 
 import fluxway as fw
-from fluxway.common.tensor_backend import get_backend, prepare_dlpack_input
-from fluxway.common.decorators import spmd, operator, requires_worker_process
-from fluxway.common.index_descriptor import ExplicitIndex
-from fluxway.common.operator_policy import AsyncPolicy, StatePolicy
-from fluxway.common.tensor_components import (
+from fluxway.common.tensor.backend import get_backend, prepare_dlpack_input
+from fluxway.common.graph.decorators import spmd, operator, requires_worker_process
+from fluxway.common.tensor.index_descriptor import ExplicitIndex
+from fluxway.common.graph.policy import AsyncPolicy, StatePolicy
+from fluxway.common.tensor.components import (
     dense_path_strides,
     nested_global_positions_kernel,
     nested_path_position_maps,
 )
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway import ResourceProfile
 from .data_types import UserBatch, InputNodeOutput, DPFeatures
 

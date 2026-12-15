@@ -14,7 +14,7 @@
 恰好接收 `U(e, f(c))`：
 
 ```python
-from fluxway.common.transfer import WholeUnitRouting
+from fluxway.common.graph.transfer import WholeUnitRouting
 
 relation = WholeUnitRouting((1, 0, 1, 0)).bind(source_count=2, target_count=4)
 assert relation.producers_by_target == ((1,), (0,), (1,), (0,))
@@ -31,9 +31,9 @@ assert relation.consumers_by_source == ((1, 3), (0, 2))
 ```python
 import numpy as np
 import fluxway as fw
-from fluxway.common.transfer import WholeUnitRouting
-from fluxway.common.types.sharding import P, ShardingSpec
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.graph.transfer import WholeUnitRouting
+from fluxway.common.tensor.sharding import P, ShardingSpec
+from fluxway.common.tensor.transport_tensor import TransportTensor
 
 
 class Producer:
@@ -96,8 +96,8 @@ assert relation.consumers_by_source == ((1, 3), (0, 2))
 以下本地编译示例用于检查运行时内部接入所使用的布局：
 
 ```python
-from fluxway.common.execution_layout import compile_execution_layout
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.graph.execution_layout import compile_execution_layout
+from fluxway.common.tensor.mesh import DeviceMesh
 
 layout = compile_execution_layout(
     DeviceMesh(("data",), (8,)),
@@ -133,8 +133,8 @@ assert layout.group_for_rank(5).physical_rank(0) == 1
 以下本地示例将 12 个坐标分配到两个数据编号，并沿三个模型编号复制各分区：
 
 ```python
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.types.sharding import P, RangeIndices, RoutingDomain, ShardingSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.sharding import P, RangeIndices, RoutingDomain, ShardingSpec
 
 mesh = DeviceMesh(("data", "model"), (2, 3))
 target = ShardingSpec.chunk(P("data")).bind(mesh)
@@ -155,7 +155,7 @@ assert domain.replica_size == 3
 
 ```python
 import numpy as np
-from fluxway.common.types.sharding import IdentityIndices, LiteralIndices, RangeIndices
+from fluxway.common.tensor.sharding import IdentityIndices, LiteralIndices, RangeIndices
 
 cyclic = RangeIndices.cyclic(start=1, length=3, num_workers=2)
 explicit = LiteralIndices(length=3, values=np.array([5, 1, 4], dtype=np.int64))
@@ -180,13 +180,13 @@ assert identity.length == 6
 
 ```python
 import numpy as np
-from fluxway.common.resource_registry import (
+from fluxway.common.runtime.resource_registry import (
     ResourceHandle,
     ResourceRegistry,
     bind_resource_registry,
 )
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.sharding import FunctionPartition
+from fluxway.common.tensor.backend import use_backend
+from fluxway.common.tensor.sharding import FunctionPartition
 
 
 def route(values, *, partition_count, domain_size, offset):
@@ -211,8 +211,8 @@ with use_backend("numba_cpu"), bind_resource_registry(registry):
 它不映射物理编号，也不负责扩缩容后的状态恢复：
 
 ```python
-from fluxway.common.logical_partition_binding import LogicalPartitionBinding
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.graph.logical_partition_binding import LogicalPartitionBinding
+from fluxway.common.tensor.mesh import DeviceMesh
 
 mesh = DeviceMesh(("data", "model"), (2, 3))
 binding = LogicalPartitionBinding({0: "left", 1: "right"}, axes=("data",))

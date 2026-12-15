@@ -1,18 +1,18 @@
 import pytest
 import numpy as np
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
 )
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.types.sharding import ShardingSpec, P
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.transfer import WholeUnitRouting
-from fluxway.common.tensor_backend import set_hybrid_device
-from fluxway.common.types.tensor import TransportTensor
-from fluxway.common.operator_instances import OperatorInstanceContainer
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.tensor.sharding import ShardingSpec, P
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.transfer import WholeUnitRouting
+from fluxway.common.tensor.backend import set_hybrid_device
+from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway.common.graph.context import OperatorInstanceContainer
 from fluxway.spmd.worker.operator_manager.operator_manager import OperatorManager
 from fluxway.spmd.worker.data_plane import (
     compile_send_plan,

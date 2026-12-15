@@ -5,17 +5,17 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from fluxway.common.index_descriptor import ContinuousIndex
+from fluxway.common.tensor.index_descriptor import ContinuousIndex
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.tensor_backend import (
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.backend import (
     HybridBackend,
     get_backend,
     use_backend,
     set_hybrid_device,
 )
-from fluxway.common.types.sharding import P, ShardingSpec
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.tensor.sharding import P, ShardingSpec
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.transport.communication import (
     AsyncDataDistributor,
     TransportRoutingMode,
@@ -38,6 +38,7 @@ def use_hybrid_backend():
 async def _capture(local_rank, local_data, source, target, **kwargs):
     captured = {}
     codes = kwargs.get("transfer_codes")
+    assert codes is not None
     codes = tuple(codes) if isinstance(codes, list | tuple) else (int(codes),)
     tensors = [local_data] if isinstance(local_data, TransportTensor) else local_data
     if tensors is not None:
@@ -473,3 +474,77 @@ def test_mirror_routing_builds_single_expected_frame():
     assert int(frame.entry_i32[0, ENTRY_EXPECTED_COUNT]) == 1
     assert int(frame.payload_i32[0, PAYLOAD_VALID_COUNT]) == 3
     np.testing.assert_allclose(frame.payload_segments[0], data)  # type: ignore[no-matching-overload]
+
+
+@pytest.mark.parametrize(
+    "dtype_name",
+    [
+        "uint8",
+        "int8",
+        "uint16",
+        "int16",
+        "complex64",
+        "complex128",
+        "bfloat16",
+        "float8_e4m3fn",
+    ],
+)
+def test_scatter_send_and_frame_build_for_extended_dlpack_dtypes(dtype_name):
+    from fluxway.common.tensor.dtype import DTypeRegistry
+    from fluxway.transport.manifest import PAYLOAD_DTYPE
+
+    backend = get_backend()
+    spec = DTypeRegistry.resolve(dtype_name)
+    source_mesh = DeviceMesh(("source",), (1,), [0])
+    target_mesh = DeviceMesh(("target",), (2,), [0, 1])
+    source = ShardingSpec.chunk(P()).bind(source_mesh)
+    target = ShardingSpec.chunk(P("target")).bind(target_mesh)
+
+    if spec.is_complex:
+        raw_1d = [1.0 + 2.0j, -3.0 + 0.5j, 4.0 - 1.0j, 0.5 + 0.25j]
+        raw_2d = [[1.0 + 0.5j, -2.0j], [3.0 + 1.0j, 0.0 - 4.0j]]
+        raw_ragged = [[1.0 + 2.0j, -1.0j], [3.0 + 0.0j]]
+    else:
+        raw_1d = [1, 2, 4, 8]
+        raw_2d = [[1, 2], [4, 8]]
+        raw_ragged = [[1, 2], [4]]
+
+    for values, is_ragged in (
+        (backend.tensor(raw_1d, dtype=dtype_name), False),
+        (backend.tensor(raw_2d, dtype=dtype_name), False),
+        (raw_ragged, True),
+    ):
+        receipt = SymmetryReceipt(
+            2,
+            backend.tensor(
+                [1, 0]
+                if is_ragged or len(raw_2d) == getattr(values, "shape", (0,))[0]
+                else [1, 0, 1, 0],
+                dtype=backend.int32(),
+            ),
+        )
+        if is_ragged:
+            tt = TransportTensor.from_lists(values, dtype=dtype_name, receipt=receipt)
+        else:
+            tt = TransportTensor(values, receipt=receipt, source_step=0)
+        (_result, _sort), captured = asyncio.run(
+            _capture(
+                0,
+                tt,
+                source,
+                target,
+                transfer_codes=31,
+                step=0,
+                sender_spmd_code=1,
+                sender_rank=0,
+                sender_world_size=1,
+                routing_mode=TransportRoutingMode.RECEIPT,
+            )
+        )
+        assert set(captured.keys()) == {0, 1}
+        for rank in (0, 1):
+            header, payloads = captured[rank]
+            assert int(header.payload_i32[0, PAYLOAD_DTYPE]) == int(spec.wire_code)
+            assert np.dtype(payloads[0].dtype) == spec.numpy_dtype
+            # Exported segment must remain DLPack-exportable after scatter-send take.
+            assert payloads[0].__dlpack__() is not None

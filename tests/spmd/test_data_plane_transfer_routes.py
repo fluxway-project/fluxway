@@ -4,7 +4,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     CompiledDependency,
     DependencySpec,
     GraphCompiler,
@@ -13,13 +13,13 @@ from fluxway.common.compiled_graph import (
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.index_descriptor import ExplicitIndex
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.types.configs import SPMDConfig
-from fluxway.common.types.sharding import P, PartitionSpec, ShardingSpec
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.tensor.index_descriptor import ExplicitIndex
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.graph.context import OperatorInstanceContainer
+from fluxway.common.graph.config import SPMDConfig
+from fluxway.common.tensor.sharding import P, PartitionSpec, ShardingSpec
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.spmd.worker.data_plane import (
     SuccessorRouteContext,
     build_completed_without_tensor_step_frame_groups,
@@ -1239,7 +1239,7 @@ def test_successor_context_rejects_mixed_peer_dependencies():
         source_mesh=dependencies[0].source_mesh,
         target_mesh=dependencies[0].target_mesh,
         _unit_relations=__import__(
-            "fluxway.common.frozen_mapping", fromlist=["freeze_mapping"]
+            "fluxway.common.core.frozen_mapping", fromlist=["freeze_mapping"]
         ).freeze_mapping({}),
     )
 

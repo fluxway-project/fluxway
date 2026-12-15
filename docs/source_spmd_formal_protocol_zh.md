@@ -210,7 +210,7 @@ sequenceDiagram
 ```python
 from typing import Any
 
-from fluxway.common.metadata import metadata_digest
+from fluxway.common.core.metadata import metadata_digest
 from fluxway.common.types.checkpoint import CheckpointCommitPermit, CheckpointCut
 from fluxway.control_plane.checkpoint_transaction import PreparedCheckpointTransaction
 from fluxway.control_plane.source_control import SourceControlRuntime

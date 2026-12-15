@@ -3,10 +3,10 @@
 import pytest
 import jax.numpy as jnp
 
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.types.sharding import ShardingSpec, P
-from fluxway.common.index_descriptor import RaggedIndex, ExplicitIndex
+from fluxway.common.tensor.backend import set_backend
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.sharding import ShardingSpec, P
+from fluxway.common.tensor.index_descriptor import RaggedIndex, ExplicitIndex
 
 
 @pytest.fixture(autouse=True)
@@ -207,7 +207,7 @@ def test_follow_layout():
     follow_spec = ShardingSpec.follow("train_step.embedding.weight")
     follow_layout = follow_spec.bind(mesh)
 
-    from fluxway.common.types.sharding import ReferentialRouting
+    from fluxway.common.tensor.sharding import ReferentialRouting
 
     assert follow_layout.is_referential is True
     assert isinstance(follow_layout.spec.routing, ReferentialRouting)

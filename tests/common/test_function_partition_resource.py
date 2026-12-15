@@ -2,14 +2,14 @@ import numpy as np
 import pytest
 import ray.cloudpickle
 
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.resource_registry import (
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.runtime.resource_registry import (
     ResourceHandle,
     ResourceRegistry,
     bind_resource_registry,
 )
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.backend import use_backend
+from fluxway.common.tensor.sharding import (
     FunctionPartition,
     LiteralIndices,
     P,

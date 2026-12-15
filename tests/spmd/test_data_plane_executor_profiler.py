@@ -2,6 +2,7 @@ import asyncio
 import gc
 import threading
 import types
+from typing import Any, cast
 import weakref
 
 import numpy as np
@@ -10,6 +11,7 @@ from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
 from fluxway.rpc.protocol import (
     AxonDataPlane,
     DataPlaneCallable,
+    ReceiverIngressCompletion,
     TransportFrameEnvelope,
 )
 from fluxway.spmd.worker import data_plane_executor as executor_module
@@ -33,11 +35,16 @@ class _Handler(DataPlaneCallable):
     def __init__(self) -> None:
         self.calls = 0
 
-    async def receive_transport_frames(self, frames):
+    async def receive_transport_frames(
+        self,
+        frames: tuple[TransportFrameEnvelope, ...],
+    ) -> ReceiverIngressCompletion:
         self.calls += 1
-        return True
+        return ReceiverIngressCompletion(True)
 
-    async def receive_control(self, op_name, step, names, values):
+    async def receive_control(
+        self, op_name: str, step: int, names: list[str], values: list[Any]
+    ) -> Any:
         return True
 
 
@@ -76,13 +83,18 @@ async def test_target_batch_queue_drains_enqueue_during_inflight_flush():
             self.entered = asyncio.Event()
             self.release = asyncio.Event()
 
-        async def receive_transport_frames(self, frames):
+        async def receive_transport_frames(
+            self,
+            frames: tuple[TransportFrameEnvelope, ...],
+        ) -> ReceiverIngressCompletion:
             self.calls.append(len(frames))
             self.entered.set()
             await self.release.wait()
-            return len(self.calls)
+            return ReceiverIngressCompletion(len(self.calls))
 
-        async def receive_control(self, op_name, step, names, values):
+        async def receive_control(
+            self, op_name: str, step: int, names: list[str], values: list[Any]
+        ) -> Any:
             return True
 
     queue = _TargetBatchQueue(max_frames=1, flush_us=0)
@@ -130,11 +142,17 @@ async def test_target_batch_queue_cancels_waiters_when_flush_is_cancelled():
         def __init__(self) -> None:
             self.entered = asyncio.Event()
 
-        async def receive_transport_frames(self, _frames):
+        async def receive_transport_frames(
+            self,
+            frames: tuple[TransportFrameEnvelope, ...],
+        ) -> ReceiverIngressCompletion:
             self.entered.set()
             await asyncio.Event().wait()
+            return ReceiverIngressCompletion(None)
 
-        async def receive_control(self, _op_name, _step, _names, _values):
+        async def receive_control(
+            self, op_name: str, step: int, names: list[str], values: list[Any]
+        ) -> Any:
             return True
 
     queue = _TargetBatchQueue(max_frames=1, flush_us=0)
@@ -154,6 +172,7 @@ async def test_target_batch_queue_cancels_waiters_when_flush_is_cancelled():
         )
     )
     await handler.entered.wait()
+    assert queue._flush_task is not None
     queue._flush_task.cancel()
 
     with pytest.raises(asyncio.CancelledError):
@@ -312,11 +331,14 @@ async def test_batching_executor_coalesces_same_target_frames_for_axon_flat_batc
                 spmd_id="succ",
                 effective_rank=0,
                 tensor_routes=(
-                    types.SimpleNamespace(
-                        transfer_code=1,
-                        logical_tuuid=1,
-                        target_spmd_id="succ",
-                        child_slots=(0,),
+                    cast(
+                        Any,
+                        types.SimpleNamespace(
+                            transfer_code=1,
+                            logical_tuuid=1,
+                            target_spmd_id="succ",
+                            child_slots=(0,),
+                        ),
                     ),
                 ),
             ),

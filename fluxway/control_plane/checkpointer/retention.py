@@ -19,14 +19,14 @@ from fluxway.control_plane.checkpointer.component import (
     CheckpointComponentRegistry,
 )
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
-from fluxway.common.io_lane import IOLane
+from fluxway.common.runtime.io_lane import IOLane
 
 
 @dataclass(frozen=True, slots=True)
 class _PublishedTargetVersion:
     artifact_id: str
     checkpoint_sequence: int
-    version_id: str
+    version_id: str | bytes
     checkpoint_objects: tuple[CheckpointObjectRef, ...]
     protected: bool
 
@@ -428,8 +428,8 @@ class CheckpointRetentionCoordinator:
     @staticmethod
     def _unique_versions(
         versions: tuple[_PublishedTargetVersion, ...],
-    ) -> dict[str, _PublishedTargetVersion]:
-        unique: dict[str, _PublishedTargetVersion] = {}
+    ) -> dict[str | bytes, _PublishedTargetVersion]:
+        unique: dict[str | bytes, _PublishedTargetVersion] = {}
         for item in versions:
             previous = unique.get(item.version_id)
             if previous is None:
@@ -449,8 +449,8 @@ class CheckpointRetentionCoordinator:
     @staticmethod
     def _checkpoint_objects_by_version(
         checkpoint_objects: tuple[CheckpointObjectRef, ...],
-    ) -> dict[str, tuple[CheckpointObjectRef, ...]]:
-        grouped: dict[str, list[CheckpointObjectRef]] = {}
+    ) -> dict[str | bytes, tuple[CheckpointObjectRef, ...]]:
+        grouped: dict[str | bytes, list[CheckpointObjectRef]] = {}
         for checkpoint_object in checkpoint_objects:
             grouped.setdefault(checkpoint_object.version_id, []).append(
                 checkpoint_object

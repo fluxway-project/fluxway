@@ -4,9 +4,9 @@ Standardized Reader implementation leveraging Google Grain.
 
 from typing import Any
 
-from fluxway.common.decorators import operator, spmd
+from fluxway.common.graph.decorators import operator, spmd
 from fluxway.common.types import SaveSession, RestoreSession
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core.logging import get_logger
 from fluxway.reader.base_reader import BaseReader
 
 logger = get_logger(__name__)

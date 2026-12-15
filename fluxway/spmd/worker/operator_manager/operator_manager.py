@@ -13,27 +13,27 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING, cast
 from collections.abc import Awaitable, Callable, Generator
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core.logging import get_logger
 import threading
 import inspect as _inspect
 
-from fluxway.common.operator_policy import ArgumentType
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph.policy import ArgumentType
+from fluxway.common.graph import (
     CompiledDependency,
     CompiledLogicalTensor,
     CompiledOperator,
     CompiledTensorTransfer,
     SPMDGraphView,
 )
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.sharding import (
     PhysicalLayout,
     ReferentialRouting,
     ShardingSpec,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.profiler.user_api import function_scope
-from fluxway.common.operator_instances import OperatorInstanceContainer
+from fluxway.common.graph.context import OperatorInstanceContainer
 from fluxway.common.ingestion import SourceWorkItem
 from fluxway.spmd.worker.operator_manager.dispatcher import (
     ExecutionDispatcher,
@@ -278,7 +278,7 @@ class OperatorManager:
                 )
             op_func = getattr(owner_cls, spec.method_name)
             if not hasattr(op_func, "_fluxway_operator_spec"):
-                from fluxway.common.decorators import _OperatorWrapper
+                from fluxway.common.graph.decorators import _OperatorWrapper
 
                 op_func = _OperatorWrapper(op_func, spec).__get__(None, owner_cls)
             self._operators[op_name] = op_func
@@ -568,7 +568,7 @@ class OperatorManager:
                 code = route.transfer_code
                 source_spec = route.effective_source_sharding
                 if is_periodic:
-                    from fluxway.common.operator_policy import PeriodicBarrierConfig
+                    from fluxway.common.graph.policy import PeriodicBarrierConfig
 
                     meta = self._get_operator_spec(op_name)
                     if not isinstance(meta.barrier_config, PeriodicBarrierConfig):
@@ -889,7 +889,7 @@ class OperatorManager:
         Returns:
             True if periodic_trigger is enabled for this operator
         """
-        from fluxway.common.operator_policy import BarrierType
+        from fluxway.common.graph.policy import BarrierType
 
         meta = self._get_operator_spec(op_name)
         return meta.barrier_config.type == BarrierType.PERIODIC
@@ -1141,7 +1141,7 @@ class OperatorManager:
         step: int,
         source_work_items: Any | None = None,
     ) -> Generator[None]:
-        from fluxway.common.decorators import operator_context
+        from fluxway.common.graph.context import operator_context
 
         meta = self.get_operator_spec(op_name)
         controlled_source = getattr(meta, "is_source", False) and getattr(

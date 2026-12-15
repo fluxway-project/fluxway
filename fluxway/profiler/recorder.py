@@ -26,7 +26,7 @@ from fluxway.profiler.config import ProfilerLevel
 from fluxway.profiler.filtering import StepFilter
 
 if TYPE_CHECKING:
-    from fluxway.common.compiled_graph import CompiledOperator
+    from fluxway.common.graph import CompiledOperator
 
 
 EMPTY_PAYLOAD_FIELDS: tuple[str, ...] = ()

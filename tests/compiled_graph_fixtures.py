@@ -2,15 +2,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     CompiledGraph,
     SPMDGraphSpec,
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.types.configs import SPMDConfig
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.graph.config import SPMDConfig
 from fluxway.resources import ResourceProfile
 
 

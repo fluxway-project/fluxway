@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -28,7 +29,7 @@ async def test_orbax_component_commits_and_restores_nested_pytree_state(tmp_path
     import jax
     import jax.numpy as jnp
 
-    restored: list[dict[str, object]] = []
+    restored: list[dict[str, Any]] = []
 
     saved_state = {
         "model_state": {

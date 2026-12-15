@@ -5,8 +5,8 @@ from pydantic import ValidationError
 from ray import cloudpickle
 
 import fluxway as fw
-from fluxway.common.decorators import operator, spmd
-from fluxway.common.operator_policy import AsyncPolicy, SchedulePolicy, StatePolicy
+from fluxway.common.graph.decorators import operator, spmd
+from fluxway.common.graph.policy import AsyncPolicy, SchedulePolicy, StatePolicy
 
 
 _ASYNC_POLICY = AsyncPolicy.bounded_stale(

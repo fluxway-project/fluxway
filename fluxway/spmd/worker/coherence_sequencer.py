@@ -236,6 +236,11 @@ class _Ticket[PayloadT]:
     phase: _TicketPhase = _TicketPhase.READY
     inline_claimed: bool = False
     direct_executing: bool = False
+
+    @property
+    def is_aborted(self) -> bool:
+        return self.phase is _TicketPhase.ABORTED
+
     active_consumer_leases: int = 0
     result: Any = _MISSING
     error: BaseException | None = None
@@ -907,7 +912,7 @@ class CoherenceSequencer[PayloadT]:
         def done(done_task: asyncio.Task[None]) -> None:
             self._retire_tasks.pop(ticket.ticket_id, None)
             if done_task.cancelled():
-                if ticket.phase is not _TicketPhase.ABORTED:
+                if not ticket.is_aborted:
                     self._abort_all(asyncio.CancelledError())
                 return
             error = done_task.exception()
@@ -975,8 +980,7 @@ class CoherenceSequencer[PayloadT]:
             return
         if ticket.phase is not _TicketPhase.DELIVERED:
             return
-        if ticket.phase is not _TicketPhase.ABORTED:
-            ticket.transition_to(_TicketPhase.RETIRED)
+        ticket.transition_to(_TicketPhase.RETIRED)
         for intent in ticket.intents:
             lane = self._lanes.get(intent.instance.subject)
             if lane is None:

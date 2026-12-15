@@ -4,7 +4,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from fluxway.common.types import ControllerEvent, ControllerState, ExecutionFailure
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core.logging import get_logger
 from fluxway.control_plane.state_machine.controller_transitions import (
     ControllerEffect,
     plan_controller_transition,
@@ -85,6 +85,7 @@ class ControllerStateMachine:
             if repeated_failure:
                 next_state = current
             else:
+                assert transition is not None
                 next_state = transition.target_state
 
             if not repeated_failure and event == ControllerEvent.DRIVER_ERROR:

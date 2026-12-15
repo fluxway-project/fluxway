@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from fluxway.common.decorators import data_type, operator, spmd, spmd_source
+from fluxway.common.graph.decorators import data_type, operator, spmd, spmd_source
 from fluxway.common.types import Data
 from fluxway.placement import ResourceProfile
 

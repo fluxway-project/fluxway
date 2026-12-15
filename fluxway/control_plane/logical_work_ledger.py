@@ -23,7 +23,7 @@ from fluxway.common.ingestion.segment import (
     assert_strict_interval_partition,
     validate_canonical_work_intervals,
 )
-from fluxway.common.metadata import metadata_digest
+from fluxway.common.core.metadata import metadata_digest
 from fluxway.common.types.checkpoint import CheckpointCommitPermit, CheckpointCut
 from fluxway.control_plane.checkpoint_transaction import (
     CheckpointTransactionFingerprint,

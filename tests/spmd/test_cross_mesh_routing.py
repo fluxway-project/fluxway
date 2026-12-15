@@ -19,25 +19,25 @@ from __future__ import annotations
 import unittest
 import jax
 import pytest
-from fluxway.common.tensor_backend import use_backend
+from fluxway.common.tensor.backend import use_backend
 from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
 
-from fluxway.common.tensor_backend import get_backend
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.index_descriptor import ExplicitIndex
-from fluxway.common.compiled_graph import (
+from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.index_descriptor import ExplicitIndex
+from fluxway.common.graph import (
     CompiledLogicalTensor,
     CompiledTensorTransfer,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
 )
-from fluxway.common.types.sharding import AlgebraicRouting, ChunkPartition
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.tensor.sharding import AlgebraicRouting, ChunkPartition
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
 from fluxway.transport.manifest import (
     ENTRY_GLOBAL_SHAPE_BEGIN,
@@ -235,7 +235,7 @@ class TestDynamicToStaticAssembly(unittest.TestCase):
         world_size: int,
         has_mirror: bool,
     ):
-        from fluxway.common.types.sharding import (
+        from fluxway.common.tensor.sharding import (
             AlgebraicRouting,
             ShardingSpec,
             PartitionSpec,
@@ -462,7 +462,7 @@ class TestEmbeddingToDenseFullCommunication(unittest.TestCase):
 
     def test_e2e_embedding_to_dense_communication(self):
         from fluxway.transport.communication import AsyncDataDistributor
-        from fluxway.common.types.sharding import (
+        from fluxway.common.tensor.sharding import (
             AlgebraicRouting,
             ShardingSpec,
             PartitionSpec,
@@ -608,8 +608,8 @@ class TestScalarAndComplexObjectRouting(unittest.TestCase):
     """Verifies that scalars and complex objects don't trigger index errors during sharding inference."""
 
     def test_scalar_sharding_inference(self):
-        from fluxway.common.mesh import DeviceMesh
-        from fluxway.common.types.sharding import (
+        from fluxway.common.tensor.mesh import DeviceMesh
+        from fluxway.common.tensor.sharding import (
             AlgebraicRouting,
             ShardingSpec,
             ChunkPartition,
@@ -635,14 +635,14 @@ class TestScalarAndComplexObjectRouting(unittest.TestCase):
 
     def test_extracted_sharding_safety(self):
         # Mocks the _send_output logic in worker.py
-        from fluxway.common.types.tensor import TransportTensor
-        from fluxway.common.types.sharding import (
+        from fluxway.common.tensor.transport_tensor import TransportTensor
+        from fluxway.common.tensor.sharding import (
             AlgebraicRouting,
             ShardingSpec,
             ChunkPartition,
             PartitionSpec,
         )
-        from fluxway.common.mesh import DeviceMesh
+        from fluxway.common.tensor.mesh import DeviceMesh
 
         mesh = DeviceMesh(device_shape=(2,), axis_names=("dp",))
         spec = ShardingSpec(
@@ -672,7 +672,7 @@ class TestStaticToStaticCoverageValidation(unittest.TestCase):
     """
 
     def _make_specs(self, total_items: int, dp: int):
-        from fluxway.common.types.sharding import (
+        from fluxway.common.tensor.sharding import (
             AlgebraicRouting,
             ShardingSpec,
             ChunkPartition,

@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from typing import Any, Literal
 
-from fluxway.common.metadata import metadata_digest
+from fluxway.common.core.metadata import metadata_digest
 
 
 SplitPolicy = Literal["AtomicItem", "SplittableSpan"]

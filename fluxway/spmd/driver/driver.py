@@ -32,9 +32,9 @@ from fluxway.common.types import (
     DrainEvent,
     RestoreOptionsByRank,
 )
-from fluxway.common.utils import ensure_logging_configured
-from fluxway.common.driver_control import DriverComponentCapabilities
-from fluxway.common.effect_scheduler import (
+from fluxway.common.core import ensure_logging_configured
+from fluxway.common.ingestion.driver_control import DriverComponentCapabilities
+from fluxway.common.runtime.effect_scheduler import (
     BoundedLifecycleEffectScheduler,
     LifecycleEffectExecutionMode,
     LifecycleEffectSubmission,
@@ -57,7 +57,7 @@ from fluxway.control_plane.components import (
 )
 from fluxway.profiler import ProfilerRuntimeFactory
 from fluxway.profiler.recorder import DRIVER_REGISTER_TOPOLOGY
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core.logging import get_logger
 
 logger = get_logger(__name__)
 
