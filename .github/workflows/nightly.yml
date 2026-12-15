@@ -12,7 +12,99 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   ci-and-wheel:
     name: CI and wheel build
     uses: ./.github/workflows/ci.yml
+
+  publish-nightly:
+    name: Publish nightly GitHub prerelease
+    needs: ci-and-wheel
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: python-distributions
+          path: dist
+      - name: Generate SHA256 checksums and PEP 503 find-links index
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum *.whl *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          python3 - "${GH_REPO}" <<'PY'
+          import html
+          import pathlib
+          import sys
+
+          repo = sys.argv[1]
+          base = f"https://github.com/{repo}/releases/download/nightly"
+          links = []
+          for line in pathlib.Path("SHA256SUMS.txt").read_text().splitlines():
+              digest, name = line.split(None, 1)
+              name = name.lstrip("*")
+              url = f"{base}/{name}#sha256={digest}"
+              links.append(f'  <a href="{html.escape(url, quote=True)}">{html.escape(name)}</a><br>')
+          page = (
+              "<!DOCTYPE html>\n"
+              "<html><head><meta charset=\"utf-8\"><title>Fluxway Nightly Links</title></head>\n"
+              "<body>\n"
+              + "\n".join(links)
+              + "\n</body></html>\n"
+          )
+          pathlib.Path("index.html").write_text(page)
+          PY
+      - name: Publish rolling nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          git tag -f nightly "${GITHUB_SHA}"
+          git push origin -f refs/tags/nightly
+
+          build_time="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          notes="$(cat <<EOF
+          Automated nightly build from \`main\` (\`${GITHUB_SHA}\`).
+
+          - Built at: ${build_time}
+          - Verified Python versions: 3.12, 3.13, 3.14 (matching Ray support)
+          - Artifacts: universal \`py3-none-any\` wheel, source distribution, \`SHA256SUMS.txt\`, and PEP 503 \`index.html\`
+
+          ### Install nightly
+
+          \`\`\`bash
+          # pip (recommended, with automatic SHA256 verification)
+          pip install --pre -f https://github.com/${GH_REPO}/releases/download/nightly/index.html fluxway
+
+          # uv
+          uv pip install --prerelease=allow -f https://github.com/${GH_REPO}/releases/download/nightly/index.html fluxway
+          \`\`\`
+          EOF
+          )"
+
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly \
+              --title "Nightly build" \
+              --notes "${notes}" \
+              --prerelease \
+              --latest=false
+            gh release upload nightly dist/* --clobber
+          else
+            gh release create nightly dist/* \
+              --title "Nightly build" \
+              --notes "${notes}" \
+              --prerelease \
+              --latest=false
+          fi

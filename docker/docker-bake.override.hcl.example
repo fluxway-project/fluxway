@@ -1,0 +1,61 @@
+# Example private/corporate BuildKit Bake override.
+#
+# Copy to `docker/docker-bake.override.hcl` (automatically gitignored via the
+# default-deny allowlist in .gitignore) and customize for internal registries,
+# mirrors, or proprietary scenario Dockerfiles under `docker/private/`.
+#
+# Usage:
+#   docker buildx bake \
+#     -f docker/docker-bake.hcl \
+#     -f docker/docker-bake.override.hcl \
+#     recommendation
+
+variable "IMAGE_PREFIX" {
+  default = "registry.corp.internal/ml/fluxway"
+}
+
+variable "APT_MIRROR" {
+  default = "mirrors.corp.internal"
+}
+
+variable "PIP_INDEX_URL" {
+  default = "https://pypi.corp.internal/simple"
+}
+
+variable "PIP_EXTRA_INDEX_URL" {
+  default = "https://pypi.org/simple"
+}
+
+variable "JAX_UPSTREAM_IMAGE" {
+  default = "registry.corp.internal/nvidia/jax:maxtext-2026-11-11"
+}
+
+variable "TORCH_UPSTREAM_IMAGE" {
+  default = "registry.corp.internal/nvidia/pytorch:26.07-py3"
+}
+
+# Optional: pin a release tag or point to an internal mirrored sparse_embedding wheel
+variable "SPARSE_EMBEDDING_TAG" {
+  default = "nightly"
+}
+
+variable "SPARSE_EMBEDDING_WHEEL_URL" {
+  default = ""
+}
+
+# Example: extend the public `jax-deps` target with a private company Dockerfile
+# without modifying any tracked file under `docker/`.
+#
+# For private PyPI / registry authentication, pass credentials via BuildKit
+# secrets (`secret = ["id=netrc,src=${HOME}/.netrc"]`) and consume them with
+# `RUN --mount=type=secret,id=netrc,target=/root/.netrc ...` instead of baking
+# tokens into ARG, ENV, or /etc/pip.conf.
+target "corp-recommendation" {
+  inherits   = ["_oci-metadata"]
+  context    = "."
+  dockerfile = "docker/private/Dockerfile.corp-recommendation"
+  contexts = {
+    fluxway-jax-deps = "target:jax-deps"
+  }
+  tags = ["${IMAGE_PREFIX}:corp-recommendation-${TAG}"]
+}

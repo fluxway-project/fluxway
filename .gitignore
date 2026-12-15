@@ -240,9 +240,18 @@ Thumbs.db
 .qoder/
 .history/
 
-# Docker
-docker/
+# Docker (default-deny: private/company Dockerfiles, certs & bake overrides are ignored by default)
+docker/*
+!docker/README.md
+!docker/README_zh.md
+!docker/Dockerfile.base
+!docker/Dockerfile.dev
 !docker/Dockerfile.jax
+!docker/Dockerfile.torch
+!docker/Dockerfile.recommendation
+!docker/docker-bake.hcl
+!docker/docker-bake.override.hcl.example
+!docker/scripts/
 
 # Chore
 tmp/

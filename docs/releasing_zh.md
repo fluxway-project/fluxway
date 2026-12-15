@@ -26,17 +26,15 @@
 
 ## 在本地准备版本
 
-使用 Linux 和 Python 3.12 或 3.13，按[贡献指南](../CONTRIBUTING_zh.md)
+使用 Linux 和 Python 3.12、3.13 或 3.14，按[贡献指南](../CONTRIBUTING_zh.md)
 安装开发与构建依赖。通过经过审核的拉取请求修改版本，并写明破坏性变更和迁移步骤。
 
 从仓库根目录运行以下检查。它们对应可移植的持续集成检查；
-排除的测试需要原生 `sparse_embedding` 和 Lance 依赖。
+依赖可选原生 `sparse_embedding` 和 Lance 的测试会通过 `pytest.importorskip` 自动跳过。
 
 ```bash
 bash scripts/format.sh --check
-JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config \
-  --ignore=tests/checkpointer/test_retention.py \
-  --ignore=tests/example/test_sparse_checkpoint_e2e.py
+JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config
 python -m pytest --confcutdir=tests/packaging tests/packaging
 ```
 

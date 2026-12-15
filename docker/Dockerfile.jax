@@ -1,96 +1,45 @@
 # syntax=docker/dockerfile:1
-# Use a specific, tagged JAX base image for reproducibility
-FROM ghcr.io/nvidia/jax:maxtext-2026-11-11
 
-# Set environment variables for logging and system configuration
-ENV FLUXWAY_LOG_LEVEL=WARNING \
-    FLUXWAY_LOG_FORCE=TRUE \
-    PYTHONUNBUFFERED=1 \
-    DEBIAN_FRONTEND=noninteractive
+ARG FLUXWAY_BASE_IMAGE=fluxway-base
 
-# Configure APT sources for faster mirroring
-ARG APT_MIRROR=archive.ubuntu.com
-ARG PIP_INDEX_URL=https://pypi.org/simple
-ARG PIP_MIRROR=https://pypi.org/simple
-RUN chmod 1777 /tmp && \
-    sed -i "s@http://archive.ubuntu.com/ubuntu/@http://${APT_MIRROR}/ubuntu/@g" /etc/apt/sources.list.d/ubuntu.sources && \
-    sed -i "s@http://security.ubuntu.com/ubuntu/@http://${APT_MIRROR}/ubuntu/@g" /etc/apt/sources.list.d/ubuntu.sources
+# ---------------------------------------------------------------------------
+# Stage 1: jax-deps
+# JAX GPU runtime ecosystem dependencies layered on top of Dockerfile.base.
+# Reusable by downstream workloads (e.g. Dockerfile.recommendation).
+# ---------------------------------------------------------------------------
+FROM ${FLUXWAY_BASE_IMAGE} AS jax-deps
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    vim \
-    wget \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+RUN /usr/local/lib/fluxway-docker/install-perfetto.sh
 
-RUN curl -fsSL https://get.perfetto.dev/trace_processor -o /tmp/trace_processor && \
-    python3 /tmp/trace_processor --version && \
-    install -m 0755 "$(find /root/.local/share/perfetto/prebuilts -type f -name 'trace_processor_shell-*' -print -quit)" /usr/local/bin/trace_processor_shell && \
-    rm -rf /tmp/trace_processor /root/.local/share/perfetto && \
-    trace_processor_shell --version
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -m pip install \
+        chex \
+        flax \
+        grain \
+        psutil \
+        "ray[all]" \
+        rich \
+        tyro && \
+    /usr/local/lib/fluxway-docker/cleanup-cuda-conflicts.sh
 
-# Configure pip index mirrors for faster resolution
-RUN pip config set global.index-url ${PIP_INDEX_URL} && \
-    pip config set global.extra-index-url ${PIP_MIRROR} && \
-    pip config set global.trusted-host "$(echo ${PIP_INDEX_URL} | awk -F[/:] '{print $4}') $(echo ${PIP_MIRROR} | awk -F[/:] '{print $4}')"
+# ---------------------------------------------------------------------------
+# Stage 2: runtime (default target)
+# Installs Fluxway with JAX, profiler, visualization, and CUDA-matched CuPy.
+# ---------------------------------------------------------------------------
+FROM jax-deps AS runtime
 
-# Set the working directory
-WORKDIR /workspace
+LABEL org.opencontainers.image.title="fluxway-jax" \
+      org.opencontainers.image.description="Fluxway JAX GPU distributed training and profiling image"
 
-# Install common Python dependencies required by the project
-# pylance is not a vscode plugin, it's lance-format
-RUN pip install --default-timeout=1000 --no-cache-dir \
-    boto3 \
-    chex \
-    Cython \
-    grain \
-    libclang \
-    msgpack \
-    minio \
-    ml_dtypes \
-    numba \
-    psutil \
-    flask \
-    orjson \
-    pandas \
-    pyarrow \
-    pydantic \
-    pylance \
-    "pyiceberg[sql-postgres,s3,glue,hive,pyarrow]" \
-    ray[all] \
-    rich \
-    s3fs \
-    scikit-learn \
-    tyro \
-    vortex-data \
-    fastparquet
+ARG FLUXWAY_EXTRAS=jax,profiler,visualization
+ARG FLUXWAY_PIP_GROUPS=lint
 
-# Remove conflicting cupy-cuda12x installed by ray before installing RAPIDS to prevent breaking the cupy installation
-RUN pip uninstall -y cupy-cuda12x
-
-# Install RAPIDS GPU-accelerated libraries
-RUN pip install --default-timeout=1000 --no-cache-dir --extra-index-url https://pypi.nvidia.com cudf-cu13 rmm-cu13
-
-RUN pip install --default-timeout=1000 --no-cache-dir --upgrade numba pyarrow
-
-# Build from the source context without adding the source tree to an image layer
 RUN --mount=type=bind,source=.,target=/tmp/fluxway-src \
-    cd /tmp/fluxway-src && \
-    python -m pip install --group lint && \
-    CUDA_MAJOR=$(nvcc --version | grep "release" | awk '{print $5}' | cut -d'.' -f1) && \
-    if [ "$CUDA_MAJOR" = "12" ]; then \
-    CUDA_EXTRA=",cuda12x"; \
-    elif [ "$CUDA_MAJOR" = "13" ]; then \
-    CUDA_EXTRA=",cuda13x"; \
-    else \
-    CUDA_EXTRA=""; \
-    fi && \
-    python -m pip wheel --default-timeout=1000 --no-cache-dir --no-deps --wheel-dir /tmp/fluxway-wheel . && \
-    WHEEL_PATH=$(find /tmp/fluxway-wheel -maxdepth 1 -type f -name 'fluxway-*.whl' -print -quit) && \
-    python -m pip install --default-timeout=1000 --no-cache-dir --upgrade \
-    "${WHEEL_PATH}[jax,profiler,visualization${CUDA_EXTRA}]" && \
-    rm -rf /tmp/fluxway-wheel
+    --mount=type=cache,target=/root/.cache/pip \
+    /usr/local/lib/fluxway-docker/install-fluxway.sh \
+        --src /tmp/fluxway-src \
+        --extras "${FLUXWAY_EXTRAS}" \
+        --groups "${FLUXWAY_PIP_GROUPS}" \
+        --auto-cuda true
 
-# Default command
 CMD ["/bin/bash"]

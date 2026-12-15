@@ -107,7 +107,7 @@ awaitable. Shutdown attempts all owners and propagates cleanup errors. Forced
 process termination cannot guarantee a hook; buffered output is not a
 checkpoint or a crash-recovery guarantee. A resource registry does not close
 registered objects for you; see [resource
-ownership](placement_recipe.md#register-resources-created-inside-a-worker).
+ownership](resource_placement.md#hardware-quotas-vs-live-in-worker-objects-resourceregistry).
 
 ## Where user code runs
 

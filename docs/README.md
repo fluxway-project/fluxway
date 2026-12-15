@@ -33,9 +33,9 @@ Individual guides name optional dependencies and device requirements.
 | Transfer planning | [transfer_planning.md](transfer_planning.md) | [transfer_planning_zh.md](transfer_planning_zh.md) |
 | Data-plane runtime | [dataplane_runtime.md](dataplane_runtime.md) | [dataplane_runtime_zh.md](dataplane_runtime_zh.md) |
 | Coherence protocol | [coherence_protocol.md](coherence_protocol.md) | [coherence_protocol_zh.md](coherence_protocol_zh.md) |
-| Placement | [placement_recipe.md](placement_recipe.md) | [placement_recipe_zh.md](placement_recipe_zh.md) |
+| Resource placement | [resource_placement.md](resource_placement.md) | [resource_placement_zh.md](resource_placement_zh.md) |
 | Operators and tooling | [worker_process_operators.md](worker_process_operators.md) | [worker_process_operators_zh.md](worker_process_operators_zh.md) |
-| Placement mathematics | [placement_mathematics.md](placement_mathematics.md) | [placement_mathematics_zh.md](placement_mathematics_zh.md) |
+| Placement constraints | [placement_constraints.md](placement_constraints.md) | [placement_constraints_zh.md](placement_constraints_zh.md) |
 | Graph visualization | [graph_visualization.md](graph_visualization.md) | [graph_visualization_zh.md](graph_visualization_zh.md) |
 | User profiler | [user_profiler.md](user_profiler.md) | [user_profiler_zh.md](user_profiler_zh.md) |
 | Release process | [releasing.md](releasing.md) | [releasing_zh.md](releasing_zh.md) |
@@ -72,5 +72,5 @@ may represent a group of concurrent actors.
 | Snapshot preparation, commit, crash reconciliation, and read protection | [Checkpoints](checkpoint.md) |
 | Plan handoff, fanout delivery, and commit barriers | [Transfer planning](transfer_planning.md), [data-plane runtime](dataplane_runtime.md) |
 | Share returns, exclusive ownership, ordered retirement, and input release | [Coherence protocol](coherence_protocol.md) |
-| Placement readiness, thread execution, and trace export | [Placement recipes](placement_recipe.md), [worker-process operators](worker_process_operators.md), [user profiling](user_profiler.md) |
+| Placement readiness, thread execution, and trace export | [Resource placement](resource_placement.md), [worker-process operators](worker_process_operators.md), [user profiling](user_profiler.md) |
 | CI, package publishing, and release creation | [Releasing](releasing.md) |

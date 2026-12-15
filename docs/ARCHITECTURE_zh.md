@@ -16,7 +16,7 @@ sequenceDiagram
     participant T as 数据面
     A->>G: 构建声明并编译依赖、路由和资源
     G-->>A: 不可变图及各 SPMD 投影
-    A->>C: await start(图、放置配方)
+    A->>C: await start(图、放置策略)
     C->>D: 分配资源、创建角色并登记拓扑
     D->>W: 安装编译投影
     W-->>C: 经驱动器汇总就绪状态
@@ -335,7 +335,7 @@ flowchart LR
 
 资源声明来自编译后的 SPMD 和 `ResourceProfile`。`PlacementRecipe` 表达约束和按优先级排序的目标，不另建资源清单。每个已求解的节点身份对应共享异构放置组中的一个组合资源包。Ray 通过 `ray.io/node-id` 标签在 `STRICT_SPREAD` 下固定节点；IP 地址资源标记不能充当节点身份。实际 CPU、GPU 和其他加速器用量保留求解结果，工作进程启动后校验实际节点身份。
 
-多节点执行要求环境兼容；启用恢复时，各参与者还需访问检查点仓库。例子见[放置配方](placement_recipe_zh.md)和[放置数学](placement_mathematics_zh.md)。
+多节点执行要求环境兼容；启用恢复时，各参与者还需访问检查点仓库。例子见[资源放置与调度](resource_placement_zh.md)和[放置约束与优化参考](placement_constraints_zh.md)。
 
 动态路由表、设备网格等运行时资源由 `ResourceRegistry` 管理，通过 `ResourceHandle(namespace, resource_id)` 引用。`bind_resource_registry` 提供当前上下文。`LogicalPartitionBinding` 根据逻辑分片选择工作进程内的值，也可按指定布局轴投影；它不提供物理秩重映射，拓扑恢复仍由组件契约约束。
 
@@ -408,4 +408,4 @@ sequenceDiagram
 | 限制扫描预算与跟踪来源任务 | [来源协调](source_coordination_zh.md) |
 | 编译路由与传递张量 | [传输计划](transfer_planning_zh.md)、[数据面运行时](dataplane_runtime_zh.md) |
 | 准入实例与释放消费租约 | [一致性协议](coherence_protocol_zh.md) |
-| 放置工作进程与绑定运行时资源 | [放置配方](placement_recipe_zh.md) |
+| 放置工作进程与绑定运行时资源 | [资源放置与调度](resource_placement_zh.md) |

@@ -9,7 +9,7 @@ from time import perf_counter_ns
 from collections.abc import Callable
 
 from fluxway.profiler import ParsedTrace, TraceSlice, analyze_trace
-from fluxway.profiler.record import RECORD_WIDTH, TraceArena
+from fluxway.profiler.record import RECORD_BYTES, TraceArena
 from fluxway.profiler.recorder import TraceRecorder, USER_CALLABLE_EXECUTE
 
 
@@ -25,7 +25,7 @@ def median_ns(operation: Callable[[], object], runs: int) -> int:
 
 def time_recording(count: int, runs: int, enabled: bool) -> float:
     recorder = TraceRecorder(
-        TraceArena(count * RECORD_WIDTH * 8),
+        TraceArena(count * RECORD_BYTES),
         run_id="benchmark",
         process_name="worker/local/rank:0",
         recording_enabled=enabled,

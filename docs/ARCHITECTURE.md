@@ -520,4 +520,4 @@ prevent the diagnostic record from being written.
 | Bound scans and track source assignments | [Source coordination](source_coordination.md) |
 | Compile routing and move tensor payloads | [Transfer planning](transfer_planning.md), [data-plane runtime](dataplane_runtime.md) |
 | Admit instances and release consumer leases | [Coherence protocol](coherence_protocol.md) |
-| Place workers and bind runtime resources | [Placement recipe](placement_recipe.md) |
+| Place workers and bind runtime resources | [Resource placement](resource_placement.md) |

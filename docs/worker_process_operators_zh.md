@@ -101,7 +101,7 @@ with TemporaryDirectory(dir="tmp") as directory:
 `on_shutdown()`。该方法可以是同步函数，也可以返回可等待对象。
 关闭过程会尝试清理所有实例，并传播清理错误。强制终止进程不能保证执行清理；
 缓冲文件也不提供检查点或崩溃恢复保证。注册表不会替资源所有者关闭对象，见
-[资源所有权](placement_recipe_zh.md#注册工作进程内创建的资源)。
+[资源所有权](resource_placement_zh.md#区分硬件配额与进程内运行时对象resourceregistry)。
 
 ## 用户代码在哪里运行
 

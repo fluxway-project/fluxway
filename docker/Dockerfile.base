@@ -1,0 +1,76 @@
+# syntax=docker/dockerfile:1
+
+ARG BASE_IMAGE=python:3.12-slim
+
+# ---------------------------------------------------------------------------
+# Stage 1: foundation
+# Reusable OS/tooling/mirror base shared by all Fluxway scenario images.
+# Intentionally excludes Fluxway Python source so downstream dependency layers
+# remain cached when application code changes.
+# ---------------------------------------------------------------------------
+FROM ${BASE_IMAGE} AS foundation
+
+LABEL org.opencontainers.image.title="fluxway-foundation" \
+      org.opencontainers.image.description="Reusable Fluxway OS, mirror, and helper-script foundation layer" \
+      org.opencontainers.image.source="https://github.com/fluxway-project/fluxway" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+ENV FLUXWAY_LOG_LEVEL=WARNING \
+    FLUXWAY_LOG_FORCE=TRUE \
+    PYTHONUNBUFFERED=1 \
+    DEBIAN_FRONTEND=noninteractive \
+    PIP_DEFAULT_TIMEOUT=1000
+
+ARG APT_MIRROR=""
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG PIP_EXTRA_INDEX_URL=""
+ARG PIP_MIRROR=""
+
+COPY --chmod=0755 docker/scripts/ /usr/local/lib/fluxway-docker/
+
+RUN /usr/local/lib/fluxway-docker/configure-apt.sh "${APT_MIRROR}" && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        tini && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    PIP_INDEX_URL="${PIP_INDEX_URL}" \
+    PIP_EXTRA_INDEX_URL="${PIP_EXTRA_INDEX_URL}" \
+    PIP_MIRROR="${PIP_MIRROR}" \
+    /usr/local/lib/fluxway-docker/configure-pip.sh && \
+    python3 -m pip install --upgrade pip
+
+# Prepare workspace compatible with Kubernetes / OpenShift arbitrary non-root UIDs
+RUN mkdir -p /workspace && chgrp 0 /workspace && chmod g=u /workspace
+WORKDIR /workspace
+
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["/bin/bash"]
+
+# ---------------------------------------------------------------------------
+# Stage 2: runtime (default target)
+# Minimal general-purpose Fluxway image with core dependencies installed.
+# ---------------------------------------------------------------------------
+FROM foundation AS runtime
+
+LABEL org.opencontainers.image.title="fluxway-base" \
+      org.opencontainers.image.description="Minimal general-purpose Fluxway core runtime image"
+
+ARG FLUXWAY_EXTRAS=""
+ARG FLUXWAY_PIP_GROUPS=""
+ARG FLUXWAY_AUTO_CUDA=false
+
+RUN --mount=type=bind,source=.,target=/tmp/fluxway-src \
+    --mount=type=cache,target=/root/.cache/pip \
+    /usr/local/lib/fluxway-docker/install-fluxway.sh \
+        --src /tmp/fluxway-src \
+        --extras "${FLUXWAY_EXTRAS}" \
+        --groups "${FLUXWAY_PIP_GROUPS}" \
+        --auto-cuda "${FLUXWAY_AUTO_CUDA}"
+
+CMD ["/bin/bash"]

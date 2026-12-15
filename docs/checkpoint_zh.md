@@ -613,7 +613,7 @@ assert config.restore_spmd_bindings["training"] == "evaluation"
 
 组件专用恢复计划经 `restore_options` 传递，结构为 `SPMD 标识 -> 当前秩 -> 组件标识 -> 非空字节`。组件拥有者编码这些字节，Fluxway 校验映射结构并原样传递，不解码其格式。
 
-下面的接入函数要求编译图、已初始化的 Ray、放置配方，以及针对目标工作进程生成的恢复选项：
+下面的接入函数要求编译图、已初始化的 Ray、放置策略，以及针对目标工作进程生成的恢复选项：
 
 ```python
 import fluxway
