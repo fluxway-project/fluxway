@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import operator
+from contextlib import contextmanager
+from contextvars import ContextVar
 import threading
-from functools import wraps
 from typing import Any
 
 import numpy as np
 
 from fluxway.common.coherence.allocation import AllocationDescriptor, AllocationIdentity
 from fluxway.common.coherence.types import UnsupportedAllocationHandoffError
-from fluxway.common.runtime.numba_runtime import call_numba_cached
+from fluxway.common.runtime.numba_runtime import cached_numba_kernel
 from fluxway.common.tensor.backend.base import (
     TensorBackend,
     _unwrap_ragged,
@@ -25,7 +26,9 @@ from fluxway.common.tensor.dlpack import (
     ensure_cpu_serializable,
     ensure_dlpack_compatible_ndarray,
     force_writable,
+    is_jax_array,
     is_torch_tensor,
+    normalize_device_str,
     prepare_dlpack_input,
     strip_dlpack_ndarray_subclass,
     torch_to_dlpack,
@@ -50,13 +53,7 @@ try:
 
     def _cached_numba_kernel(**options):
         def decorate(function):
-            dispatcher = _numba.jit(**options)(function)
-
-            @wraps(function)
-            def call(*args):
-                return call_numba_cached(dispatcher, *args)
-
-            return call
+            return cached_numba_kernel(_numba.jit(**options)(function))
 
         return decorate
 
@@ -109,6 +106,9 @@ except ImportError:
     pass
 
 
+_host_scope = ContextVar("hybrid_host_scope", default=False)
+
+
 class HybridBackend(TensorBackend):
     """Hybrid backend: NumPy + optional Numba JIT (CPU) | CuPy (GPU).
 
@@ -130,18 +130,11 @@ class HybridBackend(TensorBackend):
         if default_device == "gpu":
             default_device = "cuda"
         self._cp = None
-        self._torch = None
+        self._torch: Any | None = None
         self._use_jit = enable_numba_jit and _NUMBA_AVAILABLE
         self._default_device = default_device
         self._worker_runtime_initialization_lock = threading.Lock()
         self._worker_runtime_initialized = False
-
-        try:
-            import torch  # pyrefly: ignore [missing-import]
-
-            self._torch = torch
-        except ImportError:
-            pass
 
         try:
             import cupy as cp
@@ -149,7 +142,7 @@ class HybridBackend(TensorBackend):
             cp.cuda.runtime.getDeviceCount()
             self._cp = cp
         except Exception as exc:
-            if default_device in ("gpu", "cuda"):
+            if default_device == "cuda":
                 raise RuntimeError(
                     f"HybridBackend(default_device={default_device!r}) requested "
                     f"but CuPy/CUDA is not available: {exc}"
@@ -157,7 +150,19 @@ class HybridBackend(TensorBackend):
 
     @property
     def default_device(self) -> str:
-        return self._default_device
+        return "cpu" if _host_scope.get() else self._default_device
+
+    def staging_device(self, value: Any) -> str | None:
+        del value
+        return self.default_device
+
+    @contextmanager
+    def host_scope(self):
+        token = _host_scope.set(True)
+        try:
+            yield
+        finally:
+            _host_scope.reset(token)
 
     def initialize_worker_runtime(self) -> None:
         if self._worker_runtime_initialized:
@@ -167,7 +172,7 @@ class HybridBackend(TensorBackend):
                 return
             if self._default_device == "cuda":
                 self._initialize_cuda_worker_runtime()
-            elif self._use_jit:
+            if self._use_jit:
                 self._initialize_numba_worker_runtime()
             self._worker_runtime_initialized = True
 
@@ -201,12 +206,13 @@ class HybridBackend(TensorBackend):
         _numba_take_loop(source, np.asarray([2, 0], dtype=np.int64), taken)
 
     def _lib(self, device: str):
-        """Return the array library for *device* ('cpu' or 'gpu')."""
-        if device in ("gpu", "cuda"):
-            if self._cp is None:
-                raise RuntimeError("GPU requested but CuPy / CUDA is not available.")
-            return self._cp
-        return np
+        """Return the array library for *device* ('cpu' or 'cuda[:idx]')."""
+        normalized = normalize_device_str(device)
+        if normalized == "cpu":
+            return np
+        if self._cp is None:
+            raise RuntimeError("GPU requested but CuPy / CUDA is not available.")
+        return self._cp
 
     def _lib_for(self, x: Any):
         """Return the library matching the runtime type of *x*."""
@@ -226,9 +232,11 @@ class HybridBackend(TensorBackend):
             self._cp.get_default_pinned_memory_pool().free_all_blocks()
 
     def allocation_descriptor(self, value: Any) -> AllocationDescriptor:
-        if hasattr(value, "unsafe_buffer_pointer") and hasattr(value, "nbytes"):
+        if is_jax_array(value) and hasattr(value, "unsafe_buffer_pointer"):
             return jax_allocation_descriptor(value)
-        if self._torch is not None and isinstance(value, self._torch.Tensor):
+        if is_torch_tensor(value) or (
+            self._torch is not None and isinstance(value, self._torch.Tensor)
+        ):
             return torch_allocation_descriptor(value)
         if isinstance(value, np.ndarray):
             if not (value.flags.c_contiguous or value.flags.f_contiguous):
@@ -280,9 +288,11 @@ class HybridBackend(TensorBackend):
         return DTypeRegistry.to_numpy_dtype(dtype)
 
     def readonly_view(self, value: Any) -> Any:
-        if hasattr(value, "unsafe_buffer_pointer") and hasattr(value, "nbytes"):
+        if is_jax_array(value) and hasattr(value, "unsafe_buffer_pointer"):
             return value
-        if self._torch is not None and isinstance(value, self._torch.Tensor):
+        if is_torch_tensor(value) or (
+            self._torch is not None and isinstance(value, self._torch.Tensor)
+        ):
             return torch_readonly_view(value)
         if self._cp is not None and isinstance(value, self._cp.ndarray):
             return value
@@ -296,12 +306,8 @@ class HybridBackend(TensorBackend):
             raise ValueError(
                 "HybridBackend.asarray requires an explicit device unless copy=True."
             )
-        target_device = device or self._default_device
-        if target_device not in ("cpu", "gpu", "cuda"):
-            raise ValueError(
-                f"HybridBackend.asarray device must be 'cpu' or 'cuda', got {device!r}."
-            )
-        target_is_gpu = target_device in ("gpu", "cuda")
+        target_device = normalize_device_str(device or self.default_device)
+        target_is_gpu = target_device.startswith("cuda")
         cp_mod = self._cp
         if target_is_gpu and cp_mod is None:
             raise RuntimeError(
@@ -364,7 +370,7 @@ class HybridBackend(TensorBackend):
     # ------------------------------------------------------------------
     def tensor(self, data: Any, dtype: Any = None, device: str | None = None) -> Any:
         resolved_dtype = self.resolve_dtype(dtype)
-        lib = self._lib(device or self._default_device)
+        lib = self._lib(device or self.default_device)
         if lib is np:
             return self._wrap_cpu_result(
                 np.array(data, dtype=resolved_dtype, copy=True)
@@ -388,7 +394,7 @@ class HybridBackend(TensorBackend):
                     if resolved_dtype is None
                     else self._cp.asarray(data, dtype=resolved_dtype)
                 )
-        lib = self._lib(device or self._default_device)
+        lib = self._lib(device or self.default_device)
         if lib is np:
             if self._cp is not None and isinstance(data, self._cp.ndarray):
                 data = self._cp.asnumpy(data)
@@ -411,14 +417,14 @@ class HybridBackend(TensorBackend):
     # ------------------------------------------------------------------
     def zeros(self, shape: Any, dtype: Any = None, device: str | None = None) -> Any:
         return self._wrap_cpu_result(
-            self._lib(device or self._default_device).zeros(
+            self._lib(device or self.default_device).zeros(
                 shape, dtype=self.resolve_dtype(dtype)
             )
         )
 
     def ones(self, shape: Any, dtype: Any = None, device: str | None = None) -> Any:
         return self._wrap_cpu_result(
-            self._lib(device or self._default_device).ones(
+            self._lib(device or self.default_device).ones(
                 shape, dtype=self.resolve_dtype(dtype)
             )
         )
@@ -427,7 +433,7 @@ class HybridBackend(TensorBackend):
         self, shape: Any, fill_value: Any, dtype: Any = None, device: str | None = None
     ) -> Any:
         return self._wrap_cpu_result(
-            self._lib(device or self._default_device).full(
+            self._lib(device or self.default_device).full(
                 shape, fill_value, dtype=self.resolve_dtype(dtype)
             )
         )
@@ -441,7 +447,7 @@ class HybridBackend(TensorBackend):
         device: str | None = None,
     ) -> Any:
         return self._wrap_cpu_result(
-            self._lib(device or self._default_device).arange(
+            self._lib(device or self.default_device).arange(
                 start, end, step, dtype=self.resolve_dtype(dtype)
             )
         )
@@ -613,16 +619,19 @@ class HybridBackend(TensorBackend):
         return self._wrap_cpu_result(lib.take_along_axis(x, index, axis=dim))
 
     def take(self, x: Any, indices: Any) -> Any:
-        if self._cp is not None and isinstance(x, self._cp.ndarray):
-            if x.ndim > 0 and x.shape[0] == 0:
-                indices_shape = getattr(indices, "shape", ())
-                return self._cp.zeros(indices_shape + x.shape[1:], dtype=x.dtype)
-            return x[indices]
+        cp_mod = self._cp
+        is_cupy = cp_mod is not None and isinstance(x, cp_mod.ndarray)
         if x.ndim > 0 and x.shape[0] == 0:
             indices_shape = getattr(indices, "shape", ())
+            if int(np.prod(indices_shape)) > 0:
+                raise IndexError("index out of bounds for axis 0 with size 0.")
+            if cp_mod is not None and isinstance(x, cp_mod.ndarray):
+                return cp_mod.zeros(indices_shape + x.shape[1:], dtype=x.dtype)
             return self._wrap_cpu_result(
                 np.zeros(indices_shape + x.shape[1:], dtype=x.dtype)
             )
+        if is_cupy:
+            return x[indices]
         if (
             self._use_jit
             and x.ndim == 1
@@ -726,7 +735,10 @@ class HybridBackend(TensorBackend):
             if x.shape[0] == 0:
                 return self._cp.zeros((total_repeat_length,), dtype=x.dtype)
             boundaries = self._cp.cumsum(repeats)
-            positions = self._cp.arange(total_repeat_length, dtype=self._cp.int32)
+            pos_dtype = (
+                self._cp.int64 if total_repeat_length > 0x7FFF_FFFF else self._cp.int32
+            )
+            positions = self._cp.arange(total_repeat_length, dtype=pos_dtype)
             source_indices = self._cp.searchsorted(boundaries, positions, side="right")
             valid = source_indices < x.shape[0]
             safe_indices = self._cp.where(valid, source_indices, 0)
@@ -776,47 +788,9 @@ class HybridBackend(TensorBackend):
             slices.append(slice(int(s), int(s) + int(l)))
         return self._wrap_cpu_result(x[tuple(slices)])
 
-    def dynamic_slice_in_dim(self, x: Any, start: Any, size: int, axis: int = 0) -> Any:
-        if self.is_scalar(start):
-            start = int(start)
-        slices = [slice(None)] * x.ndim
-        slices[axis] = slice(int(start), int(start) + size)
-        return self._wrap_cpu_result(x[tuple(slices)])
-
-    def dynamic_slice_update(self, x: Any, update: Any, start: Any) -> Any:
-        if isinstance(start, int):
-            x[start : start + update.shape[0]] = update
-        elif isinstance(start, list | tuple):
-            sl = [slice(s, s + update.shape[i]) for i, s in enumerate(start)]
-            x[tuple(sl)] = update
-        elif self.is_scalar(start):
-            s = int(start)
-            x[s : s + update.shape[0]] = update
-        else:
-            raise NotImplementedError(f"Unsupported start type: {type(start)}")
-        return x
-
     # ------------------------------------------------------------------
     # Unique
     # ------------------------------------------------------------------
-    def unique_consecutive(
-        self, x: Any, return_inverse: bool = False, return_counts: bool = False
-    ) -> Any:
-        lib = self._lib_for(x)
-        mask = lib.concatenate([lib.array([True]), x[1:] != x[:-1]])
-        uniques = self._wrap_cpu_result(x[mask])
-        if not return_inverse and not return_counts:
-            return uniques
-
-        outputs: list[Any] = [uniques]
-        if return_inverse:
-            outputs.append(lib.cumsum(mask) - 1)
-        if return_counts:
-            indices = lib.flatnonzero(mask)
-            appended = lib.concatenate([indices, lib.array([len(x)])])
-            outputs.append(lib.diff(appended))
-        return tuple(outputs)
-
     def unique(
         self,
         x: Any,
@@ -836,112 +810,14 @@ class HybridBackend(TensorBackend):
         return self._wrap_cpu_result(res)
 
     # ------------------------------------------------------------------
-    # Tile / index update
+    # Index update / Print
     # ------------------------------------------------------------------
-    def tile(self, x: Any, dims: tuple[int, ...]) -> Any:
-        return self._wrap_cpu_result(self._lib_for(x).tile(x, dims))
-
     def index_update(self, x: Any, indices: Any, values: Any) -> Any:
         x[indices] = values
         return x
 
-    # ------------------------------------------------------------------
-    # Print
-    # ------------------------------------------------------------------
     def print(self, fmt: str, **kwargs) -> None:
         print(fmt.format(**kwargs))
-
-    # ------------------------------------------------------------------
-    # Functional: vmap / tree / scan
-    # ------------------------------------------------------------------
-    def vmap(self, fun: Any, in_axes: Any = 0, out_axes: Any = 0) -> Any:
-        backend = self
-
-        def vmap_fn(*args):
-            if isinstance(in_axes, int):
-                batch_size = args[0].shape[in_axes]
-            elif isinstance(in_axes, tuple):
-                for a, ax in zip(args, in_axes, strict=True):
-                    if ax is not None:
-                        batch_size = a.shape[ax]
-                        break
-                else:
-                    raise ValueError("No vmapped axis found in in_axes")
-            else:
-                batch_size = args[0].shape[0]
-
-            results = []
-            for i in range(batch_size):
-                vmapped_args = []
-                for j, arg in enumerate(args):
-                    if not backend.is_tensor(arg):
-                        vmapped_args.append(arg)
-                        continue
-                    if isinstance(in_axes, int):
-                        ax = in_axes
-                    elif isinstance(in_axes, tuple):
-                        ax = in_axes[j] if j < len(in_axes) else 0
-                    else:
-                        ax = 0
-                    if ax is None:
-                        vmapped_args.append(arg)
-                    else:
-                        idx = [slice(None)] * arg.ndim
-                        idx[ax] = i
-                        vmapped_args.append(arg[tuple(idx)])
-                results.append(fun(*vmapped_args))
-
-            out_axis = out_axes if isinstance(out_axes, int) else 0
-            return backend.stack(results, dim=out_axis)
-
-        return vmap_fn
-
-    def tree_map(self, fun: Any, tree: Any) -> Any:
-        # Pure-Python pytree map; HybridBackend does not depend on JAX.
-        if isinstance(tree, dict):
-            return {k: self.tree_map(fun, v) for k, v in tree.items()}
-        if isinstance(tree, list):
-            return [self.tree_map(fun, v) for v in tree]
-        if isinstance(tree, tuple):
-            return type(tree)(self.tree_map(fun, v) for v in tree)
-        return fun(tree)
-
-    def tree_flatten(self, tree: Any) -> tuple[list[Any], Any]:
-        # Pure-Python flatten producing a flat leaves list. The second
-        # element is a structural placeholder (top-level container type).
-        leaves: list[Any] = []
-
-        def _walk(node: Any) -> None:
-            if isinstance(node, dict):
-                for v in node.values():
-                    _walk(v)
-            elif isinstance(node, list | tuple):
-                for v in node:
-                    _walk(v)
-            else:
-                leaves.append(node)
-
-        _walk(tree)
-        return leaves, type(tree)
-
-    def scan(self, f: Any, init: Any, xs: Any, length: int | None = None) -> Any:
-        carry = init
-        ys = []
-        if xs is None:
-            if length is None:
-                raise ValueError("length must be provided if xs is None")
-            xs_iter = range(length)
-        else:
-            if self.is_tensor(xs):
-                xs_iter = xs
-            else:
-                raise NotImplementedError("Tuple xs scan not fully supported yet")
-        for x_item in xs_iter:
-            carry, y = f(carry, x_item)
-            ys.append(y)
-        if not ys:
-            return carry, []
-        return carry, self.stack(ys)
 
     # ------------------------------------------------------------------
     # DLPack interop -- zero-copy

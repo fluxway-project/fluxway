@@ -16,21 +16,24 @@ from fluxway.common.graph import (
 )
 from fluxway.common.graph.policy import AsyncPolicy
 from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
-from fluxway.spmd.worker.assembly import compile_assemble_plan
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.spmd.worker.operator_manager.dispatcher import (
+from fluxway.profiler import ProfilerRuntimeFactory
+from fluxway.spmd_runtime.worker.assembly import compile_assemble_plan
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
     ExecutionStatus,
 )
-from fluxway.spmd.worker.operator_manager.operator_manager import OperatorManager
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
+    OperatorManager,
+)
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.transport.manifest import (
     CoherenceAction,
     PayloadRole,
     TensorEntryKind,
     TransportFrameBuilder,
 )
-from fluxway.rpc.protocol import TransportFrameEnvelope
+from fluxway.rpc import TransportFrameEnvelope
 
 
 _TEST_SHARDING = ShardingSpec.chunk(PartitionSpec())
@@ -136,7 +139,7 @@ def _worker(mailbox):
     worker.spmd_id = "Target"
     worker._mailbox = mailbox
     worker._op_manager = cast(OperatorManager, FakeOpManager())
-    worker._profiler_runtime = SimpleNamespace(enabled=False)  # type: ignore[assignment]
+    worker._profiler_runtime = ProfilerRuntimeFactory()
     assemble_plan = compile_assemble_plan(
         op_manager=worker.op_manager,
         op_name="lookup",
@@ -151,7 +154,7 @@ def _worker(mailbox):
     worker._coherence_directory.accept_parent_read(subject, 2)
     read = worker._coherence_directory.request_read(subject, 2, ExecutionToken(2))
     assert isinstance(read, GrantReady)
-    from fluxway.spmd.worker.worker import _InputCoherenceGrant
+    from fluxway.spmd_runtime.worker.worker import _InputCoherenceGrant
 
     grant = _InputCoherenceGrant(
         parent_spmd_id="Input",
@@ -166,7 +169,7 @@ def _worker(mailbox):
     worker._local_input_origins = {}
     worker._coherence_input_tensors = {}
     worker._predecessor_handlers = {}
-    from fluxway.spmd.worker.coherence_runtime import ParentGrantReturnRuntime
+    from fluxway.spmd_runtime.worker.coherence_runtime import ParentGrantReturnRuntime
 
     worker._parent_grant_return_runtime = ParentGrantReturnRuntime(
         worker._coherence_directory,
@@ -185,7 +188,7 @@ def _receive_worker(mailbox):
     worker._coherence_alias_dependencies = {}
     worker._coherence_revocations = set()
     worker._coherence_input_tensors = {}
-    from fluxway.spmd.worker.coherence_runtime import CoherenceAdmissionRuntime
+    from fluxway.spmd_runtime.worker.coherence_runtime import CoherenceAdmissionRuntime
 
     worker._coherence_admission_runtime = CoherenceAdmissionRuntime(
         worker._coherence_directory
@@ -255,14 +258,17 @@ async def test_routing_miss_from_productive_rank_prevents_false_completion():
 
 @pytest.mark.asyncio
 async def test_routing_miss_protocol_error_names_canonical_logical_tensor():
+    from fluxway.spmd_runtime.worker.assembly import assemble_routing_miss_tensor
+
     worker = _worker(await _mailbox_with_kinds([TensorEntryKind.ROUTING_MISS]))
+    assemble_plan = worker._compiled_assemble_plan("lookup", 52)
 
     with pytest.raises(ValueError, match="Input.emit:output"):
-        worker._routing_miss_tensor(
-            "lookup",
-            52,
-            2,
-            {
+        assemble_routing_miss_tensor(
+            op_name="lookup",
+            transfer_code=52,
+            step=2,
+            arrivals={
                 ("Input", 0): {
                     "expected_count": 1,
                     "tensor_kind": TensorEntryKind.ROUTING_MISS,
@@ -278,6 +284,7 @@ async def test_routing_miss_protocol_error_names_canonical_logical_tensor():
                     "sender_world_size": 2,
                 },
             },
+            assemble_plan=assemble_plan,
         )
 
 
@@ -309,11 +316,8 @@ async def test_receive_routing_miss_bus_rd_creates_non_returning_grants():
             0,
         )
         frame = builder.build()
-        await worker._receive_transport_frame_envelope(
-            TransportFrameEnvelope(
-                header=frame.header,
-                payload_segments=frame.payload_segments,
-            )
+        await worker.receive_transport_frames(
+            (TransportFrameEnvelope(frame.header, frame.payload_segments),)
         )
 
     grants = worker._coherence_input_grants[("lookup", 2)]
@@ -359,11 +363,8 @@ async def test_receive_mixed_tensor_and_routing_miss_bus_rd_preserves_lease_sema
             0,
         )
         frame = builder.build()
-        await worker._receive_transport_frame_envelope(
-            TransportFrameEnvelope(
-                header=frame.header,
-                payload_segments=frame.payload_segments,
-            )
+        await worker.receive_transport_frames(
+            (TransportFrameEnvelope(frame.header, frame.payload_segments),)
         )
 
     grants = worker._coherence_input_grants[("lookup", 2)]
@@ -377,11 +378,11 @@ async def test_receive_mixed_tensor_and_routing_miss_bus_rd_preserves_lease_sema
     ["uint8", "int8", "complex64", "bfloat16", "float8_e4m3fn"],
 )
 async def test_routing_miss_resolves_extended_dtypes_across_backends(
-    backend_name, dtype_name
+    backend_name, dtype_name, optional_backend
 ):
     from fluxway.common.tensor.dlpack import ensure_dlpack_compatible_ndarray
     from fluxway.common.tensor.dtype import DTypeRegistry
-    from fluxway.common.tensor.backend import get_backend, use_backend
+    from fluxway.common.tensor.backend import get_backend
 
     spec = DTypeRegistry.resolve(dtype_name)
     mailbox = WorkerMailbox()
@@ -409,7 +410,7 @@ async def test_routing_miss_resolves_extended_dtypes_across_backends(
         )
         await mailbox.deposit_transport_frame("lookup", "Input", builder.build())
 
-    with use_backend(backend_name):
+    with optional_backend(backend_name):
         worker = _worker(mailbox)
         prepared = await worker._assemble_input("lookup", 2)
         tensor = prepared.value["value"]

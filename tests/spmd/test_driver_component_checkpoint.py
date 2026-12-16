@@ -17,9 +17,9 @@ from fluxway.common.types import (
 from fluxway.profiler.record import PAYLOAD_START_COLUMN, TraceArena
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.profiler.runtime import ProfilerRuntimeFactory
-from fluxway.spmd.driver.snapshot.orchestrator import SnapshotOrchestrator
-from fluxway.spmd.driver.state_machine import DriverStateMachine
-from fluxway.spmd.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.driver.snapshot.orchestrator import SnapshotOrchestrator
+from fluxway.spmd_runtime.driver.state_machine import DriverStateMachine
+from fluxway.spmd_runtime.driver.driver import SPMDDriver
 
 
 class _RemoteMethod:

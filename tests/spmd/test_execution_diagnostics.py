@@ -6,8 +6,8 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 from fluxway.common.types import ExecutionWaitState, WorkerHeartbeat, WorkerStatus
-from fluxway.spmd.worker.lifecycle import WorkerExecutionLifecycle, WorkerPhase
-from fluxway.spmd.worker.worker import (
+from fluxway.spmd_runtime.worker.lifecycle import WorkerExecutionLifecycle, WorkerPhase
+from fluxway.spmd_runtime.worker.worker import (
     SPMDWorker,
     _classify_execution_wait_state,
 )

@@ -1,7 +1,10 @@
 import numpy as np
 import pytest
 
-from fluxway.spmd.worker.mailbox.mailbox import TransportShardView, WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox.mailbox import (
+    TransportShardView,
+    WorkerMailbox,
+)
 from fluxway.transport.manifest import (
     FrameFlag,
     PayloadRole,

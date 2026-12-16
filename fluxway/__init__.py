@@ -8,18 +8,15 @@ Features:
 - Graph-based Orchestration
 
 Usage:
-    import fluxway
-    from fluxway.common.core.markers import Control, Data
+    import fluxway as fw
+    from fluxway import Control, Data, ResourceProfile, spmd
 
-    @fluxway.data_type()
+    @fw.data_type()
     class MyData:
         id: Control[int]
         tensor: Data[torch.Tensor]
 
     # Use tuple-based mesh with user-defined axis names
-    from fluxway.common.graph.decorators import spmd
-    from fluxway import ResourceProfile
-
     @spmd(
         resource_profile=ResourceProfile(base={"CPU": 4, "GPU": 2}),
         mesh_axis_names=("data", "model"),
@@ -36,28 +33,68 @@ import ml_dtypes as _ml_dtypes  # noqa: F401
 # Users of this repo want INFO logs by default.
 from fluxway.common.core.logging import (
     ensure_logging_configured as _ensure_logging_configured,
+    get_logger,
 )
+from fluxway.common.core.markers import Control, ControlFlow, Data, DataFlow
 
 # SPMD & Common Types (imported first to initialize type definitions and prevent circular imports)
 from fluxway.common.graph.config import Graph, Node, SPMDConfig
+from fluxway.common.tensor.backend import (
+    get_backend,
+    set_backend,
+    set_hybrid_device,
+    use_backend,
+)
+from fluxway.common.tensor.index_descriptor import (
+    ContinuousIndex,
+    ExplicitIndex,
+    IndexDescriptor,
+    IndexMorphology,
+    IndexPattern,
+    RaggedIndex,
+)
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.tensor.sharding import (
     ChunkPartition,
     CyclicPartition,
     FunctionPartition,
     GreedyPartition,
+    IndexedChunkPartition,
+    IndexedModuloPartition,
+    P,
     PartitionSpec,
+    PartitionStrategy,
     PhysicalLayout,
+    ShardingConfig,
     ShardingSpec,
+)
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.types.checkpoint import RestoreOptions
+from fluxway.common.types.configs import (
+    AsyncStepConfig,
+    CheckpointConfig,
+    HeartbeatConfig,
+    SourceControlConfig,
 )
 from fluxway.common.types.failure import ExecutionFailure
 
 # Decorators & Operator Declarations
+from fluxway.common.graph.context import (
+    OperatorContext,
+    get_current_context,
+    operator_context,
+)
 from fluxway.common.graph.decorators import (
     data_type,
+    get_spmd_config,
     operator,
     requires_worker_process,
+    spmd,
+    spmd_source,
 )
 from fluxway.common.graph.bind import bind_spmd
+from fluxway.common.graph.compiler import compile_graph
+from fluxway.common.graph.transfer import UnitRouting, WholeUnitRouting
 
 # Resource Registry & Execution Binding
 from fluxway.common.runtime.resource_registry import (
@@ -74,6 +111,7 @@ from fluxway.common.graph.logical_partition_binding import LogicalPartitionBindi
 from fluxway.control_plane import (
     Builder,
     ExecutionFailedError,
+    FunctionalGraph,
     GraphExecution,
     start,
 )
@@ -84,11 +122,19 @@ from fluxway.common.graph.diagnostics import (
     GraphCompileDiagnostic,
     PhaseGraphHOLBlockingWarning,
 )
-from fluxway.common.graph.policy import GraphExecutionMode
+from fluxway.common.graph.policy import (
+    AsyncPolicy,
+    BarrierConfig,
+    GraphExecutionMode,
+    PeriodicBarrierConfig,
+    SchedulePolicy,
+    StandardBarrierConfig,
+    StatePolicy,
+)
 from fluxway.common.runtime.worker_env import WorkerEnvMode
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.coherence import TensorAccessIntent
-from fluxway import profiler
+from fluxway import checkpoint, profiler, reader
 from fluxway.visualization import view_graph, visualize_graph
 
 # Placement & Scheduling Engine
@@ -144,39 +190,84 @@ from fluxway.placement import (
 
 __all__ = [
     # Decorators & Operator Declarations
+    "Control",
+    "ControlFlow",
+    "Data",
+    "DataFlow",
     "data_type",
+    "get_spmd_config",
     "operator",
     "requires_worker_process",
+    "spmd",
+    "spmd_source",
     "bind_spmd",
+    "OperatorContext",
     "OperatorSpec",
+    "get_current_context",
+    "operator_context",
     "FluxwayGraphWarning",
     "CrossLaneExclusiveLockWarning",
     "PhaseGraphHOLBlockingWarning",
     "GraphCompileDiagnostic",
+    # Execution, Scheduling & Barrier Policies
+    "AsyncPolicy",
+    "SchedulePolicy",
+    "StatePolicy",
+    "BarrierConfig",
+    "StandardBarrierConfig",
+    "PeriodicBarrierConfig",
+    "AsyncStepConfig",
+    "CheckpointConfig",
+    "HeartbeatConfig",
+    "RestoreOptions",
+    "SourceControlConfig",
     "GraphExecutionMode",
     "WorkerEnvMode",
     "TensorAccessIntent",
     # Graph & Orchestration
     "Builder",
+    "FunctionalGraph",
     "GraphExecution",
+    "compile_graph",
     "start",
     "run_in_sandbox",
     "view_graph",
     "visualize_graph",
-    # SPMD & Common Types
+    # SPMD, Mesh, Routing & Common Types
+    "DeviceMesh",
     "Graph",
     "Node",
     "SPMDConfig",
+    "UnitRouting",
+    "WholeUnitRouting",
     "ExecutionFailure",
     "ExecutionFailedError",
-    # Sharding & Layout Primitives
+    "get_logger",
+    # Sharding, Tensor & Layout Primitives
     "ChunkPartition",
+    "ContinuousIndex",
     "CyclicPartition",
+    "ExplicitIndex",
     "FunctionPartition",
     "GreedyPartition",
+    "IndexDescriptor",
+    "IndexMorphology",
+    "IndexPattern",
+    "IndexedChunkPartition",
+    "IndexedModuloPartition",
+    "P",
     "PartitionSpec",
+    "PartitionStrategy",
     "PhysicalLayout",
+    "RaggedIndex",
+    "ShardingConfig",
     "ShardingSpec",
+    "SymmetryReceipt",
+    "TransportTensor",
+    "get_backend",
+    "set_backend",
+    "set_hybrid_device",
+    "use_backend",
     # Resource Registry & Execution Binding
     "ResourceHandle",
     "ResourceRegistry",
@@ -185,8 +276,10 @@ __all__ = [
     "get_active_resource_registry",
     "reset_active_resource_registry",
     "set_active_resource_registry",
-    # Profiler
+    # Subpackage Facades
+    "checkpoint",
     "profiler",
+    "reader",
     # Placement & Scheduling Engine
     "AFFINITY_FIRST",
     "PlacementRecipe",

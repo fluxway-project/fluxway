@@ -61,7 +61,12 @@ class DeviceMesh:
                         A 1D array uses the supplied shape for reshaping.
         """
         self._frozen = False
+        self._cached_hash: int | None = None
         self._axis_names = tuple(axis_names)
+        if len(set(self._axis_names)) != len(self._axis_names):
+            raise ValueError(
+                f"DeviceMesh axis_names must be unique, got {self._axis_names!r}."
+            )
 
         # Determine device_ids and shape
         if device_ids is not None:
@@ -108,7 +113,6 @@ class DeviceMesh:
                 f"Shape {self.shape} and axis_names {axis_names} must have same length."
             )
 
-        self._axis_names = tuple(axis_names)
         self.axis_map = dict(
             zip(self.axis_names, range(len(self.axis_names)), strict=True)
         )
@@ -116,10 +120,13 @@ class DeviceMesh:
 
         # Inverse map: rank -> coordinates (cached)
         self._inverse_map = {}
-        it = np.nditer(self.device_ids, flags=["multi_index", "refs_ok"])
-        for x in it:
-            rank = int(x)  # type: ignore
-            self._inverse_map[rank] = it.multi_index
+        for multi_index, x in np.ndenumerate(self.device_ids):
+            rank = int(x)
+            if rank in self._inverse_map:
+                raise ValueError(
+                    f"DeviceMesh device_ids contains duplicate rank {rank}."
+                )
+            self._inverse_map[rank] = multi_index
 
     def __setattr__(self, name: str, value: Any) -> None:
         if getattr(self, "_frozen", False):
@@ -204,7 +211,7 @@ class DeviceMesh:
             raise ValueError(
                 f"Coordinate {coord} dim does not match mesh ndim {self.ndim}"
             )
-        return self.device_ids[coord]
+        return int(self.device_ids[coord])
 
     def coordinate_to_device(self, coords: tuple[Any, ...]) -> Any:
         """Vectorized get_rank. coords elements can be tensors or numpy arrays."""
@@ -212,9 +219,22 @@ class DeviceMesh:
 
         backend = get_backend()
 
-        # JAX tracers require device_ids as a JAX array for indexed access.
         if backend.is_jax:
             return backend.as_tensor(self.device_ids)[coords]
+        if backend.is_torch:
+            coord_device: str | None = None
+            for c in coords:
+                if hasattr(c, "device"):
+                    dev_str = backend.device_of(c)
+                    if dev_str != "cpu":
+                        coord_device = dev_str
+                        break
+            table = (
+                backend.as_tensor(self.device_ids, device=coord_device)
+                if coord_device is not None
+                else backend.as_tensor(self.device_ids)
+            )
+            return table[coords]
 
         # device_ids is a small NumPy lookup table — always index on CPU,
         # then transfer result to device if the backend is on GPU.
@@ -238,7 +258,13 @@ class DeviceMesh:
     def __repr__(self) -> str:
         return f"DeviceMesh(shape={self.shape}, axis_names={self.axis_names})"
 
-    def __hash__(self):
+    def __hash__(self) -> int:
+        if self._frozen:
+            cached = self._cached_hash
+            if cached is None:
+                cached = hash((self.shape, self.axis_names, self.device_ids.tobytes()))
+                object.__setattr__(self, "_cached_hash", cached)
+            return cached
         return hash((self.shape, self.axis_names, self.device_ids.tobytes()))
 
     def __eq__(self, other):
@@ -249,10 +275,6 @@ class DeviceMesh:
             and self.axis_names == other.axis_names
             and np.array_equal(self.device_ids, other.device_ids)
         )
-
-    def to_backend_mesh(self, backend_engine: Any = None):
-        """Convert to a corresponding backend mesh representation."""
-        raise NotImplementedError("Backend conversion not implemented yet.")
 
 
 def _restore_device_mesh(
@@ -294,6 +316,7 @@ try:
         # Vectorized methods use backend tensor operations instead.
         # So it is safe to skip _inverse_map construction inside JIT.
         obj._inverse_map = {}
+        obj._cached_hash = None
 
         return obj
 

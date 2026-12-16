@@ -18,10 +18,10 @@ from fluxway.control_plane.controller import ControllerActor
 from fluxway.control_plane.lifecycle import ExecutionLifecycle
 from fluxway.control_plane.state_machine import ControllerStateMachine
 from fluxway.control_plane.spmd_manager.manager import SPMDHandle, SPMDManager
-from fluxway.spmd.driver.driver import SPMDDriver
-from fluxway.spmd.driver.snapshot.orchestrator import SnapshotOrchestrator
-from fluxway.spmd.driver.state_machine import DriverStateMachine
-from fluxway.spmd.driver.synchronizer import SPMDSynchronizer
+from fluxway.spmd_runtime.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.driver.snapshot.orchestrator import SnapshotOrchestrator
+from fluxway.spmd_runtime.driver.state_machine import DriverStateMachine
+from fluxway.spmd_runtime.driver.synchronizer import SPMDSynchronizer
 
 Controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
 Driver = cast(Any, SPMDDriver).__ray_metadata__.modified_class
@@ -657,3 +657,143 @@ async def test_failure_and_cancellation_respect_export_on_failure(
         controller_cancel._finalize_runtime.assert_awaited_once_with(
             export_profiler_trace=False
         )
+
+
+@pytest.mark.asyncio
+async def test_cancel_preserves_failure_and_reuses_terminal_cleanup():
+    from fluxway.control_plane.errors import ExecutionFailedError
+
+    controller, *_ = harness(1)
+    lifecycle = controller._execution_lifecycle
+    await lifecycle.fail(ValueError("producer failed"), "EXECUTE")
+    assert (
+        await controller.state_machine.wait_until_terminal(2) is ControllerState.FAILED
+    )
+    with pytest.raises(ExecutionFailedError) as error:
+        try:
+            await controller.wait_for_completion()
+        finally:
+            await lifecycle.cancel()
+    assert error.value.__context__ is None
+    await lifecycle.cancel()
+    controller._finalize_runtime.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_first_cancel_reports_cleanup_failure_only_once():
+    from fluxway.control_plane.errors import ExecutionFailedError
+
+    controller, *_ = harness(1)
+    controller._finalize_runtime.side_effect = ValueError("cleanup failed")
+    with pytest.raises(ExecutionFailedError, match="cleanup failed"):
+        await controller.stop()
+    await controller.stop()
+    controller._finalize_runtime.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [None, 10.0])
+async def test_waiter_cancellation_is_isolated(timeout):
+    from fluxway.control_plane.execution import GraphExecution
+
+    result = asyncio.get_running_loop().create_future()
+    handle = SimpleNamespace(
+        wait_for_completion=SimpleNamespace(remote=lambda _: result)
+    )
+    execution = GraphExecution(handle, None, None)
+    first, second = [asyncio.create_task(execution.wait(timeout)) for _ in range(2)]
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    result.set_result(True)
+    await second
+    await execution.wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled"])
+async def test_stop_response_does_not_overwrite_pending_completion(outcome):
+    from fluxway.control_plane.execution import GraphExecution
+
+    result = asyncio.get_running_loop().create_future()
+    waiting = asyncio.Event()
+
+    async def completion(_):
+        waiting.set()
+        return await result
+
+    handle = SimpleNamespace(
+        wait_for_completion=SimpleNamespace(remote=completion),
+        stop=SimpleNamespace(remote=AsyncMock()),
+    )
+    execution = GraphExecution(handle, None, None)
+    pending = asyncio.create_task(execution.wait())
+    await waiting.wait()
+    await execution.cancel()
+    assert not result.done()
+    if outcome == "completed":
+        result.set_result(True)
+        await pending
+        await execution.wait()
+        return
+    if outcome == "failed":
+        result.set_exception(ValueError("producer failed"))
+        expected = ValueError
+    else:
+        result.cancel()
+        expected = asyncio.CancelledError
+    with pytest.raises(expected):
+        await pending
+    with pytest.raises(expected):
+        await execution.wait()
+
+
+@pytest.mark.asyncio
+async def test_report_spmd_completed_waits_for_all_spmds():
+    controller, _, _, _ = harness(2)
+    controller.state_machine._state = ControllerState.RUNNING
+    controller._heartbeat_manager = SimpleNamespace(
+        get_driver_heartbeat=AsyncMock(return_value=object())
+    )
+
+    await controller.report_spmd_completed("driver0")
+    assert controller.state_machine.state is ControllerState.RUNNING
+
+    with pytest.raises(ValueError, match="Unknown SPMD"):
+        await controller.report_spmd_completed("nonexistent")
+
+    await controller.report_spmd_completed("driver1")
+    assert controller.state_machine.state in (
+        ControllerState.COMPLETING,
+        ControllerState.COMPLETED,
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancel_racing_concurrent_failing_transition_does_not_raise():
+    controller, *_ = harness(1)
+    controller.state_machine._state = ControllerState.RUNNING
+    cleanup_gate = asyncio.Event()
+    original_finalize = controller._finalize_runtime
+
+    async def slow_finalize(*args, **kwargs):
+        await cleanup_gate.wait()
+        return await original_finalize(*args, **kwargs)
+
+    controller._finalize_runtime = AsyncMock(side_effect=slow_finalize)
+    orig_trigger = controller.state_machine.trigger_event
+
+    async def racing_trigger(event, **kwargs):
+        if event.name == "CANCEL":
+            await controller._execution_lifecycle.fail(ValueError("boom"), "RUNTIME")
+            return False
+        return await orig_trigger(event, **kwargs)
+
+    controller.state_machine.trigger_event = racing_trigger  # type: ignore[method-assign]
+
+    cancel_task = asyncio.create_task(controller._execution_lifecycle.cancel())
+    await asyncio.sleep(0)
+    cleanup_gate.set()
+    await cancel_task
+    assert controller.state_machine.state is ControllerState.FAILED

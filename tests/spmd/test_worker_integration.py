@@ -15,8 +15,8 @@ from fluxway.common.runtime.worker_env import WorkerEnvMode
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
-from fluxway.rpc.protocol import TransportFrameEnvelope
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.rpc import TransportFrameEnvelope
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.transport.manifest import (
     PayloadRole,
     TensorEntryKind,

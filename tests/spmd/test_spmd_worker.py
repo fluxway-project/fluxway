@@ -11,7 +11,7 @@ Covers:
 import sys
 import os
 import asyncio
-from fluxway.spmd.worker.lifecycle import WorkerExecutionLifecycle
+from fluxway.spmd_runtime.worker.lifecycle import WorkerExecutionLifecycle
 import numpy as np
 import pytest
 
@@ -24,10 +24,10 @@ from fluxway.common.graph import (
     OperatorPort,
     TensorTransfer,
 )
-from fluxway.spmd.worker.mailbox.mailbox import StepBarrier, WorkerMailbox
-from fluxway.spmd.worker.worker import SPMDWorker
-from fluxway.spmd.worker.source_scope import SourceExecutionScope
-from fluxway.spmd.worker.operator_manager import OperatorManager
+from fluxway.spmd_runtime.worker.mailbox.mailbox import StepBarrier, WorkerMailbox
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
+from fluxway.spmd_runtime.worker.operator_manager import OperatorManager
 from fluxway.common.graph.config import SPMDConfig
 from fluxway.common.types import DrainBoundary, DrainPhase
 from fluxway.common.graph.policy import ArgumentType, PeriodicBarrierConfig
@@ -424,7 +424,7 @@ def test_worker_setup_and_start_initializes_runtime(monkeypatch):
         lambda self: calls.__setitem__("run_loop", calls["run_loop"] + 1),
     )
     monkeypatch.setattr(
-        "fluxway.spmd.worker.worker.OperatorManager", FakeOperatorManager
+        "fluxway.spmd_runtime.worker.worker.OperatorManager", FakeOperatorManager
     )
 
     worker = worker_cls(
@@ -516,7 +516,7 @@ def test_worker_setup_and_start_logs_phase_markers(monkeypatch, capsys):
             return config.operator_specs[op_name]
 
     monkeypatch.setattr(
-        "fluxway.spmd.worker.worker.OperatorManager", FakeOperatorManager
+        "fluxway.spmd_runtime.worker.worker.OperatorManager", FakeOperatorManager
     )
 
     worker = worker_cls(
@@ -1144,11 +1144,13 @@ async def test_send_output_uses_compiled_mesh():
             return [asyncio.sleep(0)]
 
     worker.register_spmd_code_map(4, {4: "source"})
-    worker._successor_handlers = {"target": {0: object()}}
+    from fluxway.rpc.transports.ray.plasma import RayActorDataPlane
+
+    worker._successor_handlers = {"target": {0: RayActorDataPlane(object(), 4)}}
     recorder = RecordingDataPlaneExecutor()
     worker._data_plane_executor = recorder
 
-    from fluxway.spmd.worker.operator_manager.dispatcher import (
+    from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
         ExecutionStatus,
         ExecutionResult,
     )
@@ -1161,5 +1163,6 @@ async def test_send_output_uses_compiled_mesh():
     assert len(recorder.calls) == 1
     call = recorder.calls[0]
     assert call["compiled_plan"].op_name == "compute"
+    assert call["compiled_plan"].successor_routes[0].preserve_host_payloads
     assert call["exec_step"] == 0
     assert call["successor_handlers"] == ({0: worker._successor_handlers["target"][0]},)

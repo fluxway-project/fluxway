@@ -6,11 +6,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fluxway.common.types import ExecutionFailure, WorkerStatus
-from fluxway.spmd.worker.worker import SPMDWorker, _EXECUTION_STOP_ITEM
-from fluxway.spmd.worker.admission import StepAdmissionState
-from fluxway.spmd.worker.checkpoint_activity import CheckpointActivity
-from fluxway.spmd.worker.lifecycle import WorkerExecutionLifecycle
-from fluxway.spmd.worker.source_scope import SourceExecutionScope
+from fluxway.spmd_runtime.worker.worker import SPMDWorker, _EXECUTION_STOP_ITEM
+from fluxway.spmd_runtime.worker.admission import StepAdmissionState
+from fluxway.spmd_runtime.worker.checkpoint_activity import CheckpointActivity
+from fluxway.spmd_runtime.worker.lifecycle import WorkerExecutionLifecycle
+from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
 
 
 class LifecycleWorkerStub(SimpleNamespace):

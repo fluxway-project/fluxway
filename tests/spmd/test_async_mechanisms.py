@@ -12,12 +12,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from fluxway.control_plane.flow_control.manager import FlowControlManager
-from fluxway.spmd.driver.synchronizer import (
+from fluxway.spmd_runtime.driver.synchronizer import (
     MaxRankStepSkewSyncPolicy,
     SPMDSynchronizer,
 )
-from fluxway.spmd.driver.driver import SPMDDriver
-from fluxway.spmd.driver.credit import (
+from fluxway.spmd_runtime.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.driver.credit import (
     CreditEdge,
     CreditUpdate,
     CreditWindow,
@@ -723,7 +723,7 @@ def test_synchronizer_credit_epoch_advancement_and_strict_sync_uniform_max_steps
     from fluxway.common.graph.policy import GraphExecutionMode
     from fluxway.common.types import AsyncStepConfig
     from fluxway.control_plane.flow_control import FlowControlManager
-    from fluxway.spmd.driver.synchronizer.spmd_sync import SPMDSynchronizer
+    from fluxway.spmd_runtime.driver.synchronizer.spmd_sync import SPMDSynchronizer
 
     updates: list[tuple[str, int]] = []
     sync = SPMDSynchronizer("A", num_workers=1)

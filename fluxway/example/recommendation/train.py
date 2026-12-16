@@ -7,27 +7,27 @@ from pathlib import Path
 import time
 from typing import Any, cast
 
-from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.graph.decorators import spmd_source
-from fluxway.common.graph.transfer import WholeUnitRouting
-from fluxway.example.recommendation.source_adapter import RecommendationSourceDescriptor
-from fluxway.common.types.configs import AsyncStepConfig
 import fluxway
-from fluxway.control_plane.graph.functional import FunctionalGraph
-from fluxway.control_plane.checkpointer.directory import CheckpointDirectory
-from fluxway.common.types import CheckpointConfig, SourceControlConfig
-from fluxway.profiler import ProfilerDiagnostic, ProfilerLevel
-from fluxway.placement import (
+from fluxway import (
     AFFINITY_FIRST,
+    AsyncStepConfig,
+    CheckpointConfig,
+    DeviceMesh,
+    FunctionalGraph,
     PlacementRecipe,
     ResourceProfile,
+    SourceControlConfig,
+    WholeUnitRouting,
     equal,
     rank,
+    run_in_sandbox,
+    spmd_source,
     support,
     workers,
 )
-
-from fluxway import run_in_sandbox
+from fluxway.example.recommendation.source_adapter import RecommendationSourceDescriptor
+from fluxway.control_plane.checkpointer.directory import CheckpointDirectory
+from fluxway.profiler import ProfilerDiagnostic, ProfilerLevel
 
 
 async def _print_resource_allocation_summary(execution):

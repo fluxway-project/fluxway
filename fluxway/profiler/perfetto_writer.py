@@ -131,10 +131,8 @@ def decode_user_attrs_json(
 class PerfettoTraceWriter:
     def __init__(self) -> None:
         try:
-            # pyrefly: ignore [missing-import]
             from perfetto.protos.perfetto.trace import perfetto_trace_pb2 as proto
 
-            # pyrefly: ignore [missing-import]
             from perfetto.trace_builder.proto_builder import StreamingTraceProtoBuilder
         except ImportError as exc:
             raise ImportError(

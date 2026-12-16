@@ -19,7 +19,7 @@ from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.graph.policy import PeriodicBarrierConfig
 from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.common.types import DrainBoundary
-from fluxway.spmd.worker.data_plane import (
+from fluxway.spmd_runtime.worker.data_plane import (
     CompiledDependencyCondition,
     CompiledDependencyDecisionRoute,
     CompiledSendPlan,
@@ -31,13 +31,13 @@ from fluxway.spmd.worker.data_plane import (
     evaluate_dependency_decisions,
     skipped_dependency_decisions,
 )
-from fluxway.spmd.worker.mailbox.mailbox import StepBarrier, WorkerMailbox
-from fluxway.spmd.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.mailbox.mailbox import StepBarrier, WorkerMailbox
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
     ExecutionStatus,
 )
-from fluxway.spmd.worker.worker import SPMDWorker
-from fluxway.rpc.protocol import TransportFrameEnvelope
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
+from fluxway.rpc import TransportFrameEnvelope
 from fluxway.transport.coherence import entry_layout_state, entry_tensor_kind
 from fluxway.transport.manifest import (
     ENTRY_AUX,
@@ -402,7 +402,7 @@ async def test_sync_bool_condition_bypasses_awaitable_inspection():
     plan = _compiled_condition_plan(lambda _result: True)
 
     with patch(
-        "fluxway.spmd.worker.data_plane.inspect.isawaitable",
+        "fluxway.spmd_runtime.worker.data_plane.inspect.isawaitable",
         side_effect=AssertionError("exact bool must use the synchronous fast path"),
     ):
         decisions = await evaluate_dependency_decisions(
@@ -419,7 +419,7 @@ async def test_condition_evaluation_does_not_reflect_on_function_type():
     plan = _compiled_condition_plan(lambda _result: True)
 
     with patch(
-        "fluxway.spmd.worker.data_plane.inspect.iscoroutinefunction",
+        "fluxway.spmd_runtime.worker.data_plane.inspect.iscoroutinefunction",
         side_effect=AssertionError("runtime reflection"),
     ):
         assert await evaluate_dependency_decisions(

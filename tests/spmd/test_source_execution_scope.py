@@ -9,8 +9,8 @@ from fluxway.common.ingestion import (
     WorkerLayoutDescriptor,
 )
 from fluxway.control_plane.logical_work_ledger import LogicalWorkLedger
-from fluxway.spmd.worker.source_scope import SourceExecutionScope
-from fluxway.spmd.worker.source_scope import SourceExhaustedError
+from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
+from fluxway.spmd_runtime.worker.source_scope import SourceExhaustedError
 
 
 def activation(compiled):

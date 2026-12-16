@@ -2,14 +2,14 @@ import asyncio
 
 import pytest
 
-from fluxway.spmd.worker.local_plan import (
+from fluxway.spmd_runtime.worker.local_plan import (
     LocalStepNodeKind,
     LocalStepPlan,
     LocalStepPlanExecutor,
     MappingCallableRegistry,
 )
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
-from fluxway.spmd.worker.user_callable_executor import UserCallableExecutor
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.user_callable_executor import UserCallableExecutor
 
 
 def _make_executor() -> LocalStepPlanExecutor:
@@ -156,7 +156,7 @@ async def test_compiled_instance_lock_waits_for_all_named_resources():
     from fluxway.common.graph.policy import AsyncPolicy, StatePolicy
     from fluxway.common.graph.spec import OperatorSpec
     from fluxway.common.tensor.mesh import DeviceMesh
-    from fluxway.spmd.worker.operator_plan import compile_operator_plans
+    from fluxway.spmd_runtime.worker.operator_plan import compile_operator_plans
     from tests.compiled_graph_fixtures import compile_test_graph
 
     class Model:
@@ -433,7 +433,7 @@ async def test_transitive_dependency_chain_uses_serial_execution():
 @pytest.mark.asyncio
 async def test_cancelling_lock_waiter_preserves_owners_grant():
     from contextlib import contextmanager
-    from fluxway.spmd.worker.local_plan import LocalStepContext
+    from fluxway.spmd_runtime.worker.local_plan import LocalStepContext
 
     blocked = asyncio.Event()
     finish = asyncio.Event()

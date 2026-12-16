@@ -84,12 +84,6 @@ def select_routing_source(
 
     source_is_content_addressable = bool(source and source.is_content_addressable)
     target_is_content_addressable = bool(target and target.is_content_addressable)
-    source_indices, source_name = select_source_geometry_index_source(
-        routing_indices=tensor.routing_indices,
-        origin_indices=tensor.origin_indices,
-        source_is_content_addressable=source_is_content_addressable,
-        target_is_content_addressable=target_is_content_addressable,
-    )
     if target_is_content_addressable:
         destination_values = select_destination_content_index_source(
             routing_indices=tensor.routing_indices,
@@ -101,6 +95,18 @@ def select_routing_source(
             else RoutingSourceKind.VALUES
         )
         return SelectedRoutingSource(kind, destination_values, entity_count)
+    target_is_partitioned = bool(
+        target is not None
+        and target.partitions
+        and any(target.shard_size(d) > 1 for d in target.partitions)
+    )
+    source_indices, source_name = select_source_geometry_index_source(
+        routing_indices=tensor.routing_indices,
+        origin_indices=tensor.origin_indices,
+        source_is_content_addressable=source_is_content_addressable,
+        target_is_content_addressable=target_is_content_addressable,
+        target_is_partitioned=target_is_partitioned,
+    )
     if source_indices is not None:
         kind = (
             RoutingSourceKind.ORIGIN_INDICES
@@ -141,13 +147,15 @@ def receipt_destination_assignment(
             )
     else:
         backend = get_backend()
-        ranks = backend.asarray(receipt.sender_rank_tags, device=backend.default_device)
+        tag_device = backend.device_of(receipt.sender_rank_tags)
+        ranks = backend.asarray(receipt.sender_rank_tags, device=tag_device)
         padding_count = capacity - entity_count
         if padding_count:
             padding = backend.full(
                 (padding_count,),
                 receipt.world_size,
                 dtype=backend.dtype(ranks),
+                device=tag_device,
             )
             ranks = backend.cat([ranks, padding], dim=0)
     return DestinationAssignment(
@@ -184,12 +192,15 @@ def compile_complete_shard_target(
     source_coordinate = tuple(
         source.get_shard_rank(local_rank, dim) for dim in dimensions
     )
-    targets = tuple(
-        rank
-        for rank in range(target.mesh.size)
-        if tuple(target.get_shard_rank(rank, dim) for dim in dimensions)
-        == source_coordinate
-    )
-    if len(targets) != 1:
-        return None
-    return targets[0]
+    mesh_coords = [0] * target.mesh.ndim
+    for dim, shard_rank in zip(dimensions, source_coordinate, strict=True):
+        axes = target.partitions.get(dim, ())
+        rem = shard_rank
+        for ax in reversed(axes):
+            ax_idx = target.mesh.axis_map[ax]
+            ax_size = target.mesh.size_map[ax]
+            mesh_coords[ax_idx] = rem % ax_size
+            rem //= ax_size
+        if rem != 0:
+            return None
+    return target.mesh.get_rank(tuple(mesh_coords))

@@ -41,7 +41,7 @@ from fluxway.common.graph.decorators import (
 )
 from fluxway.common.graph.context import OperatorInstanceContainer
 from fluxway.common.graph.logical_partition_binding import LogicalPartitionBinding
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 
@@ -304,7 +304,7 @@ class TestOwnerClassTransport:
         config = _compiled_class_config(_InstantiableModel, "instantiable")
 
         container = OperatorInstanceContainer()
-        caplog.set_level("DEBUG", logger="fluxway.spmd.worker.worker")
+        caplog.set_level("DEBUG", logger="fluxway.spmd_runtime.worker.worker")
 
         SPMDWorker._pre_instantiate_operators(  # type: ignore
             config, rank=0, static_args={}, instance_container=container

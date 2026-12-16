@@ -7,16 +7,18 @@ import pytest
 import ray
 
 from fluxway.common.tensor.backend import ensure_cpu_serializable
-from fluxway.rpc.protocol import (
+from fluxway.rpc import (
     AxonDataPlane,
     DataPlaneRegistry,
     PayloadDeviceClass,
     RayActorDataPlane,
-    _await_ray_object_ref,
     TransportFrameEnvelope,
+)
+from fluxway.rpc.contracts import (
     payload_device_class,
     validate_payload_iov_device_class,
 )
+from fluxway.rpc.transports.ray.base import _await_ray_object_ref
 from fluxway.transport.manifest import (
     FrameFlag,
     PayloadRole,
@@ -435,30 +437,28 @@ async def test_ray_actor_data_plane_object_store_threshold_and_roundtrip(
     monkeypatch, ray_reply
 ):
     from fluxway.common.tensor.dtype import DTypeRegistry
-    from fluxway.rpc.protocol import (
+    from fluxway.rpc import (
         DataPlaneRegistry,
         RayObjectRefSegment,
         resolve_ray_object_ref_segments,
     )
 
-    store: dict[object, np.ndarray] = {}
+    store = []
+    loop = asyncio.get_running_loop()
 
     def fake_put(arr):
         assert isinstance(arr, np.ndarray)
         assert arr.dtype == np.uint8
         assert arr.ndim == 1
-        ref = object()
+        ref = loop.create_future()
         stored = arr.copy()
         stored.setflags(write=False)
-        store[ref] = stored
+        ref.set_result(stored)
+        store.append(ref)
         return ref
 
     def fake_get(ref_or_refs):
-        if isinstance(ref_or_refs, list):
-            return [store[r] for r in ref_or_refs]
-        if ref_or_refs in store:
-            return store[ref_or_refs]
-        return True
+        pytest.fail("Plasma resolution must await ObjectRefs directly")
 
     received_frames: list[tuple[TransportFrameEnvelope, ...]] = []
 
@@ -607,7 +607,7 @@ async def test_axon_data_plane_cuda_contiguity_stream_sync_and_pinning(monkeypat
 
     # 2. Contiguous CUDA payload records stream event on handle and stays pinned
     stream = _FakeCudaStream()
-    monkeypatch.setattr("fluxway.rpc.protocol.torch_cuda_stream", lambda _: stream)
+    monkeypatch.setattr("fluxway.rpc.primitives.torch_cuda_stream", lambda _: stream)
     contig = _FakeCudaPayload()
     handle.weak_payload = weakref.ref(contig)
     res = await adapter.receive_transport_frames(
@@ -636,7 +636,7 @@ async def test_axon_data_plane_cuda_contiguity_stream_sync_and_pinning(monkeypat
         return True
 
     cast(Any, handle).invoke_transport_frames = delayed_invoke
-    task = asyncio.create_task(
+    task = asyncio.ensure_future(
         adapter.receive_transport_frames(
             (TransportFrameEnvelope(_make_header((contig,)), (contig,)),)
         )
@@ -653,7 +653,7 @@ async def test_axon_data_plane_cuda_contiguity_stream_sync_and_pinning(monkeypat
 
 def test_small_single_use_dlpack_segment_is_consumed_once():
     from fluxway.common.tensor.dlpack import DLPackObject
-    from fluxway.rpc.protocol import RayActorDataPlane
+    from fluxway.rpc import RayActorDataPlane
 
     source = np.arange(4, dtype=np.float32)
     payload = DLPackObject(source.__dlpack__())
@@ -704,7 +704,7 @@ async def test_axon_cancellation_preserves_cancelled_error_and_rejects_unverifia
         flags = type("_Flags", (), {"c_contiguous": True})()
 
     contig = _ContigCudaPayload()
-    task = asyncio.create_task(
+    task = asyncio.ensure_future(
         adapter.receive_transport_frames(
             (TransportFrameEnvelope(_make_header((contig,)), (contig,)),)
         )
@@ -718,11 +718,11 @@ async def test_axon_cancellation_preserves_cancelled_error_and_rejects_unverifia
 
 
 def test_estimate_payload_bytes_and_gpu_and_ocp_registry():
-    from fluxway.rpc.protocol import (
+    from fluxway.rpc import (
         DataPlaneCallable,
         RayObjectRefSegment,
-        _estimate_payload_bytes_and_gpu,
     )
+    from fluxway.rpc.primitives import estimate_payload_bytes_and_gpu
 
     class _FakeJaxGpu:
         nbytes = 64
@@ -745,7 +745,9 @@ def test_estimate_payload_bytes_and_gpu_and_ocp_registry():
         header=_make_header((np.zeros(4, dtype=np.float32),)),
         payload_segments=(seg, _FakeJaxGpu()),
     )
-    total_bytes, has_gpu = _estimate_payload_bytes_and_gpu((frame,))
+    total_bytes, has_gpu = estimate_payload_bytes_and_gpu(
+        (frame,), external_segment_types=(RayObjectRefSegment,)
+    )
     assert total_bytes == 64  # RayObjectRefSegment excluded
     assert has_gpu is True
 
@@ -757,7 +759,12 @@ def test_estimate_payload_bytes_and_gpu_and_ocp_registry():
 
         @classmethod
         def from_config(
-            cls, handle, sender_spmd_code, *, object_store_threshold_bytes=None
+            cls,
+            handle,
+            sender_spmd_code,
+            *,
+            object_store_threshold_bytes=None,
+            transport_config=None,
         ):
             return cls(
                 handle,
@@ -783,3 +790,72 @@ def test_estimate_payload_bytes_and_gpu_and_ocp_registry():
         assert dp.custom_threshold == 4096
     finally:
         DataPlaneRegistry._registry.pop("_test_custom_ocp", None)
+
+
+@pytest.mark.asyncio
+async def test_mixed_reference_resolution_deduplicates_and_preserves_order(monkeypatch):
+    from fluxway.rpc.transports.ray.resolver import UnifiedExternalSegmentResolver
+
+    resolver = UnifiedExternalSegmentResolver()
+    extracted = []
+
+    def extract_ref(segment):
+        extracted.append(segment)
+        return segment[0]
+
+    resolver.register(
+        tuple,
+        extract_ref=extract_ref,
+        decode=lambda s, v: v[s[1]],
+        native_await=True,
+    )
+    prepared = []
+    resolver.register(
+        list,
+        extract_ref=extract_ref,
+        decode=lambda s, v: v[s[1]],
+        pre_get=lambda ref, _: prepared.append(ref),
+    )
+    native = asyncio.get_running_loop().create_future()
+    native.set_result([1, 2])
+    threaded = object()
+    calls = []
+
+    def batch_get(refs):
+        calls.append(refs)
+        return [[3, 4]]
+
+    monkeypatch.setattr(ray, "get", batch_get)
+    header = _make_header((np.ones(1),))
+    frames = (
+        TransportFrameEnvelope(header, ((native, 1), [threaded, 0])),
+        TransportFrameEnvelope(header, (5,)),
+        TransportFrameEnvelope(header, ([threaded, 1], (native, 0))),
+    )
+    resolved = await resolver.resolve(frames)
+    assert [frame.payload_segments for frame in resolved] == [(2, 3), (5,), (4, 1)]
+    assert resolved[1] is frames[1]
+    assert extracted == [*frames[0].payload_segments, *frames[2].payload_segments]
+    assert calls == [[threaded]]
+    assert prepared == [threaded]
+
+
+def test_resolution_keeps_the_collected_decoder_during_registration():
+    from fluxway.rpc.transports.ray.resolver import UnifiedExternalSegmentResolver
+
+    resolver = UnifiedExternalSegmentResolver()
+    resolver.register(tuple, extract_ref=lambda s: s[0], decode=lambda s, v: v[s[1]])
+    header = _make_header((np.ones(1),))
+    frames = (TransportFrameEnvelope(header, (("ref", 0),)),)
+
+    def batch_get(refs):
+        assert refs == ["ref"]
+        resolver.register(tuple, extract_ref=lambda s: s[0], decode=lambda s, v: v[1])
+        return [[1, 2]]
+
+    assert resolver.resolve_sync(frames, batch_get=batch_get)[0].payload_segments == (
+        1,
+    )
+    assert resolver.resolve_sync(frames, batch_get=batch_get)[0].payload_segments == (
+        2,
+    )

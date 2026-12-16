@@ -5,7 +5,7 @@ from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.graph.context import OperatorInstanceContainer
 from fluxway.common.graph.spec import OperatorExecutionTrait
 from fluxway.common.tensor.transport_tensor import TransportTensor
-from fluxway.spmd.worker.operator_manager import OperatorManager
+from fluxway.spmd_runtime.worker.operator_manager import OperatorManager
 from tests.compiled_graph_fixtures import single_spmd_config
 
 

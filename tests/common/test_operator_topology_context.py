@@ -11,8 +11,8 @@ from fluxway.common.graph.context import (
 )
 from fluxway.common.graph.decorators import operator
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.spmd.worker.operator_manager import OperatorManager
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.operator_manager import OperatorManager
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.resources import ResourceProfile
 from tests.compiled_graph_fixtures import single_spmd_config
 

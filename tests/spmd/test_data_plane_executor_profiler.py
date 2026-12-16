@@ -8,15 +8,18 @@ import weakref
 import numpy as np
 import pytest
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
-from fluxway.rpc.protocol import (
+from fluxway.rpc import (
     AxonDataPlane,
     DataPlaneCallable,
     ReceiverIngressCompletion,
     TransportFrameEnvelope,
 )
-from fluxway.spmd.worker import data_plane_executor as executor_module
-from fluxway.spmd.worker.data_plane import CompiledSendPlan, CompiledSuccessorRoute
-from fluxway.spmd.worker.data_plane_executor import (
+from fluxway.spmd_runtime.worker import data_plane_executor as executor_module
+from fluxway.spmd_runtime.worker.data_plane import (
+    CompiledSendPlan,
+    CompiledSuccessorRoute,
+)
+from fluxway.spmd_runtime.worker.data_plane_executor import (
     BatchingDataPlaneExecutor,
     _TargetBatchQueue,
 )

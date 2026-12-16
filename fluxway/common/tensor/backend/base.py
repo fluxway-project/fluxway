@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 import numpy as np
@@ -12,7 +13,14 @@ from fluxway.common.coherence.types import (
     CoherenceStateTransitionError,
     UnsupportedAllocationHandoffError,
 )
-from fluxway.common.tensor.dlpack import ensure_dlpack_compatible_ndarray
+from fluxway.common.tensor.dlpack import (
+    _get_cupy_module,
+    device_str_of,
+    ensure_dlpack_compatible_ndarray,
+    normalize_device_str,
+    resolve_visible_cuda_device_index,
+)
+from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.tensor.protocol import is_transport_tensor
 
 
@@ -83,6 +91,19 @@ class TensorBackend(ABC):
     @property
     def default_device(self) -> str:
         return "cpu"
+
+    def staging_device(self, value: Any) -> str | None:
+        """Target device for transport staging; None preserves the payload's native device."""
+        del value
+        return None
+
+    def device_of(self, value: Any) -> str:
+        return device_str_of(value)
+
+    def host_scope(self) -> AbstractContextManager[None]:
+        if self.default_device != "cpu":
+            raise NotImplementedError(f"{self.name()} cannot plan on the host")
+        return nullcontext()
 
     @abstractmethod
     def name(self) -> str:
@@ -176,18 +197,6 @@ class TensorBackend(ABC):
             return tuple(self.asarray_tree(v, copy=copy, device=device) for v in tree)
         return self.asarray(tree, copy=copy, device=device)
 
-    def asarray_with_lease(
-        self, value: Any, *, copy: bool | None = None, device: str | None = None
-    ) -> tuple[Any, Any | None]:
-        if not is_transport_tensor(value):
-            return self.asarray(value, copy=copy, device=device), None
-        lease = value.acquire_consumer_lease()
-        try:
-            return self.asarray(value, copy=copy, device=device), lease
-        except BaseException:
-            lease.cancel()
-            raise
-
     @abstractmethod
     def tensor(self, data: Any, dtype: Any = None, device: str | None = None) -> Any:
         pass
@@ -254,7 +263,7 @@ class TensorBackend(ABC):
         pass
 
     @abstractmethod
-    def shape(self, tensor: Any) -> Any:
+    def shape(self, tensor: Any) -> tuple[int, ...]:
         pass
 
     @abstractmethod
@@ -331,16 +340,6 @@ class TensorBackend(ABC):
         pass
 
     @abstractmethod
-    def unique_consecutive(
-        self, x: Any, return_inverse: bool = False, return_counts: bool = False
-    ) -> Any:
-        """
-        Returns unique elements that are consecutive.
-        Similar to torch.unique_consecutive.
-        """
-        pass
-
-    @abstractmethod
     def unique(
         self,
         x: Any,
@@ -395,54 +394,8 @@ class TensorBackend(ABC):
         pass
 
     @abstractmethod
-    def dynamic_slice_in_dim(self, x: Any, start: Any, size: int, axis: int = 0) -> Any:
-        """Slice x along a specific axis starting at `start` with length `size`."""
-        pass
-
-    @abstractmethod
-    def dynamic_slice_update(self, x: Any, update: Any, start: Any) -> Any:
-        """Update x starting at `start` with `update`. Returns updated tensor."""
-        pass
-
-    @abstractmethod
     def bincount(self, x: Any, weights: Any | None = None, minlength: int = 0) -> Any:
         """Count occurrences of each value in array of non-negative ints."""
-        pass
-
-    @abstractmethod
-    def vmap(self, fun: Any, in_axes: Any = 0, out_axes: Any = 0) -> Any:
-        """Vectorizing map."""
-        pass
-
-    @abstractmethod
-    def tree_map(self, fun: Any, tree: Any) -> Any:
-        """Maps fun over pytree leaves."""
-        pass
-
-    @abstractmethod
-    def tree_flatten(self, tree: Any) -> tuple[list[Any], Any]:
-        """Flatten a pytree into (leaves_list, treedef)."""
-        pass
-
-    @abstractmethod
-    def tile(self, x: Any, dims: tuple[int, ...]) -> Any:
-        """Constructs a new tensor by repeating input."""
-        pass
-
-    @abstractmethod
-    def scan(self, f: Any, init: Any, xs: Any, length: int | None = None) -> Any:
-        """
-        Scans a function over leading array axes while carrying along state.
-
-        Args:
-            f: Function of the form (carry, x) -> (carry, y)
-            init: Initial carry value
-            xs: Input arrays to scan over
-            length: Optional length of scan (if xs is None)
-
-        Returns:
-            (final_carry, stacked_outputs)
-        """
         pass
 
     @abstractmethod
@@ -467,3 +420,74 @@ class TensorBackend(ABC):
 
     def get_contiguous_view(self, tensor: Any, offset: int, count: int) -> Any:
         return tensor[offset : offset + count]
+
+
+def normalize_backend_family(backend_name: str) -> str:
+    """Normalize backend names (e.g. 'hybrid_cpu_only', 'hybrid_gpu_avail') to family."""
+    lower = backend_name.strip().lower()
+    if lower in ("torch", "pytorch"):
+        return "torch"
+    if lower == "jax":
+        return "jax"
+    if (
+        lower == "hybrid"
+        or lower.startswith("hybrid_")
+        or lower in ("cupy", "numba", "numba_cpu")
+    ):
+        return "hybrid"
+    raise ValueError(f"Unsupported backend_name {backend_name!r}.")
+
+
+def target_domain_for_backend(backend_name: str, device_str: str) -> str:
+    """Resolve mutable staging buffer domain ('torch', 'cupy', or 'numpy') for a backend/device."""
+    is_cuda = normalize_device_str(device_str).startswith("cuda")
+    family = normalize_backend_family(backend_name)
+    if family == "torch" or (family == "jax" and is_cuda):
+        return "torch"
+    if family == "hybrid" and is_cuda:
+        return "cupy"
+    return "numpy"
+
+
+def allocate_mutable_buffer(
+    shape: tuple[int, ...],
+    dtype: Any,
+    *,
+    zero_init: bool,
+    device_str: str,
+    backend_name: str,
+) -> Any:
+    """Layer-0 SSOT allocating a writable contiguous staging buffer for any backend/device."""
+    spec = DTypeRegistry.resolve(dtype)
+    normalized_dev = normalize_device_str(device_str)
+    domain = target_domain_for_backend(backend_name, normalized_dev)
+    if domain == "torch":
+        import torch
+
+        torch_dtype = DTypeRegistry.to_torch_dtype(spec, torch)
+        resolved_dev = (
+            f"cuda:{resolve_visible_cuda_device_index(normalized_dev)}"
+            if normalized_dev.startswith("cuda")
+            else "cpu"
+        )
+        return (
+            torch.zeros(shape, dtype=torch_dtype, device=resolved_dev)
+            if zero_init
+            else torch.empty(shape, dtype=torch_dtype, device=resolved_dev)
+        )
+    if domain == "cupy":
+        cupy = _get_cupy_module()
+        if cupy is None:
+            raise RuntimeError("CuPy staging buffer allocation requires CuPy.")
+        dev_idx = resolve_visible_cuda_device_index(normalized_dev)
+        with cupy.cuda.Device(dev_idx):
+            return (
+                cupy.zeros(shape, dtype=spec.numpy_dtype)
+                if zero_init
+                else cupy.empty(shape, dtype=spec.numpy_dtype)
+            )
+    return (
+        np.zeros(shape, dtype=spec.numpy_dtype)
+        if zero_init
+        else np.empty(shape, dtype=spec.numpy_dtype)
+    )

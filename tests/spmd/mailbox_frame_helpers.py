@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 from fluxway.transport.manifest import (
     PayloadRole,
     TensorEntryKind,

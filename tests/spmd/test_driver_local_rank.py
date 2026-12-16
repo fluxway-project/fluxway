@@ -3,7 +3,7 @@ from fluxway.common.graph.config import SPMDConfig
 from fluxway import OperatorSpec
 from fluxway.common.graph import compile_graph
 from fluxway.common.runtime.worker_env import WorkerEnvMode
-from fluxway.spmd.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.driver.driver import SPMDDriver
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 import pytest
 
@@ -126,7 +126,7 @@ async def test_start_workers_queries_node_ids_before_setup(monkeypatch):
             return next(worker_iter)
 
     monkeypatch.setattr(
-        "fluxway.spmd.driver.executor.ray_executor.SPMDWorker",
+        "fluxway.spmd_runtime.driver.executor.ray_executor.SPMDWorker",
         _FakeActorClass(),
     )
     await driver.executor.start_workers(driver.spmd_id, None, driver.controller_handle)
@@ -166,7 +166,7 @@ async def test_start_workers_queries_node_ids_before_setup(monkeypatch):
             return next(compat_iter)
 
     monkeypatch.setattr(
-        "fluxway.spmd.driver.executor.ray_executor.SPMDWorker",
+        "fluxway.spmd_runtime.driver.executor.ray_executor.SPMDWorker",
         _CompatActorClass(),
     )
     await driver_compat.executor.start_workers(
@@ -212,7 +212,7 @@ async def test_start_workers_queries_node_ids_before_setup(monkeypatch):
 
 
 def test_worker_find_free_port_real():
-    from fluxway.spmd.worker.worker import SPMDWorker
+    from fluxway.spmd_runtime.worker.worker import SPMDWorker
 
     cls = getattr(SPMDWorker, "__ray_metadata__", None)
     worker_cls = cls.modified_class if cls else SPMDWorker
@@ -234,7 +234,7 @@ def occupied_port():
 
 def test_worker_find_free_port_candidate_iteration(monkeypatch, occupied_port):
     import socket
-    from fluxway.spmd.worker.worker import SPMDWorker
+    from fluxway.spmd_runtime.worker.worker import SPMDWorker
 
     cls = getattr(SPMDWorker, "__ray_metadata__", None)
     worker_cls = cls.modified_class if cls else SPMDWorker
@@ -252,7 +252,7 @@ def test_worker_find_free_port_candidate_iteration(monkeypatch, occupied_port):
 
 def test_worker_find_free_port_all_fail_raises(monkeypatch, occupied_port):
     import socket
-    from fluxway.spmd.worker.worker import SPMDWorker
+    from fluxway.spmd_runtime.worker.worker import SPMDWorker
 
     cls = getattr(SPMDWorker, "__ray_metadata__", None)
     worker_cls = cls.modified_class if cls else SPMDWorker

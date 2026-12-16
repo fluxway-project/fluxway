@@ -15,10 +15,10 @@ from fluxway.common.types import (
     WorkerHeartbeat,
     WorkerStatus,
 )
-from fluxway.spmd.worker.checkpoint_activity import CheckpointActivity
-from fluxway.spmd.worker.lifecycle import WorkerExecutionLifecycle, WorkerPhase
-from fluxway.spmd.worker.source_scope import SourceExecutionScope
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.checkpoint_activity import CheckpointActivity
+from fluxway.spmd_runtime.worker.lifecycle import WorkerExecutionLifecycle, WorkerPhase
+from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.control_plane.errors import ExecutionFailedError
 from tests.control_plane.test_execution_lifecycle import harness
 from tests.spmd.test_driver_failure_channel import _driver
@@ -310,7 +310,8 @@ async def test_terminal_notification_failure_cannot_publish_success():
         await controller.state_machine.wait_until_terminal(1) is ControllerState.FAILED
     )
     with pytest.raises(ExecutionFailedError, match="terminal observer failed"):
-        await controller.stop()
+        await controller.wait_for_completion()
+    await controller.stop()
 
 
 @pytest.mark.asyncio

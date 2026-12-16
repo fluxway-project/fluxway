@@ -61,13 +61,13 @@ from fluxway.profiler.snapshots import merge_profiler_snapshots
 from fluxway.profiler.filtering import filter_steady_state_records
 from fluxway.profiler.filtering import StepFilter
 from fluxway.control_plane.controller import ControllerActor
-from fluxway.rpc.protocol import DataPlaneCallable, ReceiverIngressCompletion
-from fluxway.rpc.protocol import TransportFrameEnvelope
+from fluxway.rpc import DataPlaneCallable, ReceiverIngressCompletion
+from fluxway.rpc import TransportFrameEnvelope
 from tests.compiled_graph_fixtures import compiled_spmd_spec
-from fluxway.spmd.worker.mailbox import WorkerMailbox
-from fluxway.spmd.worker.local_plan import LocalStepContext, LocalStepPlan
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
-from fluxway.spmd.worker.user_callable_executor import (
+from fluxway.spmd_runtime.worker.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.local_plan import LocalStepContext, LocalStepPlan
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.user_callable_executor import (
     USER_CALLABLE_DEFAULT_OPERATOR_LANE,
     SPMDObjectScope,
     UserCallableExecutor,
@@ -849,7 +849,7 @@ def test_perfetto_writer_dependency_contract(tmp_path):
         clock_source=1,
     )
     if importlib.util.find_spec("perfetto") is None:
-        with pytest.raises(ImportError, match="perfetto==0.57.1"):
+        with pytest.raises(ImportError, match="optional dependency.*perfetto"):
             PerfettoTraceWriter()
         return
 
@@ -868,7 +868,6 @@ def test_perfetto_writer_dependency_contract(tmp_path):
 async def test_perfetto_writer_decodes_interned_debug_annotations(tmp_path):
     if importlib.util.find_spec("perfetto") is None:
         pytest.skip("perfetto is not installed")
-    # pyrefly: ignore [missing-import]
     from perfetto.protos.perfetto.trace import perfetto_trace_pb2 as proto
 
     recorder = TraceRecorder(
@@ -954,7 +953,6 @@ async def test_perfetto_writer_assigns_overlapping_slices_to_lanes(
 ):
     if importlib.util.find_spec("perfetto") is None:
         pytest.skip("perfetto is not installed")
-    # pyrefly: ignore [missing-import]
     from perfetto.protos.perfetto.trace import perfetto_trace_pb2 as proto
 
     recorder = TraceRecorder(
@@ -1033,7 +1031,6 @@ async def test_perfetto_writer_assigns_overlapping_slices_to_lanes(
 def test_perfetto_writer_expands_user_profiler_attrs(tmp_path):
     if importlib.util.find_spec("perfetto") is None:
         pytest.skip("perfetto is not installed")
-    # pyrefly: ignore [missing-import]
     from perfetto.protos.perfetto.trace import perfetto_trace_pb2 as proto
 
     recorder = TraceRecorder(
@@ -1204,7 +1201,7 @@ async def test_driver_checkpoint_spans_record_canonical_checkpoint_id():
 async def test_best_effort_preserves_live_peer_when_worker_times_out():
     from types import SimpleNamespace as NS
     from fluxway.control_plane.controller import ControllerActor
-    from fluxway.spmd.driver.executor.ray_executor import RayWorkerExecutor
+    from fluxway.spmd_runtime.driver.executor.ray_executor import RayWorkerExecutor
 
     def worker(delay):
         return NS(

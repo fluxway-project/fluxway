@@ -11,8 +11,8 @@ from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.graph.policy import ArgumentType
 from fluxway.profiler.record import TraceArena
 from fluxway.profiler.recorder import TraceRecorder
-from fluxway.spmd.worker.worker import SPMDWorker
-import fluxway.spmd.worker.runtime as worker_runtime
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
+import fluxway.spmd_runtime.worker.runtime as worker_runtime
 from tests.compiled_graph_fixtures import single_spmd_config
 
 

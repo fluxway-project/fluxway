@@ -1,15 +1,15 @@
 import numpy as np
 from typing import Any
 
-from fluxway.common.graph.decorators import (
-    spmd_source,
+from fluxway import (
+    AsyncPolicy,
+    ResourceProfile,
     operator,
     requires_worker_process,
+    spmd_source,
 )
-from fluxway.common.graph.policy import AsyncPolicy
 from fluxway.example.recommendation.source_adapter import RecommendationSourceDescriptor
 from fluxway.reader import BaseReader
-from fluxway import ResourceProfile
 from .data_types import UserBatch, ActiveFeatures, PassiveFeatures, LabelFeatures
 
 

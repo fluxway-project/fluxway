@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import contextlib
 
-from fluxway.common.tensor.backend.base import TensorBackend
+from fluxway.common.tensor.backend.base import (
+    TensorBackend,
+    allocate_mutable_buffer,
+    normalize_backend_family,
+    target_domain_for_backend,
+)
 from fluxway.common.tensor.backend.hybrid import HybridBackend
 from fluxway.common.tensor.backend.jax import JAXViewWrapper, JaxBackend
 from fluxway.common.tensor.backend.torch import TorchBackend
@@ -75,14 +80,17 @@ __all__ = [
     "JaxBackend",
     "TensorBackend",
     "TorchBackend",
+    "allocate_mutable_buffer",
     "as_native_zerocopy",
     "ensure_cpu_serializable",
     "ensure_dlpack_compatible_ndarray",
     "force_writable",
     "get_backend",
+    "normalize_backend_family",
     "prepare_cpu_view_for_object_store",
     "prepare_dlpack_input",
     "set_backend",
     "set_hybrid_device",
+    "target_domain_for_backend",
     "use_backend",
 ]

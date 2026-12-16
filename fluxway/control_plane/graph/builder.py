@@ -13,7 +13,7 @@ Usage:
 """
 
 import copy
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -105,6 +105,8 @@ class Builder:
         resource_override = kwargs.pop("resource_profile", None)
         runtime_env_override = kwargs.pop("runtime_env", None)
         worker_env_mode_override = kwargs.pop("worker_env_mode", None)
+        transport_type_override = kwargs.pop("transport_type", None)
+        transport_options_override = kwargs.pop("transport_options", None)
         ray_object_store_threshold_override = kwargs.pop(
             "data_plane_ray_object_store_threshold_bytes", None
         )
@@ -143,6 +145,27 @@ class Builder:
             spmd_config.worker_env_mode = coerce_worker_env_mode(
                 worker_env_mode_override
             )
+        if transport_type_override is not None:
+            if (
+                not isinstance(transport_type_override, str)
+                or not transport_type_override.strip()
+            ):
+                raise ValueError(
+                    f"transport_type must be a non-empty string, got {transport_type_override!r}."
+                )
+            if (
+                transport_type_override != spmd_config.transport_type
+                and transport_options_override is None
+            ):
+                spmd_config.transport_options = {}
+            spmd_config.transport_type = transport_type_override
+        if transport_options_override is not None:
+            if not isinstance(transport_options_override, Mapping):
+                raise TypeError(
+                    "transport_options must be a mapping, "
+                    f"got {type(transport_options_override).__name__}."
+                )
+            spmd_config.transport_options = dict(transport_options_override)
         if ray_object_store_threshold_override is not None:
             spmd_config.data_plane_ray_object_store_threshold_bytes = (
                 validate_ray_object_store_threshold_bytes(
@@ -165,11 +188,7 @@ class Builder:
                         continue
                     for k, v in sharding.items():
                         required_axes = []
-                        if isinstance(v, dict):
-                            required_axes = v.get("axis", [])
-                            if isinstance(required_axes, str):
-                                required_axes = [required_axes]
-                        elif isinstance(v, ShardingSpec) and isinstance(
+                        if isinstance(v, ShardingSpec) and isinstance(
                             v.routing, AlgebraicRouting
                         ):
                             required_axes = [
@@ -261,7 +280,12 @@ class Builder:
         reader_cls = reader_class or GrainReader
 
         # Establish parallel execution mesh BEFORE adding node
-        if mesh_shape and mesh_axis_names:
+        if (mesh_shape is None) != (mesh_axis_names is None):
+            raise ValueError(
+                f"add_reader({name!r}) requires both mesh_shape and mesh_axis_names "
+                "when specifying a custom mesh."
+            )
+        if mesh_shape is not None and mesh_axis_names is not None:
             reader_mesh = DeviceMesh(
                 device_shape=mesh_shape, axis_names=mesh_axis_names
             )
@@ -605,13 +629,13 @@ class Builder:
 
         # Positional mapping if both endpoints were explicitly specified and their structures match
         if (
-            not tensor_map
-            and (source_output is None and target_input is None)
+            source_output is None
+            and target_input is None
             and explicit_source
             and explicit_target
         ):
             if len(effective_src_names) == len(effective_dst_names):
-                for s, d in zip(effective_src_names, effective_dst_names, strict=True):  # type: ignore
+                for s, d in zip(effective_src_names, effective_dst_names, strict=True):
                     tensor_map[s] = d
             else:
                 raise ValueError(
@@ -621,26 +645,16 @@ class Builder:
                     f"  Target has {len(effective_dst_names)} fields: {effective_dst_names}\n"
                     f"  Fix: Ensure the data structures are identical or extract specific fields."
                 )
-        # Simple 1-to-1 explicit mapping of primitive names
-        elif not tensor_map and source_output and target_input:
+        elif source_output and target_input:
             tensor_map[source_output] = target_input
-        elif not tensor_map and source_output:
+        elif source_output:
             tensor_map[source_output] = source_output
-        elif not tensor_map and target_input:
+        elif target_input:
             tensor_map[target_input] = target_input
-        elif not tensor_map:
-            # Fallback: Intersection (Map fields with matching names)
+        else:
             common = [n for n in effective_src_names if n in effective_dst_names]
             for n in common:
                 tensor_map[n] = n
-
-        # 1-to-1 fallback for single-tensor streams if still no map
-        if (
-            not tensor_map
-            and len(effective_src_names) == 1
-            and len(effective_dst_names) == 1
-        ):
-            tensor_map[effective_src_names[0]] = effective_dst_names[0]
 
         if not tensor_map and (effective_src_names and effective_dst_names):
             raise ValueError(
@@ -764,15 +778,3 @@ class Builder:
         self._spmd_classes.clear()
         self._edges.clear()
         return self
-
-    def get_spmd_class(self, node_name: str) -> type | None:
-        """
-        Get the SPMD class associated with a node.
-
-        Args:
-            node_name: Name of the node
-
-        Returns:
-            The SPMD class or None if not found
-        """
-        return self._spmd_classes.get(node_name)

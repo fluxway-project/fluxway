@@ -19,7 +19,7 @@ from fluxway.common.coherence import (
     GrantRejected,
     TransitionStatus,
 )
-from fluxway.spmd.worker.coherence_runtime import CoherenceAdmissionRuntime
+from fluxway.spmd_runtime.worker.coherence_runtime import CoherenceAdmissionRuntime
 
 
 def _entry(directory: CoherenceDirectory, key: CoherenceSubject, epoch: int):

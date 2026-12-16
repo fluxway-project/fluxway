@@ -15,6 +15,7 @@ from fluxway.common.types import (
 )
 from fluxway.common.types.drain import DrainAdmission
 from fluxway.common.core.logging import get_logger
+from fluxway.common.runtime.async_utils import consume_task_exception
 from fluxway.common.runtime.effect_scheduler import (
     BoundedLifecycleEffectScheduler,
     LifecycleEffectSubmission,
@@ -81,8 +82,7 @@ class ExecutionLifecycle:
             if result.error is not None:
                 raise result.error
         except Exception as error:
-            if state not in (ControllerState.COMPLETED, ControllerState.FAILED):
-                await self.fail(error, state.name)
+            await self.fail(error, state.name)
             raise
 
     async def _enter_state(self, state: ControllerState) -> None:
@@ -236,7 +236,9 @@ class ExecutionLifecycle:
             DrainEvent(DrainEventKind.SNAPSHOT_BEGIN, target)
         )
         if controller._checkpointer is not None and target != boundary.committed_cut:
-            controller._checkpoint_task = asyncio.create_task(self.checkpoint(target))
+            task = asyncio.create_task(self.checkpoint(target))
+            task.add_done_callback(consume_task_exception)
+            controller._checkpoint_task = task
         else:
             await self.commit(target)
 
@@ -330,8 +332,7 @@ class ExecutionLifecycle:
 
     def _operation_finished(self, operation: asyncio.Task[None]) -> None:
         self._operations.remove(operation)
-        if not operation.cancelled():
-            operation.exception()
+        consume_task_exception(operation)
 
     def begin_terminal_cleanup(self, state: ControllerState) -> None:
         if state not in (
@@ -348,12 +349,31 @@ class ExecutionLifecycle:
 
     async def cancel(self) -> None:
         machine = self._controller.state_machine
-        if self._terminal_cleanup is None and not machine.is_completed():
-            await self.transition(ControllerEvent.CANCEL)
+        cancelling = not machine.is_completed() and (
+            self._terminal_cleanup is None
+            or machine.state is ControllerState.CANCELLING
+        )
+        if cancelling and self._terminal_cleanup is None:
+            accepted = await machine.trigger_event(ControllerEvent.CANCEL)
+            if not accepted:
+                if not (
+                    machine.is_completed()
+                    or self._terminal_cleanup is not None
+                    or machine.state
+                    in (
+                        ControllerState.COMPLETING,
+                        ControllerState.FAILING,
+                        ControllerState.CANCELLING,
+                    )
+                ):
+                    raise RuntimeError(
+                        f"execution lifecycle rejected {ControllerEvent.CANCEL}"
+                    )
+                cancelling = machine.state is ControllerState.CANCELLING
         if self._terminal_cleanup is not None:
             await asyncio.shield(self._terminal_cleanup)
-        if machine.state is ControllerState.FAILED:
-            await self._controller._wait_for_completion_unprofiled(None)
+        if cancelling and machine.state is ControllerState.FAILED:
+            raise ExecutionFailedError(machine.get_failures())
 
     async def _run_terminal_cleanup(self, state: ControllerState) -> None:
         controller = self._controller
@@ -405,29 +425,31 @@ class ExecutionLifecycle:
             await controller._notify_control_plane_components(outcome)
         except Exception as error:
             errors.append(error)
-        if errors:
-            error = (
-                errors[0]
-                if len(errors) == 1
-                else ExceptionGroup("terminal cleanup failed", errors)
-            )
+        try:
+            if errors:
+                error = (
+                    errors[0]
+                    if len(errors) == 1
+                    else ExceptionGroup("terminal cleanup failed", errors)
+                )
+                await controller.state_machine.trigger_event(
+                    ControllerEvent.CLEANUP_FAILED,
+                    failure=ExecutionFailure.from_exception(
+                        spmd_id="controller",
+                        rank=None,
+                        phase="CONTROLLER_CLEANUP",
+                        exception=error,
+                    ),
+                )
+                return
             await controller.state_machine.trigger_event(
-                ControllerEvent.CLEANUP_FAILED,
-                failure=ExecutionFailure.from_exception(
-                    spmd_id="controller",
-                    rank=None,
-                    phase="CONTROLLER_CLEANUP",
-                    exception=error,
-                ),
+                ControllerEvent.CLEANUP_FINISHED
             )
+        finally:
             await self._effects.close()
-            return
-        await controller.state_machine.trigger_event(ControllerEvent.CLEANUP_FINISHED)
-        await self._effects.close()
 
     def _terminal_cleanup_finished(self, cleanup: asyncio.Task[None]) -> None:
-        if not cleanup.cancelled():
-            cleanup.exception()
+        consume_task_exception(cleanup)
 
     async def fanout(
         self, method: Literal["activate_execution", "start_source_operators", "resume"]

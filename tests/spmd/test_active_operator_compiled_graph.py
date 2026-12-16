@@ -10,7 +10,7 @@ from fluxway.common.graph import (
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import AsyncStepConfig, Graph, Node, SPMDConfig
 from fluxway.control_plane.async_manager.manager import AsyncStepManager
-from fluxway.spmd.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.driver.driver import SPMDDriver
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 

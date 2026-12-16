@@ -6,7 +6,7 @@ import pytest
 
 from fluxway.common.graph.context import OperatorContext, operator_context
 from fluxway.reader.base_reader import BaseReader
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
 
 
 @pytest.mark.asyncio

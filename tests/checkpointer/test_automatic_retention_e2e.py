@@ -21,7 +21,7 @@ from fluxway.control_plane.checkpointer.component import (
 from fluxway.control_plane.checkpointer.checkpoint import FluxwayCheckpointer
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
 from fluxway.control_plane.checkpointer import WorkerLocalCheckpointComponent
-from fluxway.spmd.worker.checkpoint import WorkerCheckpointCoordinator
+from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
 
 
 class _Owner:

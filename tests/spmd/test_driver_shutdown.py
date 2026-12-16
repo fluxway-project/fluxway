@@ -7,8 +7,8 @@ from fluxway import OperatorSpec
 from fluxway.common.graph import compile_graph
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import SPMDConfig, DriverEvent
-from fluxway.spmd.driver.driver import SPMDDriver
-from fluxway.spmd.driver.executor import ray_executor
+from fluxway.spmd_runtime.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.driver.executor import ray_executor
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 

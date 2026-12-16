@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import enum
 import functools
+import heapq
 import operator
 import inspect
 import logging
@@ -13,11 +14,13 @@ from collections.abc import Callable, Mapping
 from pydantic import (
     ConfigDict,
     Field,
+    PrivateAttr,
     field_validator,
     model_validator,
 )
 
 from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.tensor.index_descriptor import (
     IndexDescriptor,
@@ -44,15 +47,6 @@ class RoutingParadigm(enum.StrEnum):
 
     STATIC = "static"
     DYNAMIC = "dynamic"
-
-
-class ScalarReduceOp(enum.StrEnum):
-    """Reduction operations for scalar replication."""
-
-    SUM = "sum"
-    MEAN = "mean"
-    MIN = "min"
-    MAX = "max"
 
 
 # ============================================================
@@ -173,6 +167,7 @@ class PartitionSpec(FluxwayBaseSchema):
     model_config = ConfigDict(frozen=True)
 
     specs: tuple[str | tuple[str, ...] | None, ...] = Field(default_factory=tuple)
+    _partitions_cache: dict[int, tuple[str, ...]] = PrivateAttr(default_factory=dict)
 
     def __init__(
         self,
@@ -185,20 +180,21 @@ class PartitionSpec(FluxwayBaseSchema):
             super().__init__(**data)
             return
         if len(specs) == 1 and isinstance(specs[0], list | tuple) and not specs[0]:
-            super().__init__(specs=())  # type: ignore
+            normalized: tuple[str | tuple[str, ...] | None, ...] = ()
         else:
-            super().__init__(specs=specs)  # type: ignore
+            normalized = specs
+        super().__init__(specs=normalized)
 
-    @property
-    def partitions(self) -> dict[int, tuple[str, ...]]:
+    def model_post_init(self, __context: Any) -> None:
         result: dict[int, tuple[str, ...]] = {}
         for i, s in enumerate(self.specs):
             if s is not None:
-                if isinstance(s, str):
-                    result[i] = (s,)
-                else:
-                    result[i] = tuple(x for x in s)
-        return result
+                result[i] = (s,) if isinstance(s, str) else tuple(s)
+        self._partitions_cache = result
+
+    @property
+    def partitions(self) -> dict[int, tuple[str, ...]]:
+        return self._partitions_cache
 
     def __repr__(self) -> str:
         return f"P({', '.join(repr(s) for s in self.specs)})"
@@ -213,6 +209,93 @@ P = PartitionSpec
 # ============================================================
 # PartitionStrategy — Composable Algebraic Mappings
 # ============================================================
+
+
+@dataclass(frozen=True, slots=True)
+class LocalSlotProjection:
+    owned_mask: Any
+    local_slots: Any
+    shard_extent: int
+
+
+@dataclass(frozen=True, slots=True)
+class ContiguousTargetSlice:
+    dim: int
+    local_start: int
+    local_end: int
+    target_extent: int
+    target_shape: tuple[int, ...]
+    slice_shape: tuple[int, ...]
+
+    @property
+    def length(self) -> int:
+        return self.local_end - self.local_start
+
+
+def ceil_chunk_size(dim_size: int, num_workers: int) -> int:
+    worker_count = _require_positive_worker_count(num_workers)
+    if dim_size < 0:
+        raise ValueError(f"dim_size must be non-negative; got {dim_size}")
+    return max((dim_size + worker_count - 1) // worker_count, 1)
+
+
+def chunk_bounds(rank: int, world_size: int, dim_size: int) -> tuple[int, int]:
+    worker_count = _require_positive_worker_count(world_size)
+    if rank < 0 or rank >= worker_count:
+        raise ValueError(f"rank {rank} out of bounds for world_size={worker_count}")
+    if dim_size < 0:
+        raise ValueError(f"dim_size must be non-negative; got {dim_size}")
+    chunk_size = ceil_chunk_size(dim_size, worker_count)
+    start = min(rank * chunk_size, dim_size)
+    end = min(start + chunk_size, dim_size)
+    return start, end
+
+
+def _require_integer_coordinates(values: Any, backend: Any) -> None:
+    dtype = backend.dtype(values)
+    if not DTypeRegistry.resolve(dtype).is_integer:
+        raise TypeError(f"Static coordinates require an integer dtype, got {dtype}.")
+
+
+def _local_slots(values: Any, extent: int, backend: Any) -> Any:
+    if extent - 1 <= DTypeRegistry.max_integer_sentinel(backend.int32()):
+        return backend.cast(values, backend.int32())
+    if extent - 1 > DTypeRegistry.max_integer_sentinel(backend.resolve_dtype("int64")):
+        raise OverflowError(
+            f"Local extent {extent} exceeds 64-bit signed slot index maximum."
+        )
+    slots = backend.cast(values, backend.resolve_dtype("int64"))
+    if DTypeRegistry.resolve(backend.dtype(slots)).bits < 64:
+        raise OverflowError(f"Local extent {extent} requires 64-bit slot indices.")
+    return slots
+
+
+def _validate_global_coordinates(
+    global_indices: Any,
+    *,
+    dim_size: int,
+    backend: Any,
+    dim: int | None = None,
+) -> None:
+    if dim_size < 0:
+        raise ValueError(f"dim_size must be non-negative; got {dim_size}")
+    _require_integer_coordinates(global_indices, backend)
+    shape = backend.shape(global_indices)
+    if len(shape) != 1:
+        raise ValueError(
+            f"global_indices must be 1-D for local slot projection; got shape={shape}."
+        )
+    if int(shape[0]) == 0:
+        return
+    invalid_mask = (global_indices < 0) | (global_indices >= dim_size)
+    if int(backend.item(backend.sum(backend.cast(invalid_mask, backend.int32())))) > 0:
+        min_idx = int(backend.item(backend.min(global_indices)))
+        max_idx = int(backend.item(backend.max(global_indices)))
+        dim_label = "" if dim is None else f" on dim={dim}"
+        raise ValueError(
+            f"[Fluxway Coordinate Error] Global coordinates{dim_label} out of "
+            f"bounds for global extent {dim_size}: min={min_idx}, max={max_idx}."
+        )
 
 
 class PartitionStrategy(FluxwayBaseSchema):
@@ -264,16 +347,6 @@ class PartitionStrategy(FluxwayBaseSchema):
     def name(self) -> str:
         return self.__class__.__name__
 
-    def deduce_ranks(
-        self,
-        indices: Any,
-        dim_size: int,
-        num_workers: int,
-        index_desc: IndexDescriptor | None = None,
-    ) -> Any:
-        """Determines rank assignments for given indices."""
-        return self(indices, dim_size, num_workers, index_desc)
-
     def ranks_for_indices_spec(
         self,
         spec: IndicesSpec,
@@ -286,17 +359,48 @@ class PartitionStrategy(FluxwayBaseSchema):
             f"{type(spec).__name__}; implicit materialization is forbidden."
         )
 
-    def get_index_bounds(
+    def plan_indices_spec(
         self,
+        spec: IndicesSpec,
+        dim_size: int,
+        num_workers: int,
+        index_desc: IndexDescriptor | None = None,
+    ) -> tuple[Any, Any, Any | None]:
+        ranks, valid = self.ranks_for_indices_spec(
+            spec, dim_size, num_workers, index_desc=index_desc
+        )
+        return ranks, valid, None
+
+    def shard_extent(self, rank: int, world_size: int, dim_size: int) -> int:
+        raise NotImplementedError(
+            f"{self.name} does not implement closed-form shard_extent."
+        )
+
+    def shard_bounds(
+        self, rank: int, world_size: int, dim_size: int
+    ) -> tuple[int, int]:
+        raise ValueError(
+            f"{self.name} does not form a contiguous index interval; "
+            "use project_global_to_local() instead."
+        )
+
+    def project_global_to_local(
+        self,
+        global_indices: Any,
         rank: int,
         world_size: int,
         dim_size: int,
-        index_desc: IndexDescriptor | None = None,
-    ) -> tuple[int | None, int | None]:
-        """Returns (start, end) bounds of the global indices held by this rank.
-        Default: covers the entire [0, dim_size).
-        """
-        return 0, dim_size
+        *,
+        _validated: bool = False,
+    ) -> LocalSlotProjection:
+        del _validated
+        if self.routing_paradigm is not RoutingParadigm.STATIC:
+            raise TypeError(
+                f"{self.name} is content-addressable and has no static local slot projection."
+            )
+        raise NotImplementedError(
+            f"{self.name} must implement project_global_to_local() for static slot assembly."
+        )
 
     def intersects(
         self,
@@ -325,13 +429,18 @@ class ChunkPartition(PartitionStrategy):
 
     def __call__(self, indices, dim_size, num_workers, index_desc=None):
         backend = get_backend()
-        chunk_size = max((dim_size + num_workers - 1) // num_workers, 1)
-        ranks = indices // chunk_size
-        return backend.where(
-            ranks >= num_workers,
-            backend.full(backend.shape(ranks), num_workers - 1, dtype=backend.int32()),
-            ranks,
-        )
+        chunk_size = ceil_chunk_size(dim_size, num_workers)
+        return backend.cast(backend.floor_divide(indices, chunk_size), backend.int32())
+
+    def plan_indices_spec(
+        self,
+        spec: IndicesSpec,
+        dim_size: int,
+        num_workers: int,
+        index_desc: IndexDescriptor | None = None,
+    ) -> tuple[Any, Any, Any]:
+        backend = get_backend()
+        return _chunk_plan_indices_spec(spec, dim_size, num_workers, backend)
 
     def ranks_for_indices_spec(
         self,
@@ -340,17 +449,59 @@ class ChunkPartition(PartitionStrategy):
         num_workers: int,
         index_desc: IndexDescriptor | None = None,
     ) -> tuple[Any, Any]:
+        ranks, valid, _ = self.plan_indices_spec(
+            spec, dim_size, num_workers, index_desc=index_desc
+        )
+        return ranks, valid
+
+    def shard_extent(self, rank: int, world_size: int, dim_size: int) -> int:
+        start, end = chunk_bounds(rank, world_size, dim_size)
+        return end - start
+
+    def shard_bounds(
+        self, rank: int, world_size: int, dim_size: int
+    ) -> tuple[int, int]:
+        return chunk_bounds(rank, world_size, dim_size)
+
+    def project_global_to_local(
+        self,
+        global_indices: Any,
+        rank: int,
+        world_size: int,
+        dim_size: int,
+        *,
+        _validated: bool = False,
+    ) -> LocalSlotProjection:
         backend = get_backend()
-        return _chunk_ranks_for_indices_spec(spec, dim_size, num_workers, backend)
+        if not _validated:
+            _validate_global_coordinates(
+                global_indices, dim_size=dim_size, backend=backend
+            )
+        start, end = chunk_bounds(rank, world_size, dim_size)
+        owned_mask = (global_indices >= start) & (global_indices < end)
+        local_slots = _local_slots(
+            global_indices[owned_mask] - start, end - start, backend
+        )
+        return LocalSlotProjection(
+            owned_mask=owned_mask,
+            local_slots=local_slots,
+            shard_extent=end - start,
+        )
 
     def intersects(
         self, src_rank, src_world_size, dst_rank, dst_world_size, dim_size, dst_strategy
     ) -> bool:
-        """Cross-mesh chunk intersection math.
-        Focus on physical rank mapping to survive axis name mismatches.
-        """
-        # Intersection exists iff max(i*N, j*M) < min((i+1)*N, (j+1)*M)
-        # where M=src_world, N=dst_world
+        """Cross-mesh chunk intersection math."""
+        if not isinstance(dst_strategy, ChunkPartition):
+            return True
+        if dim_size > 0:
+            src_start, src_end = chunk_bounds(src_rank, src_world_size, dim_size)
+            dst_start, dst_end = chunk_bounds(dst_rank, dst_world_size, dim_size)
+            return (
+                src_start < src_end
+                and dst_start < dst_end
+                and max(src_start, dst_start) < min(src_end, dst_end)
+            )
         return max(src_rank * dst_world_size, dst_rank * src_world_size) < min(
             (src_rank + 1) * dst_world_size, (dst_rank + 1) * src_world_size
         )
@@ -364,7 +515,18 @@ class CyclicPartition(PartitionStrategy):
 
     def __call__(self, indices, dim_size, num_workers, index_desc=None):
         backend = get_backend()
-        return backend.mod(indices, num_workers)
+        worker_count = _require_positive_worker_count(num_workers)
+        return backend.cast(backend.mod(indices, worker_count), backend.int32())
+
+    def plan_indices_spec(
+        self,
+        spec: IndicesSpec,
+        dim_size: int,
+        num_workers: int,
+        index_desc: IndexDescriptor | None = None,
+    ) -> tuple[Any, Any, Any]:
+        backend = get_backend()
+        return _cyclic_plan_indices_spec(spec, dim_size, num_workers, backend)
 
     def ranks_for_indices_spec(
         self,
@@ -373,8 +535,48 @@ class CyclicPartition(PartitionStrategy):
         num_workers: int,
         index_desc: IndexDescriptor | None = None,
     ) -> tuple[Any, Any]:
+        ranks, valid, _ = self.plan_indices_spec(
+            spec, dim_size, num_workers, index_desc=index_desc
+        )
+        return ranks, valid
+
+    def shard_extent(self, rank: int, world_size: int, dim_size: int) -> int:
+        worker_count = _require_positive_worker_count(world_size)
+        if rank < 0 or rank >= worker_count:
+            raise ValueError(f"rank {rank} out of bounds for world_size={worker_count}")
+        if dim_size < 0:
+            raise ValueError(f"dim_size must be non-negative; got {dim_size}")
+        if dim_size <= rank:
+            return 0
+        return ((dim_size - 1 - rank) // worker_count) + 1
+
+    def project_global_to_local(
+        self,
+        global_indices: Any,
+        rank: int,
+        world_size: int,
+        dim_size: int,
+        *,
+        _validated: bool = False,
+    ) -> LocalSlotProjection:
         backend = get_backend()
-        return _cyclic_ranks_for_indices_spec(spec, num_workers, backend)
+        if not _validated:
+            _validate_global_coordinates(
+                global_indices, dim_size=dim_size, backend=backend
+            )
+        extent = self.shard_extent(rank, world_size, dim_size)
+        worker_count = _require_positive_worker_count(world_size)
+        owned_mask = backend.mod(global_indices, worker_count) == rank
+        local_slots = _local_slots(
+            backend.floor_divide(global_indices[owned_mask], worker_count),
+            extent,
+            backend,
+        )
+        return LocalSlotProjection(
+            owned_mask=owned_mask,
+            local_slots=local_slots,
+            shard_extent=extent,
+        )
 
     def intersects(
         self, src_rank, src_world_size, dst_rank, dst_world_size, dim_size, dst_strategy
@@ -415,8 +617,13 @@ class IndexedChunkPartition(_IndexValuePartition):
         if num_workers <= 1:
             return backend.zeros(backend.shape(values), dtype=backend.int32())
 
-        chunk_size = max((dim_size + num_workers - 1) // num_workers, 1)
+        chunk_size = ceil_chunk_size(dim_size, num_workers)
         ranks = backend.cast(values // chunk_size, backend.int32())
+        ranks = backend.where(
+            ranks < 0,
+            backend.zeros(backend.shape(ranks), dtype=backend.int32()),
+            ranks,
+        )
         return backend.where(
             ranks >= num_workers,
             backend.full(backend.shape(ranks), num_workers - 1, dtype=backend.int32()),
@@ -434,10 +641,10 @@ class IndexedModuloPartition(_IndexValuePartition):
         backend = get_backend()
         worker_count = _require_positive_worker_count(num_workers)
         values = _dynamic_routing_values(indices, index_desc, backend)
-        return backend.mod(values, worker_count)
+        return backend.cast(backend.mod(values, worker_count), backend.int32())
 
 
-class GreedyPartition(PartitionStrategy):
+class GreedyPartition(_IndexValuePartition):
     """Greedy load balancing partitioning."""
 
     type: Literal["greedy"] = "greedy"
@@ -456,12 +663,13 @@ class GreedyPartition(PartitionStrategy):
         else:
             lengths_list = [1] * dim_size
 
-        rank_loads = [0] * num_workers
-        assigned = []
+        heap: list[tuple[int, int]] = [(0, i) for i in range(num_workers)]
+        heapq.heapify(heap)
+        assigned: list[int] = []
         for length in lengths_list:
-            best = min(range(num_workers), key=lambda i: rank_loads[i])
+            load, best = heapq.heappop(heap)
             assigned.append(best)
-            rank_loads[best] += int(length)
+            heapq.heappush(heap, (load + int(length), best))
 
         return backend.tensor(assigned, dtype=backend.int32())
 
@@ -541,7 +749,7 @@ class FunctionPartition(_IndexValuePartition):
         return backend.asarray(result, copy=False, device=backend.default_device)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=256)
 def _resolve_and_validate_callable(
     target: Callable[..., Any] | ResourceHandle,
     arguments: Mapping[str, Any],
@@ -604,15 +812,22 @@ def _values_for_indices_spec(spec: IndicesSpec, backend: Any) -> tuple[Any, Any]
     return values, valid
 
 
-def _valid_mask_for_length(spec: IndicesSpec, length: int, backend: Any) -> Any:
+def _valid_mask_for_length(
+    spec: IndicesSpec,
+    length: int,
+    backend: Any,
+    *,
+    device: str = "cpu",
+) -> Any:
     valid_length = length if spec.valid_length is None else spec.valid_length
-    iota = backend.arange(0, length, dtype=backend.int32(), device="cpu")
+    iota = backend.arange(0, length, dtype=backend.int32(), device=device)
     return backend.cast(iota < valid_length, backend.int32())
 
 
 def _literal_values_and_valid(spec: LiteralIndices, backend: Any) -> tuple[Any, Any]:
     values = spec.values
-    valid = _valid_mask_for_length(spec, spec.length, backend)
+    val_device = backend.device_of(values)
+    valid = _valid_mask_for_length(spec, spec.length, backend, device=val_device)
     return values, valid
 
 
@@ -620,59 +835,58 @@ def _range_iota(length: int, backend: Any) -> Any:
     return backend.arange(0, length, dtype=backend.int32(), device="cpu")
 
 
-def _chunk_ranks_for_indices_spec(
+def _static_indices_values_and_invalid(
+    spec: IndicesSpec,
+    dim_size: int,
+    backend: Any,
+) -> tuple[Any, Any, Any]:
+    length = spec.length
+    if isinstance(spec, LiteralIndices):
+        values, valid = _literal_values_and_valid(spec, backend)
+    elif isinstance(spec, IdentityIndices):
+        values = _range_iota(length, backend)
+        valid = _valid_mask_for_length(spec, length, backend)
+    elif isinstance(spec, RangeIndices):
+        iota = _range_iota(length, backend)
+        valid = _valid_mask_for_length(spec, length, backend)
+        values = spec.start + iota * spec.stride
+    else:
+        raise TypeError(f"Static strategy cannot route {type(spec).__name__}.")
+    _require_integer_coordinates(values, backend)
+    in_bounds = (values >= 0) & (values < dim_size)
+    is_valid = valid > 0
+    invalid_mask = backend.cast(is_valid & (~in_bounds), backend.int32())
+    invalid_count = backend.sum(invalid_mask)
+    safe_values = backend.where(is_valid & in_bounds, values, 0)
+    return safe_values, valid, invalid_count
+
+
+def _chunk_plan_indices_spec(
     spec: IndicesSpec,
     dim_size: int,
     num_workers: int,
     backend: Any,
-) -> tuple[Any, Any]:
-    length = spec.length
-    chunk_size = max((dim_size + num_workers - 1) // num_workers, 1)
-    if isinstance(spec, LiteralIndices):
-        values, valid = _literal_values_and_valid(spec, backend)
-        safe_values = backend.where(valid > 0, values, 0)
-        ranks = safe_values // chunk_size
-    elif isinstance(spec, IdentityIndices):
-        values = _range_iota(length, backend)
-        valid = _valid_mask_for_length(spec, length, backend)
-        ranks = values // chunk_size
-    elif isinstance(spec, RangeIndices):
-        iota = _range_iota(length, backend)
-        valid = _valid_mask_for_length(spec, length, backend)
-        ranks = (spec.start + iota * spec.stride) // chunk_size
-    else:
-        raise TypeError(f"ChunkPartition cannot route {type(spec).__name__}.")
-    return (
-        backend.where(
-            ranks >= num_workers,
-            backend.full(backend.shape(ranks), num_workers - 1, dtype=backend.int32()),
-            ranks,
-        ),
-        valid,
+) -> tuple[Any, Any, Any]:
+    chunk_size = ceil_chunk_size(dim_size, num_workers)
+    safe_values, valid, invalid_count = _static_indices_values_and_invalid(
+        spec, dim_size, backend
     )
+    ranks = backend.cast(backend.floor_divide(safe_values, chunk_size), backend.int32())
+    return ranks, valid, invalid_count
 
 
-def _cyclic_ranks_for_indices_spec(
+def _cyclic_plan_indices_spec(
     spec: IndicesSpec,
+    dim_size: int,
     num_workers: int,
     backend: Any,
-) -> tuple[Any, Any]:
-    length = spec.length
-    if isinstance(spec, LiteralIndices):
-        values, valid = _literal_values_and_valid(spec, backend)
-        safe_values = backend.where(valid > 0, values, 0)
-        ranks = backend.mod(safe_values, num_workers)
-    elif isinstance(spec, IdentityIndices):
-        values = _range_iota(length, backend)
-        valid = _valid_mask_for_length(spec, length, backend)
-        ranks = backend.mod(values, num_workers)
-    elif isinstance(spec, RangeIndices):
-        iota = _range_iota(length, backend)
-        valid = _valid_mask_for_length(spec, length, backend)
-        ranks = backend.mod(spec.start + iota * spec.stride, num_workers)
-    else:
-        raise TypeError(f"CyclicPartition cannot route {type(spec).__name__}.")
-    return ranks, valid
+) -> tuple[Any, Any, Any]:
+    worker_count = _require_positive_worker_count(num_workers)
+    safe_values, valid, invalid_count = _static_indices_values_and_invalid(
+        spec, dim_size, backend
+    )
+    ranks = backend.cast(backend.mod(safe_values, worker_count), backend.int32())
+    return ranks, valid, invalid_count
 
 
 def _closed_form_indices_for_static_spec(
@@ -694,7 +908,9 @@ def _closed_form_indices_for_static_spec(
     else:
         raise TypeError(f"Unsupported IndicesSpec type {type(spec).__name__}.")
 
-    valid = _valid_mask_for_length(spec, length, backend)
+    valid = _valid_mask_for_length(
+        spec, length, backend, device=backend.device_of(values)
+    )
     return values, valid
 
 
@@ -798,13 +1014,10 @@ class ShardingConfig(FluxwayBaseSchema):
 
 
 def _ravel_multi_index(coords, sizes):
-    """Pure-python ravel_multi_index (row-major)."""
+    """Pure-python ravel_multi_index (row-major) in O(ndim) Horner's rule."""
     result = 0
-    for i, c in enumerate(coords):
-        stride = 1
-        for j in range(i + 1, len(sizes)):
-            stride *= sizes[j]
-        result += c * stride
+    for c, s in zip(coords, sizes, strict=True):
+        result = result * s + c
     return result
 
 
@@ -815,8 +1028,8 @@ class ShardingSpec(FluxwayBaseSchema):
 
     routing: AlgebraicRouting | ReferentialRouting
 
-    def __init__(self, routing: AlgebraicRouting | ReferentialRouting, **kwargs):
-        super().__init__(routing=routing, **kwargs)  # type: ignore
+    def __init__(self, routing: AlgebraicRouting | ReferentialRouting, **kwargs: Any):
+        super().__init__(routing=routing, **kwargs)
 
     @property
     def strategy(self) -> PartitionStrategy:
@@ -984,7 +1197,6 @@ class PhysicalLayout(FluxwayBaseSchema):
     replica_size: int = Field(default=1)
 
     global_shape: tuple[int, ...] | None = Field(default=None)
-    reduce_op: Any | None = Field(default=None)
 
     @property
     def partitions(self) -> dict[int, tuple[str, ...]]:
@@ -1031,15 +1243,14 @@ class PhysicalLayout(FluxwayBaseSchema):
             return value
         used = set()
         for axes in spec.partitions.values():
-            used.update(ax for ax in axes if ax in mesh.axis_names)
+            used.update(ax for ax in axes if ax in mesh.axis_map)
 
-        all_axes = set(mesh.axis_names)
-        repl = sorted(all_axes - used, key=lambda x: mesh.axis_names.index(x))
+        repl = [ax for ax in mesh.axis_names if ax not in used]
         if not repl:
             return value
         size = 1
         for ax in repl:
-            size *= mesh.shape[mesh.axis_names.index(ax)]
+            size *= mesh.size_map[ax]
         return {**value, "replica_axes": tuple(repl), "replica_size": size}
 
     def shard_size(self, dim: int) -> int:
@@ -1048,8 +1259,9 @@ class PhysicalLayout(FluxwayBaseSchema):
             return 1
         result = 1
         for ax in self.spec.partitions[dim]:
-            if ax in self.mesh.axis_names:
-                result *= self.mesh.shape[self.mesh.axis_names.index(ax)]
+            ax_size = self.mesh.size_map.get(ax)
+            if ax_size is not None:
+                result *= ax_size
         return result
 
     def get_shard_rank(self, physical_rank: int, dim: int) -> int:
@@ -1060,31 +1272,13 @@ class PhysicalLayout(FluxwayBaseSchema):
         sub_coords = []
         sub_sizes = []
         for ax in self.spec.partitions[dim]:
-            if ax in self.mesh.axis_names:
-                axis_idx = self.mesh.axis_names.index(ax)
+            axis_idx = self.mesh.axis_map.get(ax)
+            if axis_idx is not None:
                 sub_coords.append(coords[axis_idx])
                 sub_sizes.append(self.mesh.shape[axis_idx])
         if not sub_sizes:
             return 0
         return _ravel_multi_index(sub_coords, sub_sizes)
-
-    def get_logical_identity(self, physical_rank: int) -> tuple[int, ...]:
-        """Returns a tuple that uniquely identifies the logical shard (fragment)."""
-        if self.spec.is_dynamic:
-            return (physical_rank,)
-
-        if self.spec.partitions:
-            return tuple(
-                self.get_shard_rank(physical_rank, dim)
-                for dim in sorted(self.spec.partitions.keys())
-            )
-
-        if self.spec.is_static:
-            return (0,)
-
-        raise RuntimeError(
-            f"Cannot determine logical identity for routing type {type(self.spec.routing).__name__}."
-        )
 
     def get_shard_shape(
         self,
@@ -1093,14 +1287,30 @@ class PhysicalLayout(FluxwayBaseSchema):
         index_desc: IndexDescriptor | None = None,
     ) -> tuple[int, ...]:
         """Returns the shape of the local shard for a given rank."""
-        backend = get_backend()
-        result = []
-        for i in range(len(data_shape)):
-            raw = self.get_shard_indices(rank, i, data_shape[i], index_desc)
-            # JAX nonzero() returns fixed-size arrays padded with -1 for JIT compatibility.
-            effective = raw[raw != -1]
-            result.append(int(backend.shape(effective)[0]))
-        return tuple(result)
+        return tuple(
+            self.shard_extent(rank, dim, data_shape, index_desc)
+            for dim in range(len(data_shape))
+        )
+
+    def shard_extent(
+        self,
+        rank: int,
+        dim: int,
+        data_shape: tuple[int, ...],
+        index_desc: IndexDescriptor | None = None,
+    ) -> int:
+        if dim < 0 or dim >= len(data_shape):
+            raise ValueError(f"dim={dim} out of bounds for data_shape={data_shape}.")
+        dim_size = data_shape[dim]
+        world_size = self.shard_size(dim)
+        if world_size == 1 or dim not in self.spec.partitions:
+            return dim_size
+        if self.spec.is_static:
+            return self.spec.strategy.shard_extent(
+                self.get_shard_rank(rank, dim), world_size, dim_size
+            )
+        indices = self.get_shard_indices(rank, dim, dim_size, index_desc)
+        return get_backend().shape(indices[indices != -1])[0]
 
     def get_shard_bounds(
         self,
@@ -1109,11 +1319,12 @@ class PhysicalLayout(FluxwayBaseSchema):
         data_shape: tuple[int, ...],
         index_desc: IndexDescriptor | None = None,
     ) -> tuple[int, int]:
-        """Returns the (start, end) index bounds for a given dimension and rank."""
+        """Returns the contiguous (start, end) index bounds for a given dimension and rank."""
+        if dim < 0:
+            raise ValueError(f"dim must be non-negative; got {dim}.")
         world_size = self.shard_size(dim)
         dim_size = data_shape[dim] if data_shape and dim < len(data_shape) else 0
 
-        # Standard full replication or not partitioned on this dim
         if (
             world_size == 1
             or not self.spec.partitions
@@ -1122,22 +1333,42 @@ class PhysicalLayout(FluxwayBaseSchema):
             return 0, dim_size
 
         effective_rank = self.get_shard_rank(rank, dim)
-        fn = self.spec.strategy
+        return self.spec.strategy.shard_bounds(effective_rank, world_size, dim_size)
 
-        if isinstance(fn, ChunkPartition):
-            chunk_size = (dim_size + world_size - 1) // world_size
-            start = effective_rank * chunk_size
-            end = min(start + chunk_size, dim_size)
-            return start, end
-
-        # Fallback for non-chunk: use min/max of indices as coarse bounds
-        indices = self.get_shard_indices(rank, dim, dim_size, index_desc)
+    def project_global_to_local(
+        self,
+        rank: int,
+        dim: int,
+        global_indices: Any,
+        data_shape: tuple[int, ...],
+    ) -> LocalSlotProjection:
+        if dim < 0 or dim >= len(data_shape):
+            raise ValueError(
+                f"routing dim={dim} out of bounds for global_shape={data_shape}."
+            )
+        dim_size = data_shape[dim]
         backend = get_backend()
-        if backend.shape(indices)[0] == 0:
-            return 0, 0
-        return (
-            int(backend.item(backend.min(indices))),
-            int(backend.item(backend.max(indices))) + 1,
+        _validate_global_coordinates(
+            global_indices, dim=dim, dim_size=dim_size, backend=backend
+        )
+        world_size = self.shard_size(dim)
+        if (
+            world_size == 1
+            or not self.spec.partitions
+            or dim not in self.spec.partitions
+        ):
+            return LocalSlotProjection(
+                owned_mask=global_indices >= 0,
+                local_slots=_local_slots(global_indices, dim_size, backend),
+                shard_extent=dim_size,
+            )
+        effective_rank = self.get_shard_rank(rank, dim)
+        return self.spec.strategy.project_global_to_local(
+            global_indices,
+            effective_rank,
+            world_size,
+            dim_size,
+            _validated=True,
         )
 
     def get_shard_indices(
@@ -1170,9 +1401,7 @@ class PhysicalLayout(FluxwayBaseSchema):
                 raise ValueError(
                     f"dim_size must be provided and >= 0 for chunk partitioned dimension {dim}."
                 )
-            chunk_size = (dim_size + world_size - 1) // world_size
-            start = effective_rank * chunk_size
-            end = min(start + chunk_size, dim_size)
+            start, end = chunk_bounds(effective_rank, world_size, dim_size)
             if start >= end:
                 return backend.arange(0, 0, dtype=backend.int32())
             return backend.arange(start, end, dtype=backend.int32())
@@ -1213,103 +1442,213 @@ class PhysicalLayout(FluxwayBaseSchema):
         return backend.reshape(idx, (-1,))
 
     def infer_global_shape(self, local_shape: tuple[int, ...]) -> tuple[int, ...]:
-        if self.spec.is_dynamic:
+        if self.spec.is_dynamic or not local_shape:
             return local_shape
 
         inferred = list(local_shape)
 
-        # Apply multipliers for each partitioned dimension
         for dim, axes in self.spec.partitions.items():
-            try:
-                multiplier = 1
-                for ax in axes:
-                    ax_idx = self.mesh.axis_names.index(ax)
-                    multiplier *= self.mesh.shape[ax_idx]
-                inferred[dim] *= multiplier
-            except IndexError:
-                pass
+            if dim < 0 or dim >= len(inferred):
+                raise ValueError(
+                    f"Partitioned dimension {dim} is out of bounds for local_shape={local_shape}."
+                )
+            multiplier = 1
+            for ax in axes:
+                ax_idx = self.mesh.axis_map[ax]
+                multiplier *= self.mesh.shape[ax_idx]
+            inferred[dim] *= multiplier
 
         return tuple(inferred)
 
+    def supports_contiguous_target_slice(self, source_layout: PhysicalLayout) -> bool:
+        """Return True when canonical dim-0 ChunkPartition direct-slice placement applies."""
+        return (
+            self.spec.is_static
+            and source_layout.spec.is_static
+            and isinstance(source_layout.spec.strategy, ChunkPartition)
+            and isinstance(self.spec.strategy, ChunkPartition)
+            and set(source_layout.partitions.keys()) == {0}
+            and set(self.partitions.keys()) == {0}
+            and source_layout.replica_size == 1
+        )
+
+    def resolve_contiguous_target_slice(
+        self,
+        source_layout: PhysicalLayout,
+        sender_rank: int,
+        consumer_rank: int,
+        global_shape: tuple[int, ...] | None,
+        dim: int = 0,
+    ) -> ContiguousTargetSlice | None:
+        """Compute canonical contiguous target-buffer slice for static ChunkPartition M:N."""
+        if (
+            dim != 0
+            or global_shape is None
+            or not global_shape
+            or any(type(d) is not int or d < 0 for d in global_shape)
+            or global_shape[0] <= 0
+        ):
+            return None
+        if not self.supports_contiguous_target_slice(source_layout):
+            return None
+
+        dim_size = global_shape[0]
+        s_logic = source_layout.get_shard_rank(sender_rank, 0)
+        s_world = source_layout.shard_size(0)
+        d_logic = self.get_shard_rank(consumer_rank, 0)
+        d_world = self.shard_size(0)
+
+        s_start, s_end = chunk_bounds(s_logic, s_world, dim_size)
+        d_start, d_end = chunk_bounds(d_logic, d_world, dim_size)
+        ov_start = max(s_start, d_start)
+        ov_end = min(s_end, d_end)
+        if ov_start >= ov_end:
+            return None
+
+        tail = global_shape[1:]
+        target_extent = d_end - d_start
+        return ContiguousTargetSlice(
+            dim=0,
+            local_start=ov_start - d_start,
+            local_end=ov_end - d_start,
+            target_extent=target_extent,
+            target_shape=(target_extent, *tail),
+            slice_shape=(ov_end - ov_start, *tail),
+        )
+
+    @staticmethod
+    def _resolve_known_dim_size(
+        first_shape: tuple[int, ...] | None,
+        second_shape: tuple[int, ...] | None,
+        dim: int,
+    ) -> int:
+        for shape in (first_shape, second_shape):
+            if (
+                shape is not None
+                and 0 <= dim < len(shape)
+                and type(shape[dim]) is int
+                and shape[dim] > 0
+            ):
+                return shape[dim]
+        return 0
+
+    def _resolve_peer_ranks(
+        self,
+        target_layout: PhysicalLayout,
+        *,
+        fixed_rank: int,
+        dim: int,
+        dim_size: int | None,
+        resolve_producers: bool,
+    ) -> list[int]:
+        source_world = self.mesh.size
+        target_world = target_layout.mesh.size
+        peer_world = source_world if resolve_producers else target_world
+
+        if not (self.spec.is_static and target_layout.spec.is_static):
+            return list(range(peer_world))
+
+        if not self.spec.partitions or (
+            dim not in self.spec.partitions and dim not in target_layout.spec.partitions
+        ):
+            if resolve_producers:
+                return [(fixed_rank * source_world) // target_world]
+            return [
+                tr
+                for tr in range(target_world)
+                if (tr * source_world) // target_world == fixed_rank
+            ]
+
+        s_strategy = self.spec.strategy
+        d_strategy = target_layout.spec.strategy
+        s_world_size = self.shard_size(dim)
+        d_world_size = target_layout.shard_size(dim)
+        effective_dim_size = (
+            dim_size
+            if dim_size is not None
+            else self._resolve_known_dim_size(
+                self.global_shape, target_layout.global_shape, dim
+            )
+        )
+
+        if resolve_producers:
+            d_logic = target_layout.get_shard_rank(fixed_rank, dim)
+            return [
+                sr
+                for sr in range(source_world)
+                if s_strategy.intersects(
+                    self.get_shard_rank(sr, dim),
+                    s_world_size,
+                    d_logic,
+                    d_world_size,
+                    effective_dim_size,
+                    d_strategy,
+                )
+            ]
+
+        s_logic = self.get_shard_rank(fixed_rank, dim)
+        return [
+            tr
+            for tr in range(target_world)
+            if s_strategy.intersects(
+                s_logic,
+                s_world_size,
+                target_layout.get_shard_rank(tr, dim),
+                d_world_size,
+                effective_dim_size,
+                d_strategy,
+            )
+        ]
+
     def resolve_producers(
-        self, target_layout: PhysicalLayout, target_rank: int, dim: int = 0
+        self,
+        target_layout: PhysicalLayout,
+        target_rank: int,
+        dim: int = 0,
+        *,
+        dim_size: int | None = None,
     ) -> list[int]:
         """
         Determine which source ranks produce data that overlaps with target_rank's shard.
         Based on the Unified Mathematical Model: S_src(r_s) INTERSECT S_dst(r_d) != EMPTY
         """
-        source_world = self.mesh.size
-
-        # Performance optimization: static to static analysis
-        if self.spec.is_static and target_layout.spec.is_static:
-            s_strategy = self.spec.strategy
-            d_strategy = target_layout.spec.strategy
-
-            s_world_size = self.shard_size(dim)
-            d_world_size = target_layout.shard_size(dim)
-
-            d_logic = target_layout.get_shard_rank(target_rank, dim)
-
-            # Source Mapping for Replicated/Scalar data:
-            # If the source is fully replicated on this dimension, each destination
-            # rank only needs to receive from one specific source rank to avoid redundancy.
-            # Identity mapping: i = floor(j * M / N)
-            if not self.spec.partitions or dim not in self.spec.partitions:
-                responsible_sr = (target_rank * source_world) // target_layout.mesh.size
-                return [responsible_sr]
-
-            producers = []
-            for sr in range(source_world):
-                s_logic = self.get_shard_rank(sr, dim)
-                if s_strategy.intersects(
-                    s_logic, s_world_size, d_logic, d_world_size, 0, d_strategy
-                ):
-                    producers.append(sr)
-            return sorted(set(producers))
-
-        # Dynamic/Content-addressable always requires all-to-all fan-in
-        return list(range(source_world))
+        return self._resolve_peer_ranks(
+            target_layout,
+            fixed_rank=target_rank,
+            dim=dim,
+            dim_size=dim_size,
+            resolve_producers=True,
+        )
 
     def resolve_consumers(
-        self, target_layout: PhysicalLayout, source_rank: int, dim: int = 0
+        self,
+        target_layout: PhysicalLayout,
+        source_rank: int,
+        dim: int = 0,
+        *,
+        dim_size: int | None = None,
     ) -> list[int]:
         """
         Determine which target ranks consume data produced by source_rank's shard.
         """
-        target_world = target_layout.mesh.size
-
-        if self.spec.is_static and target_layout.spec.is_static:
-            s_strategy = self.spec.strategy
-            d_strategy = target_layout.spec.strategy
-
-            s_world_size = self.shard_size(dim)
-            d_world_size = target_layout.shard_size(dim)
-
-            s_logic = self.get_shard_rank(source_rank, dim)
-
-            # Match resolve_producers: If source is replicated, only send to assigned targets.
-            if not self.spec.partitions or dim not in self.spec.partitions:
-                source_world = self.mesh.size
-                consumers = []
-                for tr in range(target_world):
-                    responsible_sr = (tr * source_world) // target_world
-                    if responsible_sr == source_rank:
-                        consumers.append(tr)
-                return sorted(set(consumers))
-
-            consumers = []
-            for tr in range(target_world):
-                tr_logic = target_layout.get_shard_rank(tr, dim)
-                if s_strategy.intersects(
-                    s_logic, s_world_size, tr_logic, d_world_size, 0, d_strategy
-                ):
-                    consumers.append(tr)
-            return sorted(set(consumers))
-
-        return list(range(target_world))
+        return self._resolve_peer_ranks(
+            target_layout,
+            fixed_rank=source_rank,
+            dim=dim,
+            dim_size=dim_size,
+            resolve_producers=False,
+        )
 
     def __hash__(self):
-        return hash((self.spec, self.mesh, self.replica_axes, self.replica_size))
+        return hash(
+            (
+                self.spec,
+                self.mesh,
+                self.replica_axes,
+                self.replica_size,
+                self.global_shape,
+            )
+        )
 
     def __eq__(self, other):
         if not isinstance(other, PhysicalLayout):
@@ -1319,19 +1658,11 @@ class PhysicalLayout(FluxwayBaseSchema):
             and self.mesh == other.mesh
             and self.replica_axes == other.replica_axes
             and self.replica_size == other.replica_size
+            and self.global_shape == other.global_shape
         )
 
     def __repr__(self) -> str:
         return f"PhysicalLayout(routing={self.routing!r}, mesh={self.mesh.shape}, replica_size={self.replica_size})"
-
-    @staticmethod
-    def derive_from(
-        reference_path: str, source_dim: int = 0, target_dim: int = 0
-    ) -> ShardingSpec:
-        """Specialized follow for derived tensors like routing_indices."""
-        return ShardingSpec.follow(
-            reference_path=reference_path, dim_map={target_dim: source_dim}
-        )
 
 
 # ============================================================

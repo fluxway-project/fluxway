@@ -9,14 +9,14 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from fluxway.spmd.worker.local_plan import (
+from fluxway.spmd_runtime.worker.local_plan import (
     LocalStepNodeKind,
     LocalStepPlan,
     LocalStepPlanExecutor,
     MappingCallableRegistry,
 )
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
-from fluxway.spmd.worker.user_callable_executor import UserCallableExecutor
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.user_callable_executor import UserCallableExecutor
 
 
 @dataclass(frozen=True)

@@ -25,20 +25,20 @@ from fluxway.common.ingestion import (
     ingestion_worker_id,
 )
 from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
-from fluxway.spmd.worker.data_plane import (
+from fluxway.spmd_runtime.worker.data_plane import (
     SuccessorRouteContext,
     build_step_frame_groups,
     compile_send_plan,
 )
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.spmd.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
     ExecutionStatus,
     ExecutionDispatcher,
 )
-from fluxway.spmd.worker.worker import SPMDWorker
-from fluxway.spmd.worker.source_scope import SourceExecutionScope
-from fluxway.spmd.worker.admission import StepAdmissionState
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
+from fluxway.spmd_runtime.worker.admission import StepAdmissionState
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 
@@ -408,7 +408,7 @@ def test_multi_worker_interleaved_unit_mesh_inheritance():
         (1, (2, 3), [0, 1]),
     ):
         with patch(
-            "fluxway.spmd.worker.data_plane.AsyncDataDistributor"
+            "fluxway.spmd_runtime.worker.data_plane.AsyncDataDistributor"
         ) as distributor_cls:
             distributor = distributor_cls.return_value
             distributor.build_transport_frame_args.return_value = []
@@ -445,7 +445,7 @@ def test_single_worker_interleaved_unit():
     )
 
     with patch(
-        "fluxway.spmd.worker.data_plane.AsyncDataDistributor"
+        "fluxway.spmd_runtime.worker.data_plane.AsyncDataDistributor"
     ) as distributor_cls:
         distributor = distributor_cls.return_value
         distributor.build_transport_frame_args.return_value = []

@@ -8,7 +8,7 @@ and that BLOCK/UNBLOCK events are rejected during drain/snapshot.
 from unittest.mock import MagicMock
 
 from fluxway.common.types import DriverEvent, DriverState, ExecutionFailure
-from fluxway.spmd.driver.state_machine.driver_fsm import DriverStateMachine
+from fluxway.spmd_runtime.driver.state_machine.driver_fsm import DriverStateMachine
 
 
 def _make_fsm() -> tuple[DriverStateMachine, MagicMock]:

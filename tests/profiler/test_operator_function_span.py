@@ -9,10 +9,10 @@ from fluxway.profiler.recorder import TraceRecorder
 from fluxway.profiler.user_api import activate_user_profiler
 from fluxway.resources import ResourceProfile
 from fluxway.common.graph.spec import OperatorSpec
-from fluxway.spmd.worker.operator_manager.dispatcher import ExecutionDispatcher
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import ExecutionDispatcher
 from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.spmd.worker.operator_manager.operator_manager import (
+from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
     OperatorInstanceContainer,
     OperatorManager,
 )

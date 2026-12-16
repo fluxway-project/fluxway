@@ -25,7 +25,7 @@ from fluxway.control_plane.checkpointer.repository import CheckpointRepository
 from fluxway.control_plane.checkpointer.safetensors_component import (
     SafeTensorsCheckpointComponent,
 )
-from fluxway.spmd.worker.checkpoint import WorkerCheckpointCoordinator
+from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
 
 
 class RecoveryOwner(StateCheckpointComponent):
@@ -242,6 +242,8 @@ def publication_paths(publication):
 async def test_filesystem_recovery_removes_all_ranks_of_only_the_failed_attempt(
     checkpointer_factory, tmp_path, component_type, decided, workers
 ):
+    if component_type is SafeTensorsCheckpointComponent:
+        pytest.importorskip("safetensors")
     repository = CheckpointRepository(tmp_path / "repository")
     generation = repository.claim_coordinator_generation()
     topology = TopologySnapshot(2, ("shard",), (2,))

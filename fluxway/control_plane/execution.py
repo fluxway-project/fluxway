@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal, TYPE_CHECKING
+from typing import Any, Literal, TYPE_CHECKING, cast
 from fluxway.common.types import (
     Graph,
     HeartbeatConfig,
@@ -17,12 +17,15 @@ from fluxway.placement import (
     PlacementRecipe,
     PlacementRuntimeConfig,
 )
+from fluxway.common.runtime.async_utils import consume_task_exception
 from fluxway.control_plane.controller import ControllerActor
 
 if TYPE_CHECKING:
     from fluxway.profiler.analysis import ParsedTrace, TraceAnalysisReport
     from fluxway.profiler.config import ProfilerConfig
     from fluxway.profiler.session import _ProfileExecutionContext
+
+_DEFAULT_MIN_HOL_WAIT_NS = 100_000
 
 
 class GraphExecution:
@@ -52,7 +55,9 @@ class GraphExecution:
     def _ensure_completion_task(self) -> asyncio.Task[bool]:
         if self._completion_task is None:
             ref = self._controller.wait_for_completion.remote(None)
-            self._completion_task = asyncio.create_task(self._await_object_ref(ref))
+            task = asyncio.create_task(self._await_object_ref(ref))
+            task.add_done_callback(consume_task_exception)
+            self._completion_task = task
         return self._completion_task
 
     @staticmethod
@@ -69,11 +74,8 @@ class GraphExecution:
         Raises ExecutionFailedError on failure.
         Raises TimeoutError on timeout.
         """
-        task = self._ensure_completion_task()
-        if timeout is None:
-            await task
-            return
-        await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        completion = asyncio.shield(self._ensure_completion_task())
+        await asyncio.wait_for(completion, timeout=timeout)
 
     async def monitor_progress(
         self, interval_s: float
@@ -94,11 +96,7 @@ class GraphExecution:
         """
         Cancel execution and clean up resources.
         """
-        try:
-            await self._controller.stop.remote(save_checkpoint=False)
-        finally:
-            if self._completion_task is not None and not self._completion_task.done():
-                self._completion_task.cancel()
+        await self._controller.stop.remote(save_checkpoint=False)
 
     async def is_profiler_recording_enabled(self) -> bool:
         return bool(await self._controller.is_profiler_recording_enabled.remote())
@@ -166,7 +164,7 @@ class GraphExecution:
         spmd_id: str | None = None,
         rank: int | None = None,
         overlap_pairs: Sequence[tuple[str, str]] | None = None,
-        min_hol_wait_ns: int = 100_000,
+        min_hol_wait_ns: int = _DEFAULT_MIN_HOL_WAIT_NS,
     ) -> TraceAnalysisReport:
         """Capture and analyze the current execution trace (optionally filtered)."""
         from fluxway.profiler.analysis import TraceAnalysisFilter, analyze_trace
@@ -209,7 +207,7 @@ class GraphExecution:
         spmd_id: str | None = None,
         rank: int | None = None,
         overlap_pairs: Sequence[tuple[str, str]] | None = None,
-        min_hol_wait_ns: int = 100_000,
+        min_hol_wait_ns: int = _DEFAULT_MIN_HOL_WAIT_NS,
     ) -> _ProfileExecutionContext:
         """Return an async context manager profiling and analyzing one live window."""
         from fluxway.profiler.session import profile_execution
@@ -260,19 +258,39 @@ async def start(
         raise ValueError("Cannot specify restore_options without resume")
     validate_restore_options(restore_options)
 
+    if transport_config is not None:
+        if not isinstance(transport_config, Mapping):
+            raise TypeError(
+                "transport_config must be a mapping of spmd_id -> transport_type, "
+                f"got {type(transport_config).__name__}."
+            )
+        for spmd_key, t_type in transport_config.items():
+            if not isinstance(spmd_key, str) or not spmd_key:
+                raise ValueError(
+                    f"transport_config keys must be non-empty strings, got {spmd_key!r}."
+                )
+            if not isinstance(t_type, str) or not t_type.strip():
+                raise ValueError(
+                    f"transport_config[{spmd_key!r}] must be a non-empty string, got {t_type!r}."
+                )
+
     if placement_runtime is None:
         placement_runtime = PlacementRuntimeConfig()
 
-    controller = ControllerActor.options(runtime_env=runtime_env).remote(  # type: ignore[attr-defined]
-        graph=graph,
-        placement_recipe=placement_recipe,
-        heartbeat_config=heartbeat_config,
-        async_step_config=async_step_config,
-        source_control=source_control,
-        checkpoint_config=checkpoint_config,
-        transport_config=transport_config,
-        profiler_config=profiler_config,
-        placement_runtime=placement_runtime,
+    controller = (
+        cast(Any, ControllerActor)
+        .options(runtime_env=runtime_env)
+        .remote(
+            graph=graph,
+            placement_recipe=placement_recipe,
+            heartbeat_config=heartbeat_config,
+            async_step_config=async_step_config,
+            source_control=source_control,
+            checkpoint_config=checkpoint_config,
+            transport_config=transport_config,
+            profiler_config=profiler_config,
+            placement_runtime=placement_runtime,
+        )
     )
 
     restored_step = await controller.start.remote(
@@ -280,8 +298,15 @@ async def start(
         restore_options=restore_options,
     )
 
-    # Get allocation synchronously after initialization is done
-    allocation = await controller.get_resource_allocation_summary.remote()
+    try:
+        # Get allocation synchronously after initialization is done
+        allocation = await controller.get_resource_allocation_summary.remote()
+    except BaseException:
+        try:
+            await controller.stop.remote(save_checkpoint=False)
+        except Exception:
+            pass
+        raise
 
     return GraphExecution(
         controller_handle=controller,

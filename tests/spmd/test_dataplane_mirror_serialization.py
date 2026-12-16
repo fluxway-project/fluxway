@@ -15,7 +15,7 @@ from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.tensor.backend import use_backend
 from fluxway.common.tensor.sharding import AlgebraicRouting, P, ShardingSpec
 from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
-from fluxway.spmd.worker.data_plane import (
+from fluxway.spmd_runtime.worker.data_plane import (
     SuccessorRouteContext,
     build_step_frame_groups,
     compile_send_plan,

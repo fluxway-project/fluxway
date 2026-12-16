@@ -14,14 +14,14 @@ from fluxway.common.coherence import (
     ParentAuthority,
     CoherenceInstance,
 )
-from fluxway.spmd.worker.coherence_runtime import (
+from fluxway.spmd_runtime.worker.coherence_runtime import (
     CoherenceBatchRetireRuntime,
     ParentGrantReturnRuntime,
     ParentReturnRoute,
 )
-from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
-from fluxway.spmd.worker.data_plane import InstancePublication, PublicationBatch
-from fluxway.rpc.protocol import ReceiverIngressCompletion
+from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
+from fluxway.spmd_runtime.worker.data_plane import InstancePublication, PublicationBatch
+from fluxway.rpc import ReceiverIngressCompletion
 from fluxway.transport.communication import (
     TransportDelegationDescriptor,
     TransportFrameBatch,

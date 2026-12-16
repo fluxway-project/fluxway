@@ -1,7 +1,7 @@
 import numpy as np
 
 from fluxway.common.coherence import CoherenceAction
-from fluxway.spmd.worker.data_plane import build_coherence_frame
+from fluxway.spmd_runtime.worker.data_plane import build_coherence_frame
 from fluxway.transport.coherence import (
     entry_coherence_action,
     entry_layout_state,

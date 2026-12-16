@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from fluxway.common.graph.decorators import data_type
 from fluxway.common.graph.decorators import spmd_source
 from fluxway.reader.grain_reader import GrainReader, StridedIndexSampler
-from fluxway.spmd.worker.operator_manager.dispatcher import ExecutionDispatcher
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import ExecutionDispatcher
 from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.tensor.mesh import DeviceMesh
 

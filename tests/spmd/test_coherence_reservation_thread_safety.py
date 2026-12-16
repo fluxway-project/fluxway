@@ -11,7 +11,7 @@ from fluxway.common.coherence import (
     CoherenceStateTransitionError,
     CoherenceSubject,
 )
-from fluxway.spmd.worker.coherence_sequencer import (
+from fluxway.spmd_runtime.worker.coherence_sequencer import (
     CoherenceSequencer,
     ConsumerLeaseReservationRef,
 )

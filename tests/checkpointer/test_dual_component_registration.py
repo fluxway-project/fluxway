@@ -11,7 +11,7 @@ from fluxway.control_plane.checkpointer import (
     WorkerLocalCheckpointComponent,
 )
 from fluxway.control_plane.checkpointer.component import CheckpointComponentRegistry
-from fluxway.spmd.worker.checkpoint import WorkerCheckpointCoordinator
+from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
 
 jnp = pytest.importorskip("jax.numpy")
 pytest.importorskip("orbax")

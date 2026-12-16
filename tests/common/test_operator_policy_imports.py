@@ -4,16 +4,21 @@ from fluxway.common import types as common_types
 from fluxway.common.types import configs
 
 
-POLICY_NAMES = (
-    "ArgumentType",
+TOP_LEVEL_POLICY_NAMES = (
     "AsyncPolicy",
     "BarrierConfig",
-    "BarrierType",
     "PeriodicBarrierConfig",
     "SchedulePolicy",
     "StandardBarrierConfig",
     "StatePolicy",
 )
+
+INTERNAL_POLICY_NAMES = (
+    "ArgumentType",
+    "BarrierType",
+)
+
+POLICY_NAMES = TOP_LEVEL_POLICY_NAMES + INTERNAL_POLICY_NAMES
 
 
 def test_operator_policies_have_one_import_path():
@@ -22,4 +27,8 @@ def test_operator_policies_have_one_import_path():
         assert policy_type.__module__ == "fluxway.common.graph.policy"
         assert not hasattr(configs, name)
         assert not hasattr(common_types, name)
+    for name in TOP_LEVEL_POLICY_NAMES:
+        assert getattr(fluxway, name) is getattr(operator_policy, name)
+        assert name in fluxway.__all__
+    for name in INTERNAL_POLICY_NAMES:
         assert not hasattr(fluxway, name)

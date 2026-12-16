@@ -19,19 +19,23 @@ from fluxway.common.coherence import (
     CoherenceInstance,
 )
 from fluxway.common.tensor.transport_tensor import TransportTensor
-from fluxway.spmd.worker.worker import LocalSendToken, SPMDWorker, _InputCoherenceGrant
-from fluxway.spmd.worker.coherence_runtime import (
+from fluxway.spmd_runtime.worker.worker import (
+    LocalSendToken,
+    SPMDWorker,
+    _InputCoherenceGrant,
+)
+from fluxway.spmd_runtime.worker.coherence_runtime import (
     CoherenceAdmissionRuntime,
     CoherenceBatchRetireRuntime,
     ParentGrantReturnRuntime,
     _ChildDeliveryReceipts,
     _delegated_reads,
 )
-from fluxway.spmd.worker.data_plane import InstancePublication, PublicationBatch
-from fluxway.rpc.protocol import ReceiverIngressCompletion
-from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
-from fluxway.spmd.worker.data_plane import build_coherence_frame
-from fluxway.spmd.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.data_plane import InstancePublication, PublicationBatch
+from fluxway.rpc import ReceiverIngressCompletion
+from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
+from fluxway.spmd_runtime.worker.data_plane import build_coherence_frame
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
     ExecutionStatus,
 )

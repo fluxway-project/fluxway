@@ -432,10 +432,11 @@ def test_indices_semantics_decoupled_from_axis_size():
     assert domain_a.axes[0].size == domain_b.axes[0].size == 100
 
 
-def test_range_indices_planner_path_does_not_call_materialize(monkeypatch):
-    """RangeIndices is a symbolic routing source; planner must not expand it via _materialize."""
+def test_range_indices_planner_path_does_not_call_materialize():
+    """RangeIndices is a symbolic routing source; planner has no _materialize fallback."""
     import fluxway.transport.planner as planner_mod
 
+    assert not hasattr(planner_mod, "_materialize")
     dst_mesh = DeviceMesh(device_shape=(2,), axis_names=("x",))
     dst_layout = ShardingSpec.chunk(P("x")).bind(dst_mesh)
 
@@ -445,10 +446,6 @@ def test_range_indices_planner_path_does_not_call_materialize(monkeypatch):
         axis_indices=(RangeIndices.contiguous(start=0, length=8),),
     )
 
-    def forbidden(spec, backend):
-        raise AssertionError(f"_materialize called for {type(spec).__name__}")
-
-    monkeypatch.setattr(planner_mod, "_materialize", forbidden)
     plan = TransportPlanner.compute_plan(src_local_rank=0, domain=domain)
 
     assert plan.send_counts.tolist() == [8, 0]

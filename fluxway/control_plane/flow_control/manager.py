@@ -5,7 +5,7 @@ from collections import defaultdict
 
 from fluxway.common.graph import CompiledGraph, GraphExecutionMode
 from fluxway.common.types import AsyncStepConfig, FlowControlState, Graph
-from fluxway.spmd.driver.credit import (
+from fluxway.spmd_runtime.driver.credit import (
     CreditEdge,
     CreditWindow,
     build_credit_edges,

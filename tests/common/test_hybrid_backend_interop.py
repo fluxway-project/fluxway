@@ -54,6 +54,7 @@ def test_export_error_is_propagated_without_conversion_fallback():
 
 def test_dense_export_uses_cpu_jax_platform_and_preserves_values():
     jax = pytest.importorskip("jax")
+    pytest.importorskip("flax")
     from fluxway.example.recommendation.dense_spmd import _local_jax_to_native
 
     source = jax.device_put(np.arange(8, dtype=np.float32), jax.devices("cpu")[0])
@@ -64,6 +65,8 @@ def test_dense_export_uses_cpu_jax_platform_and_preserves_values():
 
 
 def test_dense_export_rejects_non_jax_payload():
+    pytest.importorskip("jax")
+    pytest.importorskip("flax")
     from fluxway.example.recommendation.dense_spmd import _local_jax_to_native
 
     with pytest.raises(TypeError, match="JAX"):

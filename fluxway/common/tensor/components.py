@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from functools import wraps
 from typing import Any
 
 import numpy as np
@@ -12,7 +11,7 @@ from fluxway.common.tensor.index_descriptor import (
     IndexPattern,
 )
 from fluxway.common.coherence.types import PhysicalMutability
-from fluxway.common.runtime.numba_runtime import call_numba_cached
+from fluxway.common.runtime.numba_runtime import cached_numba_kernel
 from fluxway.common.tensor.dlpack import force_writable, is_torch_tensor
 from fluxway.common.tensor.sharding import (
     IdentityIndices,
@@ -291,7 +290,8 @@ def padded_literal_values(
     valid_length: int | None,
     backend: Any,
 ) -> Any:
-    tensor = backend.asarray(values, copy=True)
+    val_device = backend.device_of(values)
+    tensor = backend.asarray(values, device=val_device)
     shape = backend.shape(tensor)
     if len(shape) != 1:
         raise ValueError(f"Literal routing values must be 1-D, got shape={shape}.")
@@ -308,7 +308,9 @@ def padded_literal_values(
         raise ValueError(
             f"Literal routing values length {actual} exceeds routing length {length}."
         )
-    padding = backend.zeros((length - actual,), dtype=backend.dtype(tensor))
+    padding = backend.zeros(
+        (length - actual,), dtype=backend.dtype(tensor), device=val_device
+    )
     return backend.cat([tensor, padding], dim=0)
 
 
@@ -346,6 +348,7 @@ def select_source_geometry_index_source(
     origin_indices: IndexDescriptor | None,
     source_is_content_addressable: bool,
     target_is_content_addressable: bool,
+    target_is_partitioned: bool = False,
 ) -> tuple[Any | None, str]:
     if source_is_content_addressable and not target_is_content_addressable:
         if routing_indices is not None:
@@ -361,6 +364,8 @@ def select_source_geometry_index_source(
         return origin_indices, "origin_indices"
     if routing_indices is not None:
         return routing_indices, "routing_indices"
+    if origin_indices is not None and target_is_partitioned:
+        return origin_indices, "origin_indices"
     return None, "source_layout"
 
 
@@ -388,10 +393,6 @@ class NestedSparseLayout:
     nested_splits: tuple[np.ndarray, ...]
     rows: int
     widths: tuple[int, ...]
-
-    @property
-    def global_tail_shape(self) -> tuple[int, ...]:
-        return self.widths
 
 
 def row_partition_sparse_feature(
@@ -510,13 +511,7 @@ def dense_path_strides(widths: tuple[int, ...]) -> np.ndarray:
 
 def _numba_kernel(**options: Any):
     def decorate(function):
-        dispatcher = njit(**options)(function)
-
-        @wraps(function)
-        def call(*args):
-            return call_numba_cached(dispatcher, *args)
-
-        return call
+        return cached_numba_kernel(njit(**options)(function))
 
     return decorate
 
@@ -536,36 +531,34 @@ def nested_global_positions_kernel(
         out[i] = slot
 
 
-@_numba_kernel(parallel=True, nogil=True, cache=True)
-def scatter_inv_local_kernel(
-    global_positions: np.ndarray,
-    inv_1d: np.ndarray,
-    global_start: int,
-    out: np.ndarray,
-) -> None:
-    for i in prange(inv_1d.shape[0]):  # type: ignore
-        out[i] = global_positions[inv_1d[i]] - global_start
-
-
 _MAX_NESTED_LEVELS = 16
 
 
 @njit(nogil=True)
-def _walk_forward_tree_pad(
+def _walk_forward_tree(
     b: int,
     nested_splits: tuple[np.ndarray, ...],
     strides: np.ndarray,
     widths: np.ndarray,
     flat_to_unique_local: np.ndarray,
+    use_pad_index: bool,
     pad_index: int,
     out_flat: np.ndarray,
+    node_idx: np.ndarray,
+    node_end: np.ndarray,
+    local_idx: np.ndarray,
+    offset_base: np.ndarray,
 ) -> None:
     levels = len(nested_splits)
     stride0 = strides[0]
     base0 = b * stride0
 
-    for slot in range(stride0):
-        out_flat[base0 + slot] = pad_index
+    if use_pad_index:
+        for slot in range(stride0):
+            out_flat[base0 + slot] = pad_index
+    else:
+        for slot in range(stride0):
+            out_flat[base0 + slot] = base0 + slot
 
     if levels == 1:
         start = nested_splits[0][b]
@@ -577,89 +570,6 @@ def _walk_forward_tree_pad(
         for i in range(limit):
             out_flat[base0 + i * stride1] = flat_to_unique_local[start + i]
         return
-
-    node_idx = np.zeros(_MAX_NESTED_LEVELS, dtype=np.int64)
-    node_end = np.zeros(_MAX_NESTED_LEVELS, dtype=np.int64)
-    local_idx = np.zeros(_MAX_NESTED_LEVELS, dtype=np.int64)
-    offset_base = np.zeros(_MAX_NESTED_LEVELS, dtype=np.int64)
-
-    offset_base[0] = base0
-    node_idx[0] = b
-    node_end[0] = b + 1
-
-    node_idx[1] = nested_splits[0][b]
-    node_end[1] = nested_splits[0][b + 1]
-    local_idx[1] = 0
-    offset_base[1] = base0
-
-    curr_level = 1
-    while curr_level > 0:
-        if (
-            node_idx[curr_level] < node_end[curr_level]
-            and local_idx[curr_level] < widths[curr_level - 1]
-        ):
-            curr_node = node_idx[curr_level]
-            curr_local = local_idx[curr_level]
-            curr_offset = offset_base[curr_level] + curr_local * strides[curr_level]
-
-            if curr_level == levels - 1:
-                leaf_start = nested_splits[curr_level][curr_node]
-                leaf_end = nested_splits[curr_level][curr_node + 1]
-                leaf_len = leaf_end - leaf_start
-                leaf_stride = strides[curr_level + 1]
-                w_leaf = widths[curr_level]
-                limit = leaf_len if leaf_len < w_leaf else w_leaf
-                for i in range(limit):
-                    out_flat[curr_offset + i * leaf_stride] = flat_to_unique_local[
-                        leaf_start + i
-                    ]
-                node_idx[curr_level] += 1
-                local_idx[curr_level] += 1
-            else:
-                next_level = curr_level + 1
-                node_idx[next_level] = nested_splits[curr_level][curr_node]
-                node_end[next_level] = nested_splits[curr_level][curr_node + 1]
-                local_idx[next_level] = 0
-                offset_base[next_level] = curr_offset
-                curr_level = next_level
-        else:
-            curr_level -= 1
-            if curr_level > 0:
-                node_idx[curr_level] += 1
-                local_idx[curr_level] += 1
-
-
-@njit(nogil=True)
-def _walk_forward_tree_slot_holes(
-    b: int,
-    nested_splits: tuple[np.ndarray, ...],
-    strides: np.ndarray,
-    widths: np.ndarray,
-    flat_to_unique_local: np.ndarray,
-    out_flat: np.ndarray,
-) -> None:
-    levels = len(nested_splits)
-    stride0 = strides[0]
-    base0 = b * stride0
-
-    for slot in range(stride0):
-        out_flat[base0 + slot] = base0 + slot
-
-    if levels == 1:
-        start = nested_splits[0][b]
-        end = nested_splits[0][b + 1]
-        length = end - start
-        width = widths[0]
-        limit = length if length < width else width
-        stride1 = strides[1]
-        for i in range(limit):
-            out_flat[base0 + i * stride1] = flat_to_unique_local[start + i]
-        return
-
-    node_idx = np.zeros(_MAX_NESTED_LEVELS, dtype=np.int64)
-    node_end = np.zeros(_MAX_NESTED_LEVELS, dtype=np.int64)
-    local_idx = np.zeros(_MAX_NESTED_LEVELS, dtype=np.int64)
-    offset_base = np.zeros(_MAX_NESTED_LEVELS, dtype=np.int64)
 
     offset_base[0] = base0
     node_idx[0] = b
@@ -717,14 +627,25 @@ def _fill_nested_dense_inv_kernel(
 ) -> None:
     batch_size = nested_splits[0].shape[0] - 1
     out_flat = out.ravel()
+    scratch_cols = len(nested_splits) if len(nested_splits) > 1 else 0
+    node_idx = np.empty((batch_size, scratch_cols), dtype=np.int64)
+    node_end = np.empty((batch_size, scratch_cols), dtype=np.int64)
+    local_idx = np.empty((batch_size, scratch_cols), dtype=np.int64)
+    offset_base = np.empty((batch_size, scratch_cols), dtype=np.int64)
     for b in prange(batch_size):  # type: ignore
-        _walk_forward_tree_slot_holes(
+        _walk_forward_tree(
             b,
             nested_splits,
             strides,
             widths,
             flat_to_unique_local,
+            False,
+            0,
             out_flat,
+            node_idx[b],
+            node_end[b],
+            local_idx[b],
+            offset_base[b],
         )
 
 
@@ -734,6 +655,11 @@ def fill_nested_dense_inv_kernel(
     strides: np.ndarray,
     out: np.ndarray,
 ) -> None:
+    if len(nested_splits) > _MAX_NESTED_LEVELS:
+        raise ValueError(
+            f"Nested splits depth {len(nested_splits)} exceeds max supported "
+            f"depth {_MAX_NESTED_LEVELS}."
+        )
     widths = np.asarray(out.shape[1:], dtype=np.int64)
     _fill_nested_dense_inv_kernel(
         flat_to_unique_local,
@@ -755,15 +681,25 @@ def _fill_nested_dense_inv_with_pad_kernel(
 ) -> None:
     batch_size = nested_splits[0].shape[0] - 1
     out_flat = out.ravel()
+    scratch_cols = len(nested_splits) if len(nested_splits) > 1 else 0
+    node_idx = np.empty((batch_size, scratch_cols), dtype=np.int64)
+    node_end = np.empty((batch_size, scratch_cols), dtype=np.int64)
+    local_idx = np.empty((batch_size, scratch_cols), dtype=np.int64)
+    offset_base = np.empty((batch_size, scratch_cols), dtype=np.int64)
     for b in prange(batch_size):  # type: ignore
-        _walk_forward_tree_pad(
+        _walk_forward_tree(
             b,
             nested_splits,
             strides,
             widths,
             flat_to_unique_local,
+            True,
             pad_index,
             out_flat,
+            node_idx[b],
+            node_end[b],
+            local_idx[b],
+            offset_base[b],
         )
 
 
@@ -774,6 +710,11 @@ def fill_nested_dense_inv_with_pad_kernel(
     pad_index: int,
     out: np.ndarray,
 ) -> None:
+    if len(nested_splits) > _MAX_NESTED_LEVELS:
+        raise ValueError(
+            f"Nested splits depth {len(nested_splits)} exceeds max supported "
+            f"depth {_MAX_NESTED_LEVELS}."
+        )
     widths = np.asarray(out.shape[1:], dtype=np.int64)
     _fill_nested_dense_inv_with_pad_kernel(
         flat_to_unique_local,

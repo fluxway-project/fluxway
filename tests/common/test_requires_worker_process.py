@@ -16,7 +16,7 @@ from fluxway.common.graph.decorators import (
     spmd,
 )
 from fluxway import OperatorSpec
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from tests.compiled_graph_fixtures import single_spmd_config
 
 

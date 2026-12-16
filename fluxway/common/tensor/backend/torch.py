@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Any
 
 import numpy as np
@@ -30,9 +31,12 @@ from fluxway.common.tensor.dlpack import (
 from fluxway.common.tensor.dtype import DLDeviceType, DTypeRegistry
 
 
+_torch_host_scope: ContextVar[bool] = ContextVar("torch_host_scope", default=False)
+
+
 class TorchBackend(TensorBackend):
     def __init__(self, compile: bool = False):
-        import torch  # type: ignore
+        import torch
 
         self._torch = torch
         # When ``compile=True`` the user has opted into ``torch.compile``
@@ -43,6 +47,32 @@ class TorchBackend(TensorBackend):
 
     def name(self) -> str:
         return "torch"
+
+    @property
+    def default_device(self) -> str:
+        if _torch_host_scope.get():
+            return "cpu"
+        get_default = getattr(self._torch, "get_default_device", None)
+        if callable(get_default):
+            dev = get_default()
+            if getattr(dev, "type", None) == "cuda":
+                idx = getattr(dev, "index", None)
+                return f"cuda:{int(idx)}" if idx is not None else "cuda"
+        return "cpu"
+
+    @contextmanager
+    def host_scope(self):
+        token = _torch_host_scope.set(True)
+        device_ctx = (
+            self._torch.device("cpu")
+            if hasattr(self._torch, "device")
+            else nullcontext()
+        )
+        try:
+            with device_ctx:
+                yield
+        finally:
+            _torch_host_scope.reset(token)
 
     def empty_cache(self) -> None:
         if self._torch.cuda.is_available():
@@ -144,9 +174,11 @@ class TorchBackend(TensorBackend):
             return None
         target = self._torch.device(device)
         if target.type == "cuda" and target.index is None:
-            if self._torch.cuda.is_available():
-                return self._torch.device("cuda", self._torch.cuda.current_device())
-            return self._torch.device("cuda", 0)
+            if not self._torch.cuda.is_available():
+                raise RuntimeError(
+                    "CUDA device requested on TorchBackend, but torch.cuda is not available."
+                )
+            return self._torch.device("cuda", self._torch.cuda.current_device())
         return target
 
     def _from_numpy(
@@ -345,13 +377,6 @@ class TorchBackend(TensorBackend):
     def print(self, fmt: str, **kwargs) -> None:
         print(fmt.format(**kwargs))
 
-    def unique_consecutive(
-        self, x: Any, return_inverse: bool = False, return_counts: bool = False
-    ) -> Any:
-        return self._torch.unique_consecutive(
-            x, return_inverse=return_inverse, return_counts=return_counts
-        )
-
     def sum(self, x: Any, dim: Any = None) -> Any:
         if dim is not None:
             return x.sum(dim=dim)
@@ -392,40 +417,9 @@ class TorchBackend(TensorBackend):
     def dynamic_slice(self, x: Any, start: Any, size: Any) -> Any:
         """Simulates dynamic slicing using index_select."""
         # Note: robust for dynamic start without CPU sync if we index manually
-        for i, (s, l) in enumerate(zip(start, size, strict=True)):  # type: ignore
+        for i, (s, l) in enumerate(zip(start, size, strict=True)):
             idx = self._torch.arange(l, device=x.device, dtype=self._torch.int64) + s
             x = self._torch.index_select(x, i, idx)
-
-        return x
-
-    def dynamic_slice_in_dim(self, x: Any, start: Any, size: int, axis: int = 0) -> Any:
-        idx = self._torch.arange(size, device=x.device, dtype=self._torch.int64) + start
-        return self._torch.index_select(x, axis, idx)
-
-    def dynamic_slice_update(self, x: Any, update: Any, start: Any) -> Any:
-        """Simulates dynamic update (in-place for Torch).
-
-        Args:
-            x: Target tensor to be updated.
-            update: Tensor containing the update values.
-            start: Tuple of starting indices.
-
-        Returns:
-            The updated tensor.
-        """
-        if isinstance(start, int):
-            x[start : start + update.shape[0]] = update
-        elif isinstance(start, list | tuple):
-            slices = []
-            for i, s in enumerate(start):
-                slice_len = update.shape[i]
-                slices.append(slice(s, s + slice_len))
-            x[tuple(slices)] = update
-        elif self.is_scalar(start):
-            s = int(start)
-            x[s : s + update.shape[0]] = update
-        else:
-            raise NotImplementedError(f"Unsupported start type: {type(start)}")
 
         return x
 
@@ -480,48 +474,6 @@ class TorchBackend(TensorBackend):
         if return_counts:
             result.append(counts)
         return tuple(result)
-
-    def vmap(self, fun: Any, in_axes: Any = 0, out_axes: Any = 0) -> Any:
-        return self._torch.vmap(fun, in_dims=in_axes, out_dims=out_axes)
-
-    def tree_map(self, fun: Any, tree: Any) -> Any:
-        import torch.utils._pytree as pytree  # type: ignore
-
-        return pytree.tree_map(fun, tree)
-
-    def tree_flatten(self, tree: Any) -> tuple[list[Any], Any]:
-        import torch.utils._pytree as pytree  # type: ignore
-
-        return pytree.tree_flatten(tree)
-
-    def tile(self, x: Any, dims: tuple[int, ...]) -> Any:
-        return self._torch.tile(x, dims)
-
-    def scan(self, f: Any, init: Any, xs: Any, length: int | None = None) -> Any:
-        """PyTorch implementation of scan using a simple loop."""
-        carry = init
-        ys = []
-
-        if xs is None:
-            if length is None:
-                raise ValueError("length must be provided if xs is None")
-            xs_iter = range(length)
-        else:
-            if self.is_tensor(xs):
-                xs_iter = xs
-            else:
-                raise NotImplementedError(
-                    "Tuple xs scan not fully supported in simple torch loop yet"
-                )
-
-        for x in xs_iter:
-            carry, y = f(carry, x)
-            ys.append(y)
-
-        if not ys:
-            return carry, []
-
-        return carry, self.stack(ys)
 
     def get_dlpack_slice(self, tensor: Any, cursor: Any | None = None) -> Any:
         sliced_tensor = tensor[cursor] if cursor is not None else tensor

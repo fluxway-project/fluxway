@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from fluxway.spmd.worker.checkpoint_activity import (
+from fluxway.spmd_runtime.worker.checkpoint_activity import (
     CheckpointActivity,
     CheckpointActivityPhase,
 )

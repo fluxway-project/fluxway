@@ -3,7 +3,7 @@ from typing import Any, cast
 import pytest
 
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
-from fluxway.spmd.worker.data_plane import InstancePublication, PublicationBatch
+from fluxway.spmd_runtime.worker.data_plane import InstancePublication, PublicationBatch
 
 
 def test_instance_publication_requires_unique_children() -> None:

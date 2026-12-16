@@ -6,7 +6,7 @@ import pytest
 from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.tensor.sharding import P, ShardingSpec
-from fluxway.spmd.worker.operator_manager.dispatcher import ExecutionDispatcher
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import ExecutionDispatcher
 
 
 def test_permuted_groups_share_context_routing_and_activity():

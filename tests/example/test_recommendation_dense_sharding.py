@@ -1,7 +1,9 @@
 import numpy as np
+import pytest
 
 
 def test_dense_gradient_matches_parameter_sharding_before_accumulation(jax_cpu_pair):
+    pytest.importorskip("flax")
     import jax
     from jax.sharding import Mesh, NamedSharding, PartitionSpec
 

@@ -12,13 +12,15 @@ from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.graph.transfer import WholeUnitRouting
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.common.graph.context import OperatorInstanceContainer
-from fluxway.spmd.worker.operator_manager.operator_manager import OperatorManager
-from fluxway.spmd.worker.data_plane import (
+from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
+    OperatorManager,
+)
+from fluxway.spmd_runtime.worker.data_plane import (
     compile_send_plan,
     SuccessorRouteContext,
     build_step_frame_groups,
 )
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 from fluxway.transport.manifest import ENTRY_EXPECTED_COUNT
 from tests.compiled_graph_fixtures import compile_test_graph, spmd_config_from_graph
 

@@ -705,7 +705,6 @@ def load_trace_from_snapshots(
 def load_trace(path: str | Path) -> ParsedTrace:
     """Parse a Perfetto ``.pftrace`` file produced by FluxWay into typed slices."""
     try:
-        # pyrefly: ignore [missing-import]
         from perfetto.protos.perfetto.trace import perfetto_trace_pb2 as proto
     except ImportError as exc:
         raise ImportError(

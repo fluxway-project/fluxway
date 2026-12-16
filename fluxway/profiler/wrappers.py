@@ -1,22 +1,22 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from typing import Any
 
 from fluxway.common.graph.policy import BarrierConfig
 from fluxway.common.tensor.transport_tensor import TransportTensor
-from fluxway.profiler.clock import AxonNativeHlcBridge, RayFluxwayHlcBridge
+from fluxway.profiler.clock import resolve_clock_bridge
 from fluxway.profiler.record import TraceCarrier
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.profiler.user_api import activate_user_profiler
-from fluxway.rpc.protocol import (
-    AxonDataPlane,
+from fluxway.rpc.contracts import (
     DataPlaneCallable,
-    RayActorDataPlane,
+    HlcClockBridge,
     ReceiverIngressCompletion,
+    TransportTelemetryAdapter,
 )
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 from fluxway.transport.manifest import (
     FRAME_ENTRY_COUNT,
     FRAME_PAYLOAD_COUNT,
@@ -37,22 +37,37 @@ class TracingDataPlaneCallable(DataPlaneCallable):
         self._delegate = delegate
         self._recorder = recorder
         self._remote_spmd_id = remote_spmd_id
+        self.preserve_host_payloads = delegate.preserve_host_payloads
         self._remote_rank = remote_rank
-        self._ray_clock = RayFluxwayHlcBridge()
-        self._axon_clock = AxonNativeHlcBridge()
+        telemetry = delegate.telemetry_adapter()
+        self._receive_frames_profiled = telemetry.receive_frames_profiled
+        self._clock_bridge: HlcClockBridge = resolve_clock_bridge(
+            telemetry.clock_mode,
+            telemetry.clock_bridge_factory,
+        )
+
+    def telemetry_adapter(self) -> TransportTelemetryAdapter:
+        return self._delegate.telemetry_adapter()
 
     @property
     def delegate(self) -> DataPlaneCallable:
         return self._delegate
 
-    async def receive_transport_frames(
+    def receive_transport_frames(
         self,
         frames: tuple[Any, ...],
-    ) -> ReceiverIngressCompletion:
+    ) -> Awaitable[ReceiverIngressCompletion]:
         if not frames:
             raise ValueError("receive_transport_frames requires at least one frame.")
         if not self._recorder.recording_enabled:
-            return await self._delegate.receive_transport_frames(frames)
+            # Zero-coroutine bypass when recording is paused.
+            return self._delegate.receive_transport_frames(frames)
+        return self._receive_transport_frames_traced(frames)
+
+    async def _receive_transport_frames_traced(
+        self,
+        frames: tuple[Any, ...],
+    ) -> ReceiverIngressCompletion:
         carrier = self._recorder.root_carrier.child(
             "transport_frame", self._remote_spmd_id, self._remote_rank
         )
@@ -72,21 +87,23 @@ class TracingDataPlaneCallable(DataPlaneCallable):
                         step=step,
                     )
                 )
-            if isinstance(self._delegate, RayActorDataPlane):
-                result = await self._delegate.receive_transport_frames_profiled(
-                    frames,
-                    profiler_recorder=self._recorder,
-                )
+            if self._receive_frames_profiled is not None:
+                result = await self._receive_frames_profiled(frames, self._recorder)
             else:
                 result = await self._delegate.receive_transport_frames(frames)
         self._record_receive_clock(carrier, result.result)
         return result
 
-    async def receive_control(
+    def receive_control(
         self, op_name: str, step: int, names: list[str], values: list[Any]
     ) -> Any:
         if not self._recorder.recording_enabled:
-            return await self._delegate.receive_control(op_name, step, names, values)
+            return self._delegate.receive_control(op_name, step, names, values)
+        return self._receive_control_traced(op_name, step, names, values)
+
+    async def _receive_control_traced(
+        self, op_name: str, step: int, names: list[str], values: list[Any]
+    ) -> Any:
         carrier = self._recorder.root_carrier.child(
             "control", self._remote_spmd_id, self._remote_rank, op_name, step
         )
@@ -99,11 +116,11 @@ class TracingDataPlaneCallable(DataPlaneCallable):
         self._record_receive_clock(carrier, result)
         return result
 
+    async def close(self) -> None:
+        await self._delegate.close()
+
     def _record_receive_clock(self, carrier: TraceCarrier, result: Any) -> None:
-        if isinstance(self._delegate, AxonDataPlane):
-            received = self._axon_clock.receive_result(carrier, result)
-        else:
-            received = self._ray_clock.receive(carrier)
+        received = self._clock_bridge.receive_carrier(carrier, result)
         self._recorder.data_plane_hlc_receive(
             carrier=received,
             receiver_hlc_physical_ns=received.receiver_hlc_physical_ns,
@@ -141,12 +158,17 @@ class TracingDataPlaneBackendExecutor:
     async def _send(self, send: Any, kwargs: dict[str, Any]) -> Any:
         if not self._recorder.recording_enabled:
             return await send(**kwargs)
+        compiled_plan = kwargs.get("compiled_plan")
+        rank = getattr(compiled_plan, "rank", 0)
         async with self._recorder.data_plane_send_step_frames(
-            rank=int(kwargs.get("rank", 0)),
+            rank=int(rank),
             exec_step=int(kwargs.get("exec_step", 0)),
         ):
             kwargs["profiler_recorder"] = self._recorder
             return await send(**kwargs)
+
+    async def close(self) -> None:
+        await self._delegate.close()
 
 
 class TracingWorkerMailbox(WorkerMailbox):
@@ -171,6 +193,7 @@ class TracingWorkerMailbox(WorkerMailbox):
         expected_orderings: dict[int, int] | None = None,
         transfer_dependencies: dict[int, int] | None = None,
         expected_dependency_decisions: dict[int, int] | None = None,
+        dynamic_expected_transfers: dict[int, int] | None = None,
     ) -> None:
         self._recorder.mailbox_declare_step(
             op_name=op_name,
@@ -187,11 +210,15 @@ class TracingWorkerMailbox(WorkerMailbox):
             expected_orderings,
             transfer_dependencies,
             expected_dependency_decisions,
+            dynamic_expected_transfers=dynamic_expected_transfers,
         )
 
     async def deposit_control_arguments(
         self, op_name: str, step: int, names: list[str], values: list[Any]
     ) -> None:
+        if not self._recorder.recording_enabled:
+            await super().deposit_control_arguments(op_name, step, names, values)
+            return
         async with self._recorder.mailbox_deposit_control(
             op_name=op_name,
             step=step,
@@ -204,7 +231,13 @@ class TracingWorkerMailbox(WorkerMailbox):
         op_name: str,
         sender_id: str,
         frame: TransportFrame,
+        *,
+        validated: bool = False,
     ) -> int:
+        if not self._recorder.recording_enabled:
+            return await super().deposit_transport_frame(
+                op_name, sender_id, frame, validated=validated
+            )
         step = int(frame.frame_i32[FRAME_STEP])
         async with self._recorder.mailbox_deposit_frame(
             op_name=op_name,
@@ -216,6 +249,7 @@ class TracingWorkerMailbox(WorkerMailbox):
                 op_name,
                 sender_id,
                 frame,
+                validated=validated,
             )
 
     async def deposit_local_tensor(
@@ -227,7 +261,9 @@ class TracingWorkerMailbox(WorkerMailbox):
         rank: int,
         tensor: Any,
     ) -> int:
-        if not isinstance(tensor, TransportTensor):
+        if not self._recorder.recording_enabled or not isinstance(
+            tensor, TransportTensor
+        ):
             return await super().deposit_local_tensor(
                 op_name,
                 transfer_code,
@@ -253,10 +289,16 @@ class TracingWorkerMailbox(WorkerMailbox):
             )
 
     async def clear_step(self, op_name: str, step: int) -> None:
+        if not self._recorder.recording_enabled:
+            await super().clear_step(op_name, step)
+            return
         async with self._recorder.mailbox_clear_step(op_name=op_name, step=step):
             await super().clear_step(op_name, step)
 
     async def wait_step_ready(self, op_name: str, step: int) -> None:
+        if not self._recorder.recording_enabled:
+            await super().wait_step_ready(op_name, step)
+            return
         async with self._recorder.mailbox_wait_step_ready(op_name=op_name, step=step):
             await super().wait_step_ready(op_name, step)
 
@@ -280,6 +322,15 @@ class TracingLocalStepPlanExecutor:
 
     async def drain_user_callables(self) -> None:
         return await self._delegate.drain_user_callables()
+
+    def install_instrumentation(self, instrumentation: Any) -> None:
+        self._delegate.install_instrumentation(instrumentation)
+
+    def select(self, spec: Any) -> Any:
+        return self._delegate.select(spec)
+
+    async def execute_selected(self, selected: Any) -> Any:
+        return await self._delegate.execute_selected(selected)
 
     async def drain(self) -> None:
         return await self._delegate.drain()
@@ -324,6 +375,15 @@ class TracingUserCallableExecutor:
                 execution_mode=execution_mode,
             ):
                 return await self._delegate.execute_selected(selected)
+
+    def install_instrumentation(self, instrumentation: Any) -> None:
+        self._delegate.install_instrumentation(instrumentation)
+
+    def select(self, spec: Any) -> Any:
+        return self._delegate.select(spec)
+
+    async def execute_selected(self, selected: Any) -> Any:
+        return await self._delegate.execute_selected(selected)
 
     async def drain(self) -> None:
         return await self._delegate.drain()

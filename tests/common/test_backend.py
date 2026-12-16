@@ -35,6 +35,7 @@ def test_jax_cpu_selection_respects_explicit_device_scope(jax_cpu_pair):
 
 
 def test_jax_dlpack_import_preserves_uint64_with_local_scope():
+    pytest.importorskip("jax")
     source = np.array([2**40], dtype=np.uint64)
 
     adopted = JaxBackend().asarray(source, copy=None)
@@ -44,6 +45,7 @@ def test_jax_dlpack_import_preserves_uint64_with_local_scope():
 
 
 def test_jax_readonly_coherence_alias_imports_without_copy(tmp_path):
+    pytest.importorskip("jax")
     source = np.memmap(
         tmp_path / "source.bin", mode="w+", dtype=np.float32, shape=(32,)
     )
@@ -63,6 +65,7 @@ def test_jax_readonly_coherence_alias_imports_without_copy(tmp_path):
 
 
 def test_jax_readonly_foreign_array_requires_explicit_copy_policy():
+    pytest.importorskip("jax")
     source = np.arange(32, dtype=np.float32)
     source.flags.writeable = False
 
@@ -74,6 +77,7 @@ def test_jax_readonly_foreign_array_requires_explicit_copy_policy():
 
 
 def test_jax_copy_true_creates_distinct_allocation():
+    pytest.importorskip("jax")
     source = np.arange(1024, dtype=np.float32)
 
     result = JaxBackend().asarray(source, copy=True)
@@ -84,6 +88,7 @@ def test_jax_copy_true_creates_distinct_allocation():
 
 
 def test_jax_unknown_readonly_transport_requires_copy_for_zero_copy_policy():
+    pytest.importorskip("jax")
     source = np.arange(32, dtype=np.float32)
     source.flags.writeable = False
     tensor = TransportTensor(source).zero_copy_readonly_alias()
@@ -96,7 +101,7 @@ def test_jax_unknown_readonly_transport_requires_copy_for_zero_copy_policy():
 
 
 def test_jax_readonly_jax_payload_keeps_native_zero_copy_identity():
-    import jax.numpy as jnp
+    jnp = pytest.importorskip("jax.numpy")
 
     source = jnp.arange(32, dtype=jnp.float32)
     tensor = TransportTensor(source).zero_copy_readonly_alias()
@@ -107,6 +112,7 @@ def test_jax_readonly_jax_payload_keeps_native_zero_copy_identity():
 
 
 def test_jax_dlpack_export_rejects_invalidated_and_released_tensor():
+    pytest.importorskip("jax")
     invalidated = TransportTensor(
         np.arange(8, dtype=np.float32)
     ).zero_copy_readonly_alias()
@@ -124,6 +130,8 @@ def test_jax_dlpack_export_rejects_invalidated_and_released_tensor():
 
 
 def test_jax_asarray_propagates_broken_dlpack_error():
+    pytest.importorskip("jax")
+
     class BrokenDLPackTensor:
         dtype = np.dtype(np.float32)
         shape = (1,)
@@ -298,14 +306,11 @@ def test_contiguous_view_jax_wrapper_array_interface():
 
 
 def test_as_native_zerocopy_numba_cuda():
-    try:
-        from numba import cuda
-        import cupy as cp
-
-        if not cuda.is_available():
-            pytest.skip("CUDA not available for Numba")
-    except Exception:
-        pytest.skip("Numba or CuPy not available")
+    cuda = pytest.importorskip("numba.cuda")
+    cp = pytest.importorskip("cupy")
+    if not cuda.is_available():
+        pytest.skip("CUDA not available for Numba")
+        return
 
     nb_arr = cuda.to_device(np.arange(16, dtype=np.float32))
     assert nb_arr is not None
@@ -317,16 +322,14 @@ def test_as_native_zerocopy_numba_cuda():
 
 
 def test_jax_asarray_transport_tensor_and_numba_zero_copy():
-    try:
-        import jax
-        import cupy as cp
-        from numba import cuda
-        from fluxway.common.tensor.transport_tensor import TransportTensor
+    from fluxway.common.tensor.transport_tensor import TransportTensor
 
-        if not cuda.is_available():
-            pytest.skip("CUDA not available")
-    except Exception:
-        pytest.skip("JAX, CuPy, or Numba not available")
+    jax = pytest.importorskip("jax")
+    cp = pytest.importorskip("cupy")
+    cuda = pytest.importorskip("numba.cuda")
+    if not cuda.is_available():
+        pytest.skip("CUDA not available")
+        return
 
     try:
         jax_gpu_devices = jax.devices("gpu")
@@ -334,8 +337,10 @@ def test_jax_asarray_transport_tensor_and_numba_zero_copy():
         if "no platforms that are instances of gpu are present" not in str(error):
             raise
         pytest.skip("JAX GPU backend not available")
+        return
     if not jax_gpu_devices:
         pytest.skip("JAX GPU backend has no devices")
+        return
 
     with use_backend("jax"):
         b = get_backend()
@@ -497,6 +502,7 @@ def test_torch_backend_extended_dtypes_unique_readonly_and_mean():
 
 
 def test_backend_asarray_tree():
+    jax = pytest.importorskip("jax")
     with use_backend("jax"):
         b = get_backend()
         tree = {
@@ -505,7 +511,6 @@ def test_backend_asarray_tree():
             "c": (np.arange(2),),
         }
         res = b.asarray_tree(tree, copy=None)
-        import jax
 
         assert isinstance(res["a"], jax.Array)
         assert isinstance(res["b"][0], jax.Array)

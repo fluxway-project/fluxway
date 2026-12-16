@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from math import prod
 import sys
 import threading
@@ -18,6 +19,7 @@ from fluxway.common.tensor.backend.base import (
 )
 from fluxway.common.tensor.dlpack import (
     DLPackObject,
+    _get_cupy_module,
     ensure_dlpack_compatible_ndarray,
     is_torch_tensor,
     prepare_torch_for_dlpack,
@@ -28,14 +30,11 @@ from fluxway.common.tensor.protocol import is_transport_tensor
 
 class JaxBackend(TensorBackend):
     def __init__(self):
-        # pyrefly: ignore [missing-import]
         import jax
         import jax.numpy as jnp
-        from jax.extend import backend
 
         self._jnp = jnp
         self._jax = jax
-        self._jax_backend = backend
         self._enable_x64 = jax.enable_x64
         _register_jax_view_pytree()
         from fluxway.common.tensor.transport_tensor import (
@@ -50,23 +49,60 @@ class JaxBackend(TensorBackend):
     def _resolve_device(self, device: str | None) -> Any:
         if device is None:
             return None
+        if isinstance(device, self._jax.Device):
+            return device
+        raw = device.strip().lower()
+        if ":" in raw:
+            platform_raw, idx_str = raw.split(":", 1)
+            try:
+                idx = int(idx_str)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid JAX device index in selector {device!r}."
+                ) from exc
+            if idx < 0:
+                raise ValueError(f"Invalid JAX device index in selector {device!r}.")
+            platform = "gpu" if platform_raw == "cuda" else platform_raw
+            devices = self._jax.devices(platform)
+            for dev in devices:
+                if int(dev.id) == idx:
+                    return dev
+            raise ValueError(f"Unknown JAX device selector: {device!r}.")
+        platform = "gpu" if raw == "cuda" else raw
         # A concrete device in the active JAX context disambiguates a platform.
         preferred = self._jax.config.jax_default_device
-        if isinstance(preferred, self._jax.Device) and preferred.platform == device:
+        if isinstance(preferred, self._jax.Device) and preferred.platform == platform:
             return preferred
-        devices = self._jax.devices(device)
-        if len(devices) != 1:
-            raise ValueError(
-                f"JAX device selector must resolve to exactly one device: {device!r}."
-            )
-        return devices[0]
+        devices = self._jax.devices(platform)
+        if len(devices) == 1:
+            return devices[0]
+        raise ValueError(
+            f"JAX device selector must resolve to exactly one device: {device!r}."
+        )
 
     def name(self) -> str:
         return "jax"
 
+    @property
+    def default_device(self) -> str:
+        preferred = self._jax.config.jax_default_device
+        if isinstance(preferred, self._jax.Device):
+            if preferred.platform in ("cuda", "gpu"):
+                return f"cuda:{int(preferred.id)}"
+            return "cpu"
+        default_platform = self._jax.default_backend()
+        if default_platform in ("cuda", "gpu"):
+            return "cuda"
+        return "cpu"
+
+    @contextmanager
+    def host_scope(self):
+        cpu_devices = self._jax.devices("cpu")
+        with self._jax.default_device(cpu_devices[0]):
+            yield
+
     def empty_cache(self) -> None:
         self._jax.clear_caches()
-        self._jax_backend.clear_backends()
 
     def allocation_descriptor(self, value: Any) -> AllocationDescriptor:
         if not isinstance(value, self._jax.Array):
@@ -123,7 +159,6 @@ class JaxBackend(TensorBackend):
                     return self._jnp.array(x, copy=True)
             return x
 
-        fresh_numpy_copy = False
         if (
             hasattr(x, "flags")
             and hasattr(x.flags, "c_contiguous")
@@ -134,17 +169,18 @@ class JaxBackend(TensorBackend):
                     "jax zero-copy conversion requires a contiguous source."
                 )
             if hasattr(x, "__cuda_array_interface__"):
-                import cupy as cp
-
+                cp = _get_cupy_module()
+                if cp is None:
+                    raise RuntimeError(
+                        "Contiguous CUDA array conversion requires CuPy."
+                    )
                 x = cp.ascontiguousarray(x)
             else:
                 x = np.ascontiguousarray(x)
-                fresh_numpy_copy = True
 
         with self._x64_scope():
             if copy is True and isinstance(x, np.ndarray):
-                host_copy = x if fresh_numpy_copy else np.array(x, copy=True)
-                return self._jnp.array(host_copy, device=resolved_device)
+                return self._jnp.array(x, copy=True, device=resolved_device)
             if (
                 hasattr(x, "flags")
                 and hasattr(x.flags, "writeable")
@@ -166,8 +202,9 @@ class JaxBackend(TensorBackend):
                     x, device=resolved_device, copy=copy
                 )
             if hasattr(x, "__cuda_array_interface__"):
-                import cupy as cp
-
+                cp = _get_cupy_module()
+                if cp is None:
+                    raise RuntimeError("CUDA array-interface JAX import requires CuPy.")
                 cp_view = cp.asarray(x)
                 if not cp_view.flags.c_contiguous:
                     if copy is False:
@@ -273,13 +310,10 @@ class JaxBackend(TensorBackend):
     def dtype(self, tensor: Any) -> Any:
         return tensor.dtype
 
-    def shape(self, tensor: Any) -> Any:
-        return tensor.shape
+    def shape(self, tensor: Any) -> tuple[int, ...]:
+        return tuple(int(d) for d in tensor.shape)
 
     def reshape(self, tensor: Any, shape: Any) -> Any:
-        return self._jnp.reshape(tensor, shape)
-
-    def view(self, tensor: Any, shape: Any) -> Any:
         return self._jnp.reshape(tensor, shape)
 
     def size(self, tensor: Any) -> int:
@@ -343,24 +377,6 @@ class JaxBackend(TensorBackend):
     def diff(self, x: Any, dim: int = -1) -> Any:
         with self._x64_scope():
             return self._jnp.diff(x, axis=dim)
-
-    def unique_consecutive(
-        self, x: Any, return_inverse: bool = False, return_counts: bool = False
-    ) -> Any:
-        with self._x64_scope():
-            mask = self._jnp.concatenate([self._jnp.array([True]), x[1:] != x[:-1]])
-            uniques = x[mask]
-            if not return_inverse and not return_counts:
-                return uniques
-
-            outputs: list[Any] = [uniques]
-            if return_inverse:
-                outputs.append(self._jnp.cumsum(mask) - 1)
-            if return_counts:
-                indices = self._jnp.flatnonzero(mask)
-                appended = self._jnp.append(indices, self._jnp.array([len(x)]))
-                outputs.append(self._jnp.diff(appended))
-            return tuple(outputs)
 
     def unique(
         self,
@@ -427,47 +443,11 @@ class JaxBackend(TensorBackend):
         if (isinstance(size, int | float) or self.is_scalar(size)) and ndim == 1:
             size = (size,)
 
-        return self._jax.lax.dynamic_slice(x, start, size)  # type: ignore
-
-    def dynamic_slice_in_dim(self, x: Any, start: Any, size: int, axis: int = 0) -> Any:
-        ndim = x.ndim
-        start_indices = [0] * ndim
-        start_indices[axis] = start
-
-        slice_sizes = list(x.shape)
-        slice_sizes[axis] = size
-
-        return self._jax.lax.dynamic_slice(x, tuple(start_indices), tuple(slice_sizes))
-
-    def dynamic_slice_update(self, x: Any, update: Any, start: Any) -> Any:
-        # Ensure start is a tuple matching input dimensions
-        if isinstance(start, int):
-            start = (start,) + (0,) * (x.ndim - 1)
-        elif self.is_scalar(start):
-            start = (start,) + (0,) * (x.ndim - 1)
-        elif isinstance(start, list | tuple) and len(start) < x.ndim:
-            start = tuple(start) + (0,) * (x.ndim - len(start))
-
-        return self._jax.lax.dynamic_update_slice(x, update, start)
+        return self._jax.lax.dynamic_slice(x, start, size)
 
     def bincount(self, x: Any, weights: Any | None = None, minlength: int = 0) -> Any:
         with self._x64_scope():
             return self._jnp.bincount(x, weights=weights, length=minlength)
-
-    def vmap(self, fun: Any, in_axes: Any = 0, out_axes: Any = 0) -> Any:
-        return self._jax.vmap(fun, in_axes=in_axes, out_axes=out_axes)
-
-    def tree_map(self, fun: Any, tree: Any) -> Any:
-        return self._jax.tree.map(fun, tree)
-
-    def tree_flatten(self, tree: Any) -> tuple[list[Any], Any]:
-        return self._jax.tree.flatten(tree)
-
-    def tile(self, x: Any, dims: tuple[int, ...]) -> Any:
-        return self._jnp.tile(x, dims)
-
-    def scan(self, f: Any, init: Any, xs: Any, length: int | None = None) -> Any:
-        return self._jax.lax.scan(f, init, xs, length=length)
 
     def get_dlpack_slice(self, tensor: Any, cursor: Any | None = None) -> Any:
         # returns a zero-copy wrapper for JAX
@@ -509,11 +489,14 @@ def _reconstruct_jax_array(np_array):
 
 
 class JAXViewWrapper:
+    __slots__ = ("arr", "slices", "_shape", "_dtype", "_cached_sliced_arr")
+
     def __init__(self, arr, slices):
         self.arr = arr
         # Normalize integer prefix lengths to explicit slice(0, n, 1) so
         # __array_interface__, __jax_array__, __dlpack__, and __getitem__ agree.
         self.slices = slice(0, slices, 1) if isinstance(slices, int) else slices
+        self._cached_sliced_arr: Any = None
         desc = {
             "shape": self.arr.shape,
             "strides": None,
@@ -542,10 +525,10 @@ class JAXViewWrapper:
         return self._dtype
 
     def __getitem__(self, key):
-        return self.arr[self.slices][key]
+        return self._sliced_arr[key]
 
     def __jax_array__(self):
-        return self.arr[self.slices]
+        return self._sliced_arr
 
     @property
     def __cuda_array_interface__(self):
@@ -577,7 +560,7 @@ class JAXViewWrapper:
 
     @property
     def _sliced_arr(self):
-        if not hasattr(self, "_cached_sliced_arr"):
+        if self._cached_sliced_arr is None:
             self._cached_sliced_arr = self.arr[self.slices]
         return self._cached_sliced_arr
 
@@ -602,7 +585,7 @@ class JAXViewWrapper:
         return self._sliced_arr.__dlpack__(**kwargs)
 
     def __dlpack_device__(self):
-        return self._sliced_arr.__dlpack_device__()
+        return self.arr.__dlpack_device__()
 
     def __reduce__(self):
         sliced_np = np.asarray(self._sliced_arr)

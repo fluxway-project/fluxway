@@ -478,7 +478,7 @@ def test_hol_diagnostics_scope_phase_names_to_schedule_group():
 def test_mixed_state_locks_cover_named_resources_in_plans_and_diagnostics(reverse):
     from fluxway.common.graph.compiler import GraphCompiler
     from fluxway.common.tensor.mesh import DeviceMesh
-    from fluxway.spmd.worker.operator_plan import compile_operator_plans
+    from fluxway.spmd_runtime.worker.operator_plan import compile_operator_plans
     from tests.compiled_graph_fixtures import compiled_spmd_spec
 
     policies = [
@@ -524,7 +524,7 @@ def test_mixed_state_locks_cover_named_resources_in_plans_and_diagnostics(revers
 def test_append_does_not_renumber_existing_state_or_commit_locks():
     from fluxway.common.graph.compiler import GraphCompiler
     from fluxway.common.tensor.mesh import DeviceMesh
-    from fluxway.spmd.worker.operator_plan import compile_operator_plans
+    from fluxway.spmd_runtime.worker.operator_plan import compile_operator_plans
     from tests.compiled_graph_fixtures import compiled_spmd_spec
 
     compiler = GraphCompiler(graph_id="append-state")
@@ -556,7 +556,7 @@ def test_append_does_not_renumber_existing_state_or_commit_locks():
 def test_multi_resource_order_is_derived_once_and_shared_by_plan_and_diagnostics():
     from fluxway.common.graph.compiler import GraphCompiler
     from fluxway.common.tensor.mesh import DeviceMesh
-    from fluxway.spmd.worker.operator_plan import compile_operator_plans
+    from fluxway.spmd_runtime.worker.operator_plan import compile_operator_plans
     from tests.compiled_graph_fixtures import compiled_spmd_spec
 
     resources = {

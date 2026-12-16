@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+import threading
 import time
+from typing import Any
 
 from fluxway.profiler.errors import ClockSyncUnstable, MissingAxonNativeHlc
 from fluxway.profiler.record import TraceCarrier, TraceClockSource, merge_hlc
+from fluxway.rpc.contracts import HlcClockBridge
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,23 +53,18 @@ class ClockCalibration:
 
 
 class RayFluxwayHlcBridge:
-    def make_send_carrier(self, carrier: TraceCarrier, *parts: object) -> TraceCarrier:
-        return carrier.child(*parts)
-
     def receive(self, carrier: TraceCarrier) -> TraceCarrier:
         physical, logical = merge_hlc(time.perf_counter_ns(), 0, carrier)
-        return TraceCarrier(
-            run_id_hash=carrier.run_id_hash,
-            flow_id=carrier.flow_id,
-            task_id=carrier.task_id,
-            parent_task_id=carrier.parent_task_id,
-            sender_local_ts_ns=carrier.sender_local_ts_ns,
-            sender_hlc_physical_ns=carrier.sender_hlc_physical_ns,
-            sender_hlc_logical=carrier.sender_hlc_logical,
+        return replace(
+            carrier,
             receiver_hlc_physical_ns=physical,
             receiver_hlc_logical=logical,
             clock_source=int(TraceClockSource.FLUXWAY_RAY),
         )
+
+    def receive_carrier(self, carrier: TraceCarrier, result: Any) -> TraceCarrier:
+        del result
+        return self.receive(carrier)
 
 
 class AxonNativeHlcBridge:
@@ -84,15 +82,50 @@ class AxonNativeHlcBridge:
                 result_type=type(result).__qualname__,
                 has_metadata=metadata is not None,
             )
-        return TraceCarrier(
-            run_id_hash=carrier.run_id_hash,
-            flow_id=carrier.flow_id,
-            task_id=carrier.task_id,
-            parent_task_id=carrier.parent_task_id,
-            sender_local_ts_ns=carrier.sender_local_ts_ns,
-            sender_hlc_physical_ns=carrier.sender_hlc_physical_ns,
-            sender_hlc_logical=carrier.sender_hlc_logical,
+        return replace(
+            carrier,
             receiver_hlc_physical_ns=int(physical),
             receiver_hlc_logical=int(logical),
             clock_source=int(TraceClockSource.AXON_NATIVE),
         )
+
+    def receive_carrier(self, carrier: TraceCarrier, result: Any) -> TraceCarrier:
+        return self.receive_result(carrier, result)
+
+
+_CLOCK_BRIDGE_LOCK = threading.RLock()
+_CLOCK_BRIDGE_FACTORIES: dict[str, Callable[[], HlcClockBridge]] = {
+    "ray": RayFluxwayHlcBridge,
+    "axon": AxonNativeHlcBridge,
+}
+
+
+def register_clock_bridge(
+    clock_mode: str,
+    factory: Callable[[], HlcClockBridge],
+) -> None:
+    """Register an HLC clock bridge factory for a transport clock_mode (OCP)."""
+    normalized = clock_mode.strip().lower()
+    if not normalized:
+        raise ValueError("clock_mode must be a non-empty string.")
+    with _CLOCK_BRIDGE_LOCK:
+        _CLOCK_BRIDGE_FACTORIES[normalized] = factory
+
+
+def resolve_clock_bridge(
+    clock_mode: str,
+    clock_bridge_factory: Callable[[], HlcClockBridge] | None = None,
+) -> HlcClockBridge:
+    """Resolve the HLC clock bridge from an explicit factory or registered clock_mode."""
+    if clock_bridge_factory is not None:
+        return clock_bridge_factory()
+    normalized = clock_mode.strip().lower()
+    with _CLOCK_BRIDGE_LOCK:
+        factory = _CLOCK_BRIDGE_FACTORIES.get(normalized)
+        if factory is None:
+            registered = sorted(_CLOCK_BRIDGE_FACTORIES)
+            raise ValueError(
+                f"Unsupported transport clock_mode={clock_mode!r}; registered modes: "
+                f"{registered}."
+            )
+    return factory()

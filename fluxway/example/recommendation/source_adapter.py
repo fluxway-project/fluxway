@@ -16,7 +16,7 @@ from fluxway.common.ingestion.source_scan import (
     SourceScanStatus,
 )
 from fluxway.common.core.metadata import metadata_digest, pack_metadata
-from fluxway.common.graph.config import SPMDConfig
+from fluxway import SPMDConfig
 from fluxway.control_plane.components import DriverComponentContext
 from fluxway.control_plane.ingestion.activation import (
     IngestionLayoutActivationComponent,

@@ -28,7 +28,7 @@ from fluxway.control_plane.checkpointer.component import CheckpointComponentRegi
 from fluxway.control_plane.checkpointer.checkpoint import FluxwayCheckpointer
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
 from fluxway.common.types.checkpoint import CheckpointRetentionPolicy
-from fluxway.spmd.worker.checkpoint import WorkerCheckpointCoordinator
+from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
 
 se = pytest.importorskip("sparse_embedding")
 lance = pytest.importorskip("lance")

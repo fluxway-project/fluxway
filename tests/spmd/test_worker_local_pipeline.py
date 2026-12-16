@@ -11,13 +11,13 @@ from fluxway.common.graph.schedule_semantics import compile_phase_schedule
 from fluxway.common.types import DrainBoundary
 from fluxway import OperatorSpec
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
-from fluxway.spmd.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
     ExecutionStatus,
 )
-from fluxway.spmd.worker.admission import AdmissionAction, StepAdmissionState
-from fluxway.spmd.worker.source_maintenance import SourcePipelineMaintenance
-from fluxway.spmd.worker.worker import (
+from fluxway.spmd_runtime.worker.admission import AdmissionAction, StepAdmissionState
+from fluxway.spmd_runtime.worker.source_maintenance import SourcePipelineMaintenance
+from fluxway.spmd_runtime.worker.worker import (
     LocalInputPrepareRuntime,
     SPMDWorker,
     _PreparedOperatorInput,

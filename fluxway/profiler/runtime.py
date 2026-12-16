@@ -14,7 +14,7 @@ from fluxway.profiler.wrappers import (
     TracingUserCallableExecutor,
     TracingWorkerMailbox,
 )
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 
 
 class ProfilerRuntimeFactory:

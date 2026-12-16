@@ -1,7 +1,7 @@
 from fluxway.common.graph.canonical_lanes import compute_operator_static_priority
 from fluxway.common.graph.policy import AsyncPolicy, SchedulePolicy
 from fluxway import OperatorSpec
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 
 
 PHASES = (
@@ -25,9 +25,9 @@ class DummyManager:
 
 
 def worker_with(metas):
-    worker_cls = (
-        SPMDWorker.__ray_metadata__.modified_class  # type: ignore[attr-defined]
-    )  # pyrefly: ignore [missing-attribute]
+    from typing import Any, cast
+
+    worker_cls = cast(Any, SPMDWorker).__ray_metadata__.modified_class
     worker = object.__new__(worker_cls)
     worker._op_manager = DummyManager(metas)
     worker._input_prepare_runtime = None

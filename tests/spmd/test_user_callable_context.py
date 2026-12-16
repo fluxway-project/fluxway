@@ -17,15 +17,15 @@ from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import SPMDConfig
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
 from fluxway.profiler.record import PAYLOAD_START_COLUMN
-from fluxway.spmd.worker.user_callable_executor import (
+from fluxway.spmd_runtime.worker.user_callable_executor import (
     USER_CALLABLE_DEFAULT_OPERATOR_LANE,
     SPMDObjectScope,
     UserCallableExecutor,
     UserCallableLane,
     UserCallableSpec,
 )
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 

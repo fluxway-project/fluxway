@@ -7,12 +7,12 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.spmd.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
     ExecutionStatus,
 )
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.transport.manifest import (
     PayloadRole,
     TensorEntryKind,
