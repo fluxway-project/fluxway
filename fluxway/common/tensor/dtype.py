@@ -45,7 +45,11 @@ class DLDeviceType(IntEnum):
 
 
 def is_gpu_device_type(device_type: int) -> bool:
-    return device_type in (DLDeviceType.CUDA, DLDeviceType.ROCM)
+    return device_type in (
+        DLDeviceType.CUDA,
+        DLDeviceType.ROCM,
+        DLDeviceType.CUDA_MANAGED,
+    )
 
 
 class PayloadDType(IntEnum):

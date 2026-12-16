@@ -99,6 +99,9 @@ async def test_worker_local_records_require_exact_topology(tmp_path):
 
 @pytest.mark.asyncio
 async def test_orbax_rollback_is_safe_when_cleanup_races(tmp_path, monkeypatch):
+    pytest.importorskip("jax")
+    pytest.importorskip("orbax.checkpoint")
+
     async def save(module, context):
         return {"weights": np.array([1.0])}
 
@@ -149,6 +152,9 @@ async def test_orbax_rollback_is_safe_when_cleanup_races(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_orbax_rollback_removes_regular_completion_marker(tmp_path):
+    pytest.importorskip("jax")
+    pytest.importorskip("orbax.checkpoint")
+
     async def save(module, context):
         return {"weights": np.array([1.0])}
 
@@ -185,6 +191,9 @@ async def test_orbax_rollback_removes_regular_completion_marker(tmp_path):
 
 @pytest.mark.asyncio
 async def test_orbax_restore_rejects_noncollective_topology(tmp_path, monkeypatch):
+    pytest.importorskip("jax")
+    pytest.importorskip("orbax.checkpoint")
+
     async def save(module, context):
         return {"weights": np.array([1.0])}
 

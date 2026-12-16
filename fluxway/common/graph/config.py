@@ -10,6 +10,7 @@ from fluxway.common.graph.ir import CompiledGraph, DependencySpec, SPMDGraphView
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.runtime.transport import (
     DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
+    DEFAULT_TRANSPORT_TYPE,
 )
 from fluxway.common.runtime.worker_env import WorkerEnvMode
 from fluxway.resources import ResourceProfile
@@ -123,8 +124,10 @@ class SPMDConfig(FluxwayBaseSchema):
     # for SPMDWorker Ray actors (pre-spawn runtime_env + early setup_and_start).
     worker_env_mode: WorkerEnvMode = WorkerEnvMode.FLUXWAY_ONLY
 
-    # Transport backend for data plane RPC (e.g. "ray", "axon")
-    transport_type: str = "ray"
+    # Transport backend for data plane RPC (e.g. "axon", "ray", "ray_rdt", "local")
+    transport_type: str = DEFAULT_TRANSPORT_TYPE
+    # Transport-specific options passed to DataPlaneRegistry.build_link_config (OCP)
+    transport_options: dict[str, Any] = Field(default_factory=dict)
 
     data_plane_batch_max_frames: int = 8
     data_plane_batch_flush_us: int = 100

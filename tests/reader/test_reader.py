@@ -11,6 +11,9 @@ import os
 
 import pytest
 
+pytest.importorskip("grain.python")
+pytest.importorskip("jax")
+
 import fluxway
 from fluxway.control_plane.graph.functional import FunctionalGraph
 from fluxway.placement import AFFINITY_FIRST, PlacementRecipe, ResourceProfile

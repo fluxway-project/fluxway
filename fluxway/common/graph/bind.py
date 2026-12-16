@@ -7,7 +7,10 @@ from fluxway.common.graph.decorators import (
     spmd,
     spmd_source,
 )
-from fluxway.common.runtime.transport import DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES
+from fluxway.common.runtime.transport import (
+    DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
+    DEFAULT_TRANSPORT_TYPE,
+)
 from fluxway.common.runtime.worker_env import WorkerEnvMode
 
 
@@ -102,6 +105,8 @@ def bind_spmd(
     heartbeat_timeout_s: float = 90.0,
     max_rank_step_skew: int = 0,
     worker_env_mode: WorkerEnvMode | str = WorkerEnvMode.FLUXWAY_ONLY,
+    transport_type: str = DEFAULT_TRANSPORT_TYPE,
+    transport_options: dict[str, Any] | None = None,
     data_plane_ray_object_store_threshold_bytes: int = DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
     **operator_configs: dict[str, Any],
 ) -> type:
@@ -140,6 +145,8 @@ def bind_spmd(
         "runtime_env": runtime_env,
         "driver_runtime_env": driver_runtime_env,
         "worker_env_mode": worker_env_mode,
+        "transport_type": transport_type,
+        "transport_options": transport_options,
         "data_plane_ray_object_store_threshold_bytes": data_plane_ray_object_store_threshold_bytes,
         "checkpoint_components": checkpoint_components,
         "heartbeat_interval_s": heartbeat_interval_s,

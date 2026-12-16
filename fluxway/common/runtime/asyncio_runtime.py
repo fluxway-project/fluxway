@@ -20,7 +20,7 @@ def use_uvloop() -> bool:
 
 def run(coro: Coroutine[Any, Any, Any]) -> Any:
     if use_uvloop():
-        import uvloop  # pyrefly: ignore [missing-import]
+        import uvloop
 
         return uvloop.run(coro)
     return asyncio.run(coro)

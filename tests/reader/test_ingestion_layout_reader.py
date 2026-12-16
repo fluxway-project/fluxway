@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 
-# pyrefly: ignore[missing-import]
 import msgpack
 import pytest
 

@@ -9,6 +9,7 @@ from math import prod
 import sys
 import threading
 from typing import TYPE_CHECKING, Any, Literal, cast
+import weakref
 
 import numpy as np
 
@@ -150,7 +151,11 @@ def _detect_numpy_dlpack_params() -> frozenset[str]:
 
 
 _NUMPY_DLPACK_PARAMS = _detect_numpy_dlpack_params()
-_DLPACK_MAX_VERSION_SUPPORT: dict[type, bool] = {}
+_DLPACK_MAX_VERSION_LOCK = threading.Lock()
+_DLPACK_MAX_VERSION_SUPPORT: weakref.WeakKeyDictionary[type, bool] = (
+    weakref.WeakKeyDictionary()
+)
+_CUPY_PROBE_LOCK = threading.Lock()
 _CUPY_PROBED = False
 _CUPY_MODULE: Any | None = None
 
@@ -162,21 +167,35 @@ def _get_cupy_module() -> Any | None:
         return existing
     if _CUPY_PROBED:
         return _CUPY_MODULE
-    _CUPY_PROBED = True
-    try:
-        import cupy as _cp  # type: ignore
-    except ImportError:
-        _CUPY_MODULE = None
-    else:
-        _CUPY_MODULE = _cp
-    return _CUPY_MODULE
+    with _CUPY_PROBE_LOCK:
+        if _CUPY_PROBED:
+            return _CUPY_MODULE
+        try:
+            import cupy as _cp
+        except ImportError:
+            _CUPY_MODULE = None
+        else:
+            _CUPY_MODULE = _cp
+        _CUPY_PROBED = True
+        return _CUPY_MODULE
+
+
+def is_cupy_array(value: Any) -> bool:
+    """Return True when *value* is a ``cupy.ndarray`` without importing ``cupy`` eagerly."""
+    if not hasattr(value, "__cuda_array_interface__"):
+        return False
+    cp_mod = sys.modules.get("cupy")
+    if cp_mod is not None:
+        return isinstance(value, cp_mod.ndarray)
+    return type(value).__module__.split(".", 1)[0] == "cupy"
 
 
 def _supports_dlpack_max_version(obj: Any) -> bool:
     if type(obj) is np.ndarray:
         return "max_version" in _NUMPY_DLPACK_PARAMS
     cls = type(obj)
-    cached = _DLPACK_MAX_VERSION_SUPPORT.get(cls)
+    with _DLPACK_MAX_VERSION_LOCK:
+        cached = _DLPACK_MAX_VERSION_SUPPORT.get(cls)
     if cached is not None:
         return cached
     try:
@@ -184,7 +203,8 @@ def _supports_dlpack_max_version(obj: Any) -> bool:
         supported = "max_version" in sig.parameters
     except (TypeError, ValueError):
         supported = False
-    _DLPACK_MAX_VERSION_SUPPORT[cls] = supported
+    with _DLPACK_MAX_VERSION_LOCK:
+        _DLPACK_MAX_VERSION_SUPPORT[cls] = supported
     return supported
 
 
@@ -427,10 +447,7 @@ def is_jax_array(value: Any) -> bool:
         return False
     if is_torch_tensor(value):
         return False
-    if hasattr(value, "__jax_array__") or hasattr(value, "addressable_shards"):
-        return True
-    cls = type(value)
-    return cls.__name__ == "JAXViewWrapper" and cls.__module__.startswith("fluxway.")
+    return hasattr(value, "__jax_array__") or hasattr(value, "addressable_shards")
 
 
 def strip_dlpack_ndarray_subclass(arr: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
@@ -558,6 +575,18 @@ def _inspect_capsule(
     )
 
 
+def is_gpu_payload(payload: Any) -> bool:
+    if isinstance(payload, np.ndarray):
+        return False
+    if is_torch_tensor(payload):
+        return bool(getattr(payload, "is_cuda", False))
+    dlpack_device_fn = getattr(payload, "__dlpack_device__", None)
+    if callable(dlpack_device_fn):
+        dev_type, _ = dlpack_device_fn()
+        return is_gpu_device_type(int(dev_type))
+    return hasattr(payload, "__cuda_array_interface__")
+
+
 def is_torch_tensor(value: Any) -> bool:
     """Return True when *value* is a ``torch.Tensor`` without importing ``torch``."""
     cls = type(value)
@@ -660,6 +689,8 @@ def torch_from_dlpack(
             readonly capsule, copy the adopted CPU buffer once instead of raising.
     """
     if isinstance(capsule_or_obj, np.ndarray):
+        if allow_readonly_copy and not capsule_or_obj.flags.writeable:
+            capsule_or_obj = capsule_or_obj.copy()
         return numpy_to_torch_cpu_zerocopy(capsule_or_obj, torch_mod)
     if is_torch_tensor(capsule_or_obj):
         prepared = prepare_torch_for_dlpack(capsule_or_obj, operation="DLPack import")
@@ -798,8 +829,11 @@ def force_writable(arr: Any) -> Any:
     ):
         return arr
 
-    import cupy as cp
-
+    cp = _get_cupy_module()
+    if cp is None:
+        raise ModuleNotFoundError(
+            "cupy is required to force-copy a readonly CUDA array-interface payload."
+        )
     return cp.array(arr, copy=True)
 
 
@@ -866,6 +900,13 @@ def _finalize_owned_cpu_array(arr: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]
     return ensure_dlpack_compatible_ndarray(owned)
 
 
+def _cupy_cuda_array_to_host_ndarray(arr: Any) -> np.ndarray[Any, Any]:
+    cp = _get_cupy_module()
+    if cp is None:
+        raise RuntimeError("Moving CUDA array-interface payload to host requires CuPy.")
+    return ensure_dlpack_compatible_ndarray(cp.asnumpy(cp.asarray(arr)))
+
+
 def ensure_cpu_serializable(arr: Any) -> Any:
     """Convert any device or foreign tensor into an owned host NumPy array for RPC."""
     if isinstance(arr, np.ndarray):
@@ -883,18 +924,14 @@ def ensure_cpu_serializable(arr: Any) -> Any:
             if is_jax_array(arr):
                 return ensure_dlpack_compatible_ndarray(np.asarray(arr))
             if hasattr(arr, "__cuda_array_interface__"):
-                import cupy as cp
-
-                return ensure_dlpack_compatible_ndarray(cp.asnumpy(cp.asarray(arr)))
+                return _cupy_cuda_array_to_host_ndarray(arr)
             raise TypeError(
                 f"Cannot move GPU DLPack tensor {type(arr).__name__} to host memory."
             )
         raise ValueError(f"unsupported DLPack source device {source_device!r}")
 
     if hasattr(arr, "__cuda_array_interface__"):
-        import cupy as cp
-
-        return ensure_dlpack_compatible_ndarray(cp.asnumpy(cp.asarray(arr)))
+        return _cupy_cuda_array_to_host_ndarray(arr)
 
     if hasattr(arr, "__array__"):
         return ensure_dlpack_compatible_ndarray(np.asarray(arr))
@@ -995,3 +1032,116 @@ def decode_ndarray_bytes(
         )
     reconstructed = raw_bytes.view(spec.numpy_dtype).reshape(validated_shape)
     return ensure_dlpack_compatible_ndarray(reconstructed)
+
+
+def _parse_cuda_suffix(raw: str, prefix: str) -> str:
+    suffix = raw[len(prefix) :]
+    if not suffix:
+        return "cuda"
+    if not suffix.startswith(":"):
+        raise ValueError(f"Unsupported device string {raw!r}.")
+    idx_str = suffix[1:]
+    if not idx_str.isdigit():
+        raise ValueError(f"Unsupported CUDA device index in {raw!r}.")
+    return f"cuda:{int(idx_str)}"
+
+
+def normalize_device_str(device: Any) -> str:
+    """Normalize backend device descriptors (str, torch.device, jax.Device) to 'cpu' or 'cuda[:idx]'."""
+    if device is None:
+        return "cpu"
+    if isinstance(device, str):
+        lower = device.strip().lower()
+        if lower == "cpu" or lower.startswith("cpu:"):
+            return "cpu"
+        if lower.startswith("cuda"):
+            return _parse_cuda_suffix(lower, "cuda")
+        if lower.startswith("gpu"):
+            return _parse_cuda_suffix(lower, "gpu")
+        raise ValueError(f"Unsupported device string {device!r}.")
+    platform = getattr(device, "platform", None)
+    if isinstance(platform, str):
+        lower_plat = platform.lower()
+        if lower_plat in ("cuda", "gpu"):
+            dev_id = getattr(device, "id", 0)
+            return f"cuda:{int(dev_id)}"
+        if lower_plat == "cpu":
+            return "cpu"
+        raise ValueError(f"Unsupported device platform {platform!r} on {device!r}.")
+    dev_type = getattr(device, "type", None)
+    if isinstance(dev_type, str):
+        lower_type = dev_type.lower()
+        if lower_type == "cuda":
+            idx = getattr(device, "index", None)
+            return f"cuda:{int(idx)}" if idx is not None else "cuda"
+        if lower_type == "cpu":
+            return "cpu"
+        raise ValueError(f"Unsupported device type {dev_type!r} on {device!r}.")
+    return normalize_device_str(str(device))
+
+
+def device_str_of(payload: Any) -> str:
+    """Return canonical device string ('cpu' or 'cuda:<id>') for a tensor/array payload."""
+    if isinstance(payload, np.ndarray):
+        return "cpu"
+    if is_torch_tensor(payload):
+        dev = payload.device
+        if dev.type == "cuda":
+            return f"cuda:{0 if dev.index is None else int(dev.index)}"
+        return "cpu"
+    dlpack_dev = getattr(payload, "__dlpack_device__", None)
+    if callable(dlpack_dev):
+        dev_type, dev_id = dlpack_dev()
+        if is_gpu_device_type(int(dev_type)):
+            return f"cuda:{int(dev_id)}"
+        return "cpu"
+    if hasattr(payload, "__cuda_array_interface__"):
+        dev = getattr(payload, "device", None)
+        dev_id = getattr(dev, "id", 0) if dev is not None else 0
+        return f"cuda:{int(dev_id)}"
+    dev_attr = getattr(payload, "device", None)
+    if dev_attr is not None:
+        return normalize_device_str(dev_attr)
+    return "cpu"
+
+
+def _clamp_visible_cuda_ordinal(requested_ordinal: int) -> int:
+    if requested_ordinal < 0:
+        raise ValueError(
+            f"CUDA device ordinal must be non-negative, got {requested_ordinal!r}."
+        )
+    if "torch" in sys.modules:
+        import torch
+
+        if torch.cuda.is_available():
+            count = torch.cuda.device_count()
+            if count == 1:
+                return 0
+            if requested_ordinal < count:
+                return requested_ordinal
+            return torch.cuda.current_device()
+    cp_mod = sys.modules.get("cupy")
+    if cp_mod is not None:
+        count = int(cp_mod.cuda.runtime.getDeviceCount())
+        if count == 1:
+            return 0
+        if requested_ordinal < count:
+            return requested_ordinal
+        return int(cp_mod.cuda.Device().id)
+    return requested_ordinal
+
+
+def resolve_visible_cuda_device_index(
+    device_str: str | int,
+    local_rank: int = 0,
+) -> int:
+    """Resolve the visible CUDA device ordinal, respecting Ray CUDA_VISIBLE_DEVICES isolation."""
+    if isinstance(device_str, int):
+        requested = device_str
+    else:
+        normalized = normalize_device_str(device_str)
+        if ":" in normalized:
+            requested = int(normalized.split(":", 1)[1])
+        else:
+            requested = local_rank
+    return _clamp_visible_cuda_ordinal(requested)

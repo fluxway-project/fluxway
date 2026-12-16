@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+from typing import Any, cast
 
 HEARTBEAT = 5  # Level numeric: HEARTBEAT=5 < DEBUG=10 < INFO=20
 
@@ -27,9 +28,9 @@ logging.addLevelName(HEARTBEAT, "HEARTBEAT")
 class FluxwayLogger(logging.Logger):
     """Logger subclass that adds the .heartbeat() convenience method."""
 
-    def heartbeat(self, msg: object, *args: object, **kwargs: object) -> None:
+    def heartbeat(self, msg: object, *args: object, **kwargs: Any) -> None:
         if self.isEnabledFor(HEARTBEAT):
-            self._log(HEARTBEAT, msg, args, **kwargs)  # type: ignore
+            self._log(HEARTBEAT, msg, args, **kwargs)
 
 
 logging.setLoggerClass(FluxwayLogger)
@@ -37,7 +38,7 @@ logging.setLoggerClass(FluxwayLogger)
 
 def get_logger(name: str) -> FluxwayLogger:
     """Return a FluxwayLogger for the given name."""
-    return logging.getLogger(name)  # type: ignore[return-value]
+    return cast(FluxwayLogger, logging.getLogger(name))
 
 
 def ensure_logging_configured(

@@ -21,6 +21,7 @@ from fluxway.control_plane.checkpointer.safetensors_component import (
 
 
 def test_safetensors_format_round_trips_nested_tensor_state(tmp_path):
+    pytest.importorskip("safetensors")
     state = {
         "weights": np.array([1.0, 2.0], dtype=np.float32),
         "config": {"step": 3, "enabled": True},
@@ -45,6 +46,7 @@ def test_safetensors_flatten_round_trips_small_pure_state():
 
 @pytest.mark.asyncio
 async def test_safetensors_component_uses_transaction_context(tmp_path):
+    pytest.importorskip("safetensors")
     restored: list[dict[str, object]] = []
 
     async def save(module, context):
@@ -107,6 +109,7 @@ async def test_safetensors_component_uses_transaction_context(tmp_path):
 
 
 def test_safetensors_round_trips_all_native_and_extended_dlpack_dtypes(tmp_path):
+    pytest.importorskip("safetensors")
     import ml_dtypes
     from fluxway.common.tensor.dlpack import DLPackCompatibleNDArray
 
@@ -173,6 +176,7 @@ def test_safetensors_round_trips_all_native_and_extended_dlpack_dtypes(tmp_path)
 
 
 def test_safetensors_rejects_reserved_dtype_metadata_key(tmp_path):
+    pytest.importorskip("safetensors")
     with pytest.raises(ValueError, match="__fluxway_tensor_dtypes__"):
         save_worker_state(
             {"__fluxway_tensor_dtypes__": {}},
@@ -182,6 +186,7 @@ def test_safetensors_rejects_reserved_dtype_metadata_key(tmp_path):
 
 
 def test_safetensors_missing_tensors_stale_overwrite_and_bytes_rejected(tmp_path):
+    pytest.importorskip("safetensors")
     tensors = tmp_path / "state.safetensors"
     metadata = tmp_path / "state.meta.json"
 

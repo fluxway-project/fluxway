@@ -1,3 +1,4 @@
+import contextlib
 import os
 
 import pytest
@@ -51,6 +52,24 @@ def jax_cpu_backend(jax_cpu_device):
 def hybrid_cpu_backend(jax_cpu_device):
     with use_backend("hybrid"):
         yield
+
+
+@pytest.fixture
+def optional_backend():
+    @contextlib.contextmanager
+    def _activate(backend_name: str):
+        if backend_name == "jax":
+            jax = pytest.importorskip("jax")
+            with jax.default_device(jax.local_devices(backend="cpu")[0]):
+                with use_backend("jax"):
+                    yield
+            return
+        if backend_name == "torch":
+            pytest.importorskip("torch")
+        with use_backend(backend_name):
+            yield
+
+    return _activate
 
 
 @pytest.fixture

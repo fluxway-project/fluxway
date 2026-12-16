@@ -993,7 +993,7 @@ class TransportTensor:
         if self._nested_splits and len(self._nested_splits) > 0:
             top_split = self._nested_splits[0]
             if backend.shape(top_split)[0] > 0:
-                bs = int(backend.shape(top_split)[0]) - 1
+                bs = backend.shape(top_split)[0] - 1
             else:
                 bs = 0
             return (bs, None) + p_shape[1:]
@@ -1152,7 +1152,7 @@ class TransportTensor:
         backend = get_backend()
         if backend.is_scalar(self._flat_values):
             return 1
-        return int(backend.shape(self._flat_values)[0])
+        return backend.shape(self._flat_values)[0]
 
     def __iter__(self):
         # Very high-cost, but sometimes needed for duck-typing

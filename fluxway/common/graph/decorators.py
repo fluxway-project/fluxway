@@ -12,6 +12,7 @@ from fluxway.common.core.tree import _is_fluxway_data_type, tree_flatten_type
 from fluxway.common.graph.config import SPMDConfig
 from fluxway.common.runtime.transport import (
     DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
+    DEFAULT_TRANSPORT_TYPE,
     validate_ray_object_store_threshold_bytes,
 )
 from fluxway.common.runtime.worker_env import WorkerEnvMode, coerce_worker_env_mode
@@ -406,7 +407,9 @@ class _OperatorWrapper:
                     instance = _get_or_create_instance()
                     return await self.func(instance, *args, **kwargs)
 
-            async_bound_method._fluxway_operator_spec = self._fluxway_operator_spec  # type: ignore
+            cast(
+                Any, async_bound_method
+            )._fluxway_operator_spec = self._fluxway_operator_spec
             return async_bound_method
 
         @functools.wraps(self.func)
@@ -420,7 +423,7 @@ class _OperatorWrapper:
                 instance = _get_or_create_instance()
                 return self.func(instance, *args, **kwargs)
 
-        bound_method._fluxway_operator_spec = self._fluxway_operator_spec  # type: ignore
+        cast(Any, bound_method)._fluxway_operator_spec = self._fluxway_operator_spec
         return bound_method
 
     def __call__(self, *args, **kwargs):
@@ -700,6 +703,8 @@ def spmd(
     heartbeat_timeout_s: float = 90.0,
     max_rank_step_skew: int = 0,
     worker_env_mode: WorkerEnvMode | str = WorkerEnvMode.FLUXWAY_ONLY,
+    transport_type: str = DEFAULT_TRANSPORT_TYPE,
+    transport_options: dict[str, Any] | None = None,
     data_plane_ray_object_store_threshold_bytes: int = DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
 ):
     """
@@ -756,6 +761,18 @@ def spmd(
         raise ValueError("checkpoint_components must have unique component IDs")
 
     resolved_worker_env_mode = coerce_worker_env_mode(worker_env_mode)
+    if not isinstance(transport_type, str) or not transport_type.strip():
+        raise ValueError(
+            f"transport_type must be a non-empty str, got {transport_type!r}."
+        )
+    normalized_transport_type = transport_type.strip().lower()
+    if transport_options is not None and not isinstance(transport_options, Mapping):
+        raise TypeError(
+            f"transport_options must be a mapping or None, got {type(transport_options).__name__}."
+        )
+    resolved_transport_options = (
+        dict(transport_options) if transport_options is not None else {}
+    )
     resolved_ray_threshold = validate_ray_object_store_threshold_bytes(
         data_plane_ray_object_store_threshold_bytes
     )
@@ -764,23 +781,24 @@ def spmd(
         mesh = DeviceMesh(axis_names=mesh_axis_names, device_shape=mesh_axis_shapes)
 
     def decorator(cls: type[T]) -> type[T]:
-        cls._resource_profile = resource_profile  # type: ignore
-        cls._mesh = mesh  # type: ignore
-        cls._runtime_env = runtime_env  # type: ignore
-        cls._driver_runtime_env = driver_runtime_env  # type: ignore
-        cls._worker_env_mode = resolved_worker_env_mode  # type: ignore
-        cls._data_plane_ray_object_store_threshold_bytes = (  # type: ignore
-            resolved_ray_threshold
-        )
-        cls._max_rank_step_skew = max_rank_step_skew  # type: ignore
-        cls._checkpoint_components = checkpoint_components  # type: ignore
+        cls_any: Any = cls
+        cls_any._resource_profile = resource_profile
+        cls_any._mesh = mesh
+        cls_any._runtime_env = runtime_env
+        cls_any._driver_runtime_env = driver_runtime_env
+        cls_any._worker_env_mode = resolved_worker_env_mode
+        cls_any._transport_type = normalized_transport_type
+        cls_any._transport_options = resolved_transport_options
+        cls_any._data_plane_ray_object_store_threshold_bytes = resolved_ray_threshold
+        cls_any._max_rank_step_skew = max_rank_step_skew
+        cls_any._checkpoint_components = checkpoint_components
 
-        cls.get_resource_profile = classmethod(lambda c: c._resource_profile)  # type: ignore
-        cls.get_mesh = classmethod(lambda c: c._mesh)  # type: ignore
-        cls.get_runtime_env = classmethod(lambda c: c._runtime_env)  # type: ignore
-        cls.get_driver_runtime_env = classmethod(lambda c: c._driver_runtime_env)  # type: ignore
-        cls.get_num_workers = classmethod(lambda c: c._mesh.size if c._mesh else 1)  # type: ignore
-        cls.is_fluxway_spmd = classmethod(lambda c: True)  # type: ignore
+        cls_any.get_resource_profile = classmethod(lambda c: c._resource_profile)
+        cls_any.get_mesh = classmethod(lambda c: c._mesh)
+        cls_any.get_runtime_env = classmethod(lambda c: c._runtime_env)
+        cls_any.get_driver_runtime_env = classmethod(lambda c: c._driver_runtime_env)
+        cls_any.get_num_workers = classmethod(lambda c: c._mesh.size if c._mesh else 1)
+        cls_any.is_fluxway_spmd = classmethod(lambda c: True)
         _inject_context_properties(cls)
 
         original_new = cls.__new__
@@ -797,7 +815,7 @@ def spmd(
                 return original_new(cls_obj)
             return original_new(cls_obj, *args, **kwargs)
 
-        cls.__new__ = __new__  # type: ignore
+        cast(Any, cls).__new__ = __new__
 
         def get_spmd_config(c) -> SPMDConfig:
             from fluxway.common.graph.spec import (
@@ -849,6 +867,8 @@ def spmd(
                 runtime_env=c._runtime_env,
                 driver_runtime_env=c._driver_runtime_env,
                 worker_env_mode=c._worker_env_mode,
+                transport_type=c._transport_type,
+                transport_options=dict(c._transport_options),
                 data_plane_ray_object_store_threshold_bytes=c._data_plane_ray_object_store_threshold_bytes,
                 checkpoint_components=c._checkpoint_components,
                 heartbeat_interval_s=heartbeat_interval_s,
@@ -856,7 +876,7 @@ def spmd(
                 heartbeat_timeout_s=heartbeat_timeout_s,
             )
 
-        cls.get_spmd_config = classmethod(get_spmd_config)  # type: ignore
+        cls_any.get_spmd_config = classmethod(get_spmd_config)
         return cls
 
     return decorator
@@ -878,6 +898,8 @@ def spmd_source(
     heartbeat_timeout_s: float = 90.0,
     max_rank_step_skew: int = 0,
     worker_env_mode: WorkerEnvMode | str = WorkerEnvMode.FLUXWAY_ONLY,
+    transport_type: str = DEFAULT_TRANSPORT_TYPE,
+    transport_options: dict[str, Any] | None = None,
     data_plane_ray_object_store_threshold_bytes: int = DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
 ):
     """
@@ -892,6 +914,8 @@ def spmd_source(
         runtime_env=runtime_env,
         driver_runtime_env=driver_runtime_env,
         worker_env_mode=worker_env_mode,
+        transport_type=transport_type,
+        transport_options=transport_options,
         data_plane_ray_object_store_threshold_bytes=data_plane_ray_object_store_threshold_bytes,
         checkpoint_components=checkpoint_components,
         heartbeat_interval_s=heartbeat_interval_s,
@@ -901,10 +925,10 @@ def spmd_source(
 
     def decorator(cls):
         cls = base_decorator(cls)
-        orig_get_config = cls.get_spmd_config
+        orig_get_config = cls.get_spmd_config.__func__
 
         def new_get_config(c):
-            config = orig_get_config()
+            config = orig_get_config(c)
             config.operator_specs = {
                 name: spec.updated(
                     is_source=True,

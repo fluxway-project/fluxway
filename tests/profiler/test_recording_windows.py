@@ -239,6 +239,7 @@ async def test_empty_steady_state_skips_only_automatic_export(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("steady", [False, True])
 async def test_live_and_file_share_records(tmp_path, steady):
+    pytest.importorskip("perfetto")
     actor = controller(tmp_path, steady_state_only=steady)
     async with actor._profiler_runtime.recorder.controller_initialize(spmd_count=1):
         pass

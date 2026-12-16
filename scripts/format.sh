@@ -3,16 +3,18 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-lint_args=(--fix)
-format_args=()
-if (( $# )); then
-    if [[ $# -ne 1 || "$1" != --check ]]; then
-        printf 'Usage: bash scripts/format.sh [--check]\n' >&2
-        exit 2
-    fi
-    lint_args=()
-    format_args=(--check)
+if (( $# > 1 )) || [[ $# == 1 && $1 != --check ]]; then
+    printf 'Usage: bash scripts/format.sh [--check]\n' >&2
+    exit 2
 fi
 
-python -m ruff check . "${lint_args[@]}"
-python -m ruff format . "${format_args[@]}"
+lint_args=(.)
+format_args=(.)
+if (( $# )); then
+    format_args+=(--check)
+else
+    lint_args+=(--fix)
+fi
+
+python -m ruff check "${lint_args[@]}"
+python -m ruff format "${format_args[@]}"

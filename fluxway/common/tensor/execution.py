@@ -1,6 +1,6 @@
 """Execution utilities for controlling JIT behavior."""
 
-from typing import Any
+from typing import Any, cast
 from collections.abc import Callable
 import functools
 
@@ -59,7 +59,7 @@ def shield(
                 return jax.pure_callback(_host_runner, result_shape, (args, kwargs))
 
         elif backend.is_torch:
-            import torch  # type: ignore
+            import torch
 
             # Optimization: Only use disable if we are actually compiling.
             # Avoids overhead in eager mode.
@@ -88,7 +88,11 @@ def compile[**P, R](
               (Defaults to mode="reduce-overhead" if not specified)
     """
     if func is None:
-        return functools.partial(compile, **kwargs)  # type: ignore[return-value]
+
+        def _decorator(target: Callable[P, R]) -> Callable[P, R]:
+            return cast(Callable[P, R], compile(target, **kwargs))
+
+        return _decorator
 
     cache: dict[str, Callable[..., Any]] = {}
 
@@ -106,7 +110,7 @@ def compile[**P, R](
                 cache[backend_name] = jax.jit(func, **kwargs)
 
             elif backend.is_torch:
-                import torch  # type: ignore
+                import torch
 
                 # JAX call sites may pass options like static_argnums; torch.compile does
                 # not accept those, so retention only parameters from torch.compile's API.

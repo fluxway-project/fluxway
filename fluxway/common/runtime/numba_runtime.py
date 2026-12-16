@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from collections.abc import Generator
+from functools import wraps
 import hashlib
 import os
 from pathlib import Path
@@ -33,7 +34,6 @@ class _ThreadingLayerVerifier:
         with self._lock:
             if self._layer is not None:
                 return self._layer
-            # pyrefly: ignore[missing-import]
             import numba.np.ufunc.parallel as parallel
 
             parallel._launch_threads()
@@ -91,10 +91,8 @@ def call_numba_cached(dispatcher: Any, *args: Any) -> Any:
     if argument_types not in dispatcher.overloads:
         with _numba_literal_lock, numba_compile_lock():
             if argument_types not in dispatcher.overloads:
-                # pyrefly: ignore[missing-import]
                 from numba.core.types import Literal
 
-                # pyrefly: ignore[missing-import]
                 from numba.core.types.scalars import BooleanLiteral, IntegerLiteral
 
                 constructors = Literal.ctor_map
@@ -122,3 +120,13 @@ def call_numba_cached(dispatcher: Any, *args: Any) -> Any:
                     else:
                         constructors[bool] = previous_bool
     return dispatcher(*args)
+
+
+def cached_numba_kernel(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a Numba @njit dispatcher so cold compiles run under the literal/cache locks."""
+
+    @wraps(fn)
+    def _wrapped(*args: Any) -> Any:
+        return call_numba_cached(fn, *args)
+
+    return _wrapped

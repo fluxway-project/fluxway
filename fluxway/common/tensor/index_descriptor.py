@@ -43,13 +43,15 @@ class IndexDescriptor:
             return descriptors[0]
 
         # Optimization: Try to merge ContinuousIndex descriptors
-        if all(isinstance(d, ContinuousIndex) for d in descriptors):
-            first = descriptors[0]
-            merged = first
+        continuous_descriptors = [
+            d for d in descriptors if isinstance(d, ContinuousIndex)
+        ]
+        if len(continuous_descriptors) == len(descriptors):
+            merged: ContinuousIndex = continuous_descriptors[0]
             all_merged = True
 
-            for next_d in descriptors[1:]:
-                merged_candidate = merged._try_merge(next_d)  # type: ignore
+            for next_d in continuous_descriptors[1:]:
+                merged_candidate = merged._try_merge(next_d)
                 if merged_candidate is None:
                     all_merged = False
                     break

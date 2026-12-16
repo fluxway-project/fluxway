@@ -165,7 +165,7 @@ def _require_compiled_graph(graph: Graph) -> CompiledGraph:
 
 def _model_explorer_module():
     try:
-        import model_explorer  # type: ignore[import-untyped]  # pyrefly: ignore [missing-import]
+        import model_explorer  # type: ignore[import-untyped]
     except ImportError as exc:
         raise ImportError(
             "Graph visualization requires `ai-edge-model-explorer`. "

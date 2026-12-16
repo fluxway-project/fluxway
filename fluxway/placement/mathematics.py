@@ -446,8 +446,9 @@ def union(
         return WorkerUnionExpr(
             items=tuple(_worker_set(cast(WorkerSetSource, item)) for item in items)
         )
-    if all(isinstance(item, NodeSetExpr) for item in items):
-        return NodeUnionExpr(items=tuple(items))  # type: ignore[arg-type]
+    node_items = tuple(item for item in items if isinstance(item, NodeSetExpr))
+    if len(node_items) == len(items):
+        return NodeUnionExpr(items=cast(tuple[NodeSet, ...], node_items))
     raise TypeError("union expressions must have the same mathematical type")
 
 
