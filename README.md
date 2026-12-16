@@ -23,8 +23,7 @@ Wire **4 CPU preprocessor workers** to **2 GPU trainer workers** with automatic 
 ```python
 import numpy as np
 import fluxway as fw
-from fluxway.common.tensor.sharding import P, ShardingSpec
-from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway import P, ShardingSpec, TransportTensor
 
 
 class Preprocessor:
@@ -124,7 +123,7 @@ complex flows identify concurrent calls, barriers, cancellation, and commit boun
 | --- | --- |
 | Architecture and execution | [Architecture](docs/ARCHITECTURE.md), [execution lifecycle](docs/execution_lifecycle.md), [checkpoints](docs/checkpoint.md) |
 | Reading data | [Source coordination](docs/source_coordination.md), [source work protocol](docs/source_spmd_formal_protocol.md), [reader API](docs/base_reader.md) |
-| Delivering data | [Transfer planning](docs/transfer_planning.md), [data-plane runtime](docs/dataplane_runtime.md), [coherence protocol](docs/coherence_protocol.md) |
+| Delivering data | [Transfer planning](docs/transfer_planning.md), [data-plane runtime](docs/dataplane_runtime.md), [shard assembly](docs/shard_assembly.md), [coherence protocol](docs/coherence_protocol.md) |
 | Resources and operators | [Resource placement](docs/resource_placement.md), [placement constraints](docs/placement_constraints.md), [worker-process operators](docs/worker_process_operators.md) |
 | Observation and diagnostics | [User profiling](docs/user_profiler.md), [graph visualization](docs/graph_visualization.md) |
 | Development and releases | [Contributing](CONTRIBUTING.md), [releasing](docs/releasing.md) |

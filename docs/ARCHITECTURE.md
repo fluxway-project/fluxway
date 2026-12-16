@@ -56,7 +56,7 @@ Fluxway is organized into five specialized planes:
 1. **Control plane**: owns global graph compilation, placement optimization, lifecycle coordination, ingestion layouts, and distributed checkpoint transactions.
 2. **Driver / coordination plane**: supervises each SPMD mesh, coordinating step synchronization, flow-control credit, and worker health.
 3. **Worker / execution plane**: executes partitioned user operators, managing local step pipelines, input assembly, and local checkpoint state.
-4. **Data / transport plane**: handles peer-to-peer tensor delivery, cache coherence (MESI), frame batching, and high-performance carriers (`AxonDataPlane`, `RayActorDataPlane`).
+4. **Data / transport plane**: handles peer-to-peer tensor delivery, cache coherence (MESI), frame batching, two-phase endpoint exchange, and pluggable transport carriers (`AxonDataPlane`, `RayActorDataPlane`, opt-in `RayRdtDataPlane`, `LocalWorkerDataPlane`).
 5. **Diagnostics, profiling & cross-cutting plane**: provides non-blocking OS signal interception, actor exit attribution, HLC-synchronized Perfetto tracing, and dynamic resource binding.
 
 ```mermaid
@@ -67,7 +67,7 @@ flowchart TB
         CP_FSM["ControllerStateMachine (FSM)<br/>& BoundedEffectScheduler (Async/Thread/Process)"]
         CP_SPMD["SPMDManager & SPMDHandle<br/>(Mesh Topology & Actor Lifecycle)"]
         CP_Sched["PlacementPlanner & Scheduler (PGManager)<br/>(PlacementRecipe, STRICT_SPREAD)"]
-        CP_HBFc["HeartbeatManager, Monitor<br/>& FlowControlManager (Credit & Health)"]
+        CP_HBFc["HeartbeatManager<br/>& FlowControlManager (Credit & Health)"]
         CP_Ing["IngestionLayoutPlanningComponent<br/>& SourceProgressSupervisor (IOLane)"]
         CP_Ledger["LogicalWorkLedger & AlgebraicLayoutCompiler<br/>(Leases, ACK Frontiers, Cuts)"]
         CP_Ckpt["FluxwayCheckpointer & CheckpointRepository<br/>(2PC: STAGED -> COMMIT_DECIDED -> COMMITTED)"]
@@ -89,7 +89,7 @@ flowchart TB
         DR_FSM["DriverStateMachine (FSM)<br/>& BoundedEffectScheduler"]
         DR_Exec["RayWorkerExecutor<br/>& DriverComponentRegistry (Worker Supervision)"]
         DR_Credit["CreditManager (CreditWindow/Edges)<br/>& SPMDSynchronizer (MaxRankStepSkewSyncPolicy)"]
-        DR_Mon["SnapshotOrchestrator, SPMDMonitor<br/>& HeartbeatManager (Readiness Aggregator)"]
+        DR_Mon["SnapshotOrchestrator<br/>& HeartbeatManager (Readiness Aggregator)"]
         
         DR_Driver --- DR_FSM
         DR_Driver --> DR_Exec
@@ -104,7 +104,7 @@ flowchart TB
         WK_SourcePipe["SourcePipelineMaintenance<br/>& SourceExecutionScope (Leases & ACKs)"]
         WK_PlanExec["LocalStepPlanExecutor & LocalStepPlan<br/>(WAIT_INPUTS -> CALL_USER -> COMMIT -> SEND -> AWAIT)"]
         WK_Mailbox["WorkerMailbox<br/>(StepBarrier & Dependency Barriers)"]
-        WK_Assemble["LocalInputPrepareRuntime & AssemblyRouteResolver<br/>(CompiledAssemblePlan: Gather/De-unique/Concat)"]
+        WK_Assemble["LocalInputPrepareRuntime & assembly/<br/>(buffer_domain, shard_ops, sinks, coordinator, strategies)"]
         WK_OpMgr["OperatorManager & ExecutionDispatcher<br/>(State, Arguments, Lifecycle)"]
         WK_UserCall["UserCallableExecutor (In-Process Lane)<br/>& WorkerProcessCallRuntime (BaseReader / Subprocess Ops)"]
         WK_Ckpt["WorkerCheckpointCoordinator<br/>& CheckpointActivity (Component Save/Restore)"]
@@ -127,7 +127,7 @@ flowchart TB
         DP_Routing["CompiledSendPlan & CompiledTensorRoute<br/>(Dense, Sparse/MoE, Replicated, Unit Routing)"]
         DP_Wire["TransportTensor ABI & TransportFrame Envelope<br/>(Packed Flags, Headers, DLPack Segments)"]
         DP_Distrib["AsyncDataDistributor & TransportReceiver<br/>(AggregatedTransportGroup)"]
-        DP_Backends["DataPlaneCallable Backends:<br/>AxonDataPlane (P2P / Local Deposit) & RayActorDataPlane"]
+        DP_Backends["Layered fluxway.rpc Transport Plugins:<br/>AxonDataPlane, RayActorDataPlane, RayRdtDataPlane (lazy), Local"]
         DP_Kernels["Assembly & Frame Table Kernels<br/>(FrameTableKernel, Numba JIT, Ragged Tensor)"]
         
         DP_Out --> DP_Coherence
@@ -141,7 +141,7 @@ flowchart TB
 
     subgraph CrossCutting["Diagnostics, Profiling & Cross-Cutting Infrastructure"]
         direction LR
-        CC_Diag["fluxway.diagnostics<br/>(prepare_worker_runtime_env, Hook Injection,<br/>Ray SIGTERM Intercept, Pipe2 Emitter, Actor Exit)"]
+        CC_Diag["fluxway.diagnostics<br/>(prepare_worker_runtime_env, Hook Injection,<br/>Ray SIGTERM Intercept, Non-blocking Pipe Emitter, Actor Exit)"]
         CC_Prof["fluxway.profiler<br/>(ProfilerRuntimeFactory, PerfettoTraceWriter,<br/>HLC Clock Sync, Scopes: Async/Function/Launch)"]
         CC_Res["fluxway.common Infrastructure<br/>(ResourceRegistry, LogicalPartitionBinding, msgpack_codec)"]
     end
@@ -179,7 +179,7 @@ flowchart TB
 - **Data Ingestion Subsystem**: `IngestionLayoutPlanningComponent` isolates data scanning and layout planning on a dedicated `IOLane`. `SourceProgressSupervisor` drives event-driven refills, while `LogicalWorkLedger` manages work epochs, leases, ACK frontiers, and committed cuts. `AlgebraicLayoutCompiler` compiles assignments into `CompiledIngestionLayout` and `WorkerCompiledLayout`.
 - **Checkpoint Coordination**: `FluxwayCheckpointer` orchestrates distributed two-phase commit transactions (`STAGED` -> `COMMIT_DECIDED` -> `COMMITTED` / `ABANDONED`) with `CheckpointRepository`. `CheckpointRetentionCoordinator` manages version retention, while `CheckpointComponentRegistry` integrates pluggable storage components (`SafeTensors`, `Orbax`, `WorkerLocalCheckpointComponent`, `StateCheckpointComponent`).
 
-#### 2. Driver / coordination plane (`fluxway.spmd.driver`)
+#### 2. Driver / coordination plane (`fluxway.spmd_runtime.driver`)
 - **SPMD Driver Actor**: `SPMDDriver` serves as the supervisory root for an entire SPMD mesh node.
 - **Driver State Machine**: `DriverStateMachine` (`DriverFSM`) processes local mesh state transitions, scheduling effects via `BoundedLifecycleEffectScheduler`.
 - **Worker Supervision**: `RayWorkerExecutor` and `DriverComponentRegistry` install graph projections on worker actors and forward control admissions.
@@ -195,9 +195,9 @@ flowchart TB
   class Input:
       ...
   ```
-- **Snapshot & Health Monitoring**: `SnapshotOrchestrator` coordinates local worker state snapshots during checkpoints, while `SPMDMonitor` and `HeartbeatManager` aggregate worker health and execution metrics.
+- **Snapshot & Health Monitoring**: `SnapshotOrchestrator` coordinates local worker state snapshots during checkpoints, while `HeartbeatManager` aggregates worker health and readiness.
 
-#### 3. Worker / execution plane (`fluxway.spmd.worker`)
+#### 3. Worker / execution plane (`fluxway.spmd_runtime.worker`)
 - **SPMD Worker Actor**: `SPMDWorker` represents a physical rank/shard in the SPMD mesh, executing partitioned user operators.
 - **Worker Execution Lifecycle**: `WorkerExecutionLifecycle` manages worker states and enforces execution gates via `StepAdmissionState` (`AdmissionAction`, `AdmissionDecision`).
 - **Source Ingestion Pipeline**: `SourcePipelineMaintenance` and `SourceExecutionScope` maintain the worker's active step queue, checking credit and pipeline depth before step acquisition. `SourceWorkRuntime` and `SourceAcknowledgementRuntime` report work leases and submit ACKs asynchronously.
@@ -207,7 +207,7 @@ flowchart TB
   3. `COMMIT`: Commits operator outputs and state.
   4. `SEND_OUTPUT`: Submits outputs to outbound transport queues.
   5. `AWAIT_SEND`: Confirms that carrier ingress completed.
-- **Operator Mailbox & Input Assembly**: Built on the unified `OperatorMailbox` abstraction, separating `DirectLocalMailbox` (zero-lock fast-path for `local_only` edges) from `DelegatedWorkerMailbox` (delegates distributed ingress and `StepBarrier` synchronization to `WorkerMailbox`). `LocalInputPrepareRuntime` and `AssemblyRouteResolver` use `CompiledAssemblePlan` to unpack, de-duplicate/gather, slice, sort, and concatenate shards into contiguous tensors.
+- **Operator Mailbox, Direct Placement & Input Assembly**: Built on the unified `OperatorMailbox` abstraction, separating `DirectLocalMailbox` (zero-lock fast-path for `local_only` edges) from `DelegatedWorkerMailbox` (delegates distributed ingress and `StepBarrier` synchronization to `WorkerMailbox`). The layered `fluxway/spmd_runtime/worker/assembly/` package (`buffer_domain.py`, `shard_ops.py`, `sinks.py`, `coordinator.py`, `strategies.py`) provides a single source of truth for mutable staging buffers, shard/origin operations, polymorphic `PlacementSink` implementations (`ContiguousSliceSink`, `IndexedScatterSink`), `TargetPlacementCoordinator` pre-receive reservation, cross-producer `global_shape` consensus, and static / dynamic-to-static / fused to-dynamic assembly.
 - **Operator Management & Dispatch**: `OperatorManager` and `ExecutionDispatcher` manage operator instances, lifecycle hooks, and dependency route resolution.
 - **Execution Lanes**: `UserCallableExecutor` runs in-process operators on `UserCallableLane`. For operators requiring process isolation (such as `BaseReader` and `GrainReader`), `WorkerProcessCallRuntime` coordinates subprocess worker execution.
 - **Local Checkpoint Persistence**: `WorkerCheckpointCoordinator` and `CheckpointActivity` persist local component state to storage while holding execution gates closed at the checkpoint cut.
@@ -224,13 +224,15 @@ flowchart TB
   - Canonical ABI: `TransportTensor` with DLPack integration.
   - Wire Format: `TransportFrame`, `TransportFrameEnvelope`, and `TransportFrameHeader` with bitpacked `entry_state_flags`.
   - Distribution: `AsyncDataDistributor`, `TransportReceiver`, and `AggregatedTransportGroup`.
-  - Transport Backends (`DataPlaneCallable`):
-    - `RayActorDataPlane`: Standard Ray actor RPC and object store carrier.
-    - `AxonDataPlane`: Direct peer-to-peer high-performance transport supporting CPU and CUDA memory with strict Local Deposit Boundary semantics (`invoke_transport_frames`).
+  - Transport Plugins (`fluxway.rpc`, managed via `DataPlaneRegistry` and two-phase endpoint exchange):
+    - `AxonDataPlane` / `AxonServerEndpoint`: Standalone peer-to-peer UCX/RDMA transport supporting CPU and CUDA memory, zero-pickle `invoke_raw` headers, receiver RNDV `memory_policy` direct placement, and strict Local Deposit Boundary semantics.
+    - `RayActorDataPlane`: Ray actor RPC and Plasma Object Store carrier with native async `ObjectRef` resolution via `UnifiedExternalSegmentResolver`.
+    - `RayRdtDataPlane` & `fluxway.rpc.transports.ray.rdt` (opt-in, lazy-loaded): One-sided Ray Direct Transport (`nixl`, `cuda_ipc`) graph-edge plugin and external ecosystem ingress/egress adapters (`bridge.py`).
+    - `LocalWorkerDataPlane`: Same-process direct delivery carrier.
   - Assembly Kernels: `FrameTableKernel`, `ragged.py`, and Numba JIT kernels for accelerated frame table assembly.
 
 #### 5. Diagnostics, profiling & cross-cutting plane (`fluxway.diagnostics`, `fluxway.profiler`, `fluxway.common`)
-- **Non-blocking Diagnostics**: `prepare_worker_runtime_env` injects `worker_process_setup_hook` into Ray workers. Intercepts Ray SIGTERM handlers, delegating signals through a non-blocking pipe (`os.pipe2(O_NONBLOCK | O_CLOEXEC)`) to a background daemon emitter (`_SignalEventEmitter`), ensuring zero deadlock in interrupt context. `report_actor_exit` attributes process terminations.
+- **Non-blocking Diagnostics**: `prepare_worker_runtime_env` injects `worker_process_setup_hook` into Ray workers. Intercepts Ray SIGTERM handlers, delegating signals through a non-blocking pipe (`os.pipe()` with `os.set_blocking(..., False)`) to a background daemon emitter (`_SignalEventEmitter`), avoiding blocking I/O in signal context. `report_actor_exit` attributes process terminations.
 - **High-Resolution Distributed Profiler**: `ProfilerRuntimeFactory` and `PerfettoTraceWriter` output Perfetto `.pftrace` files and Google Model Explorer graph bundles. Synchronizes events across nodes using Hybrid Logical Clocks (`TraceClockSource`), with hierarchical scopes (`async_scope`, `function_scope`) and explicit user launch boundaries via `scope().launched()`.
 - **Dynamic Resource Registry**: `ResourceRegistry` and `LogicalPartitionBinding` bind dynamic runtime resources (`ResourceHandle(namespace, resource_id)`) across partitions.
 - **Framework & Serialization Support**: Zero-copy DLPack tensor protocol bridging JAX, PyTorch, and NumPy, and binary MessagePack serialization via `msgpack_codec.py`.
@@ -242,10 +244,9 @@ maps the producer's `value` output to the consumer's `item` input.
 
 ```python
 import fluxway as fw
-from fluxway.common.graph.decorators import spmd
 
 
-@spmd(
+@fw.spmd(
     resource_profile=fw.ResourceProfile(base={"CPU": 1}),
     mesh_axis_names=("data",),
     mesh_axis_shapes=(1,),
@@ -258,7 +259,7 @@ class Producer:
         return {"value": 1}
 
 
-@spmd(
+@fw.spmd(
     resource_profile=fw.ResourceProfile(base={"CPU": 1}),
     mesh_axis_names=("data",),
     mesh_axis_shapes=(1,),
@@ -466,7 +467,7 @@ interception in `fluxway.diagnostics`:
 
 - **Bootstrap hook injection**: `prepare_worker_runtime_env` injects `worker_process_setup_hook` via Ray's `WORKER_PROCESS_SETUP_HOOK_ENV_VAR`, initializing signal interceptors before worker execution while chaining importable user hooks.
 - **Ray SIGTERM interception**: Intercepts Ray's internal `set_sigterm_handler` to record previous handlers and Ray's own SIGTERM callback without altering Ray's teardown protocol.
-- **Non-blocking signal delivery**: Signal handlers enqueue events and wake a background emitter daemon thread via a non-blocking pipe (`os.pipe2(O_NONBLOCK | O_CLOEXEC)`), preventing deadlocks or blocking I/O inside OS interrupt context.
+- **Non-blocking signal delivery**: Signal handlers enqueue events and wake a background emitter daemon thread via a non-blocking pipe (`os.pipe()` with non-blocking file descriptors), avoiding blocking I/O inside OS interrupt context.
 - **Faithful delegation**: Handlers always forward signals to prior handlers (`callable`, `SIG_DFL` via `raise_signal`, or `SIG_IGN`), preserving native process termination semantics.
 - **Thread safety**: Signal handlers are only installed on the process main thread; asynchronous actor worker threads publish diagnostic metadata without attempting invalid signal registrations.
 
@@ -518,6 +519,6 @@ prevent the diagnostic record from being written.
 | Start, observe, cancel, and resume execution | [Execution lifecycle](execution_lifecycle.md) |
 | Register state, save, restore, and configure retention | [Checkpoints](checkpoint.md) |
 | Bound scans and track source assignments | [Source coordination](source_coordination.md) |
-| Compile routing and move tensor payloads | [Transfer planning](transfer_planning.md), [data-plane runtime](dataplane_runtime.md) |
+| Compile routing, move payloads, and assemble shards | [Transfer planning](transfer_planning.md), [data-plane runtime](dataplane_runtime.md), [shard assembly](shard_assembly.md) |
 | Admit instances and release consumer leases | [Coherence protocol](coherence_protocol.md) |
 | Place workers and bind runtime resources | [Resource placement](resource_placement.md) |

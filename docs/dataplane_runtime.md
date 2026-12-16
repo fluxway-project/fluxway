@@ -16,9 +16,12 @@ actual row count, not the configured capacity:
 
 ```python
 import numpy as np
-from fluxway.common.tensor.index_descriptor import ContinuousIndex
-from fluxway.common.tensor.backend import use_backend
-from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
+from fluxway import (
+    ContinuousIndex,
+    SymmetryReceipt,
+    TransportTensor,
+    use_backend,
+)
 
 with use_backend("numba_cpu"):
     values = np.array([[10, 11], [20, 21]], dtype=np.int32)
@@ -46,8 +49,7 @@ one entry per outer row:
 
 ```python
 import numpy as np
-from fluxway.common.tensor.backend import use_backend
-from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway import TransportTensor, use_backend
 
 with use_backend("numba_cpu"):
     tensor = TransportTensor.from_lists(
@@ -78,8 +80,8 @@ for internal integration: both arguments come from the initialized Worker.
 
 ```python
 from functools import partial
-from fluxway.spmd.worker.coherence_runtime import CoherenceBatchRetireRuntime
-from fluxway.spmd.worker.data_plane import CompiledSendPlan
+from fluxway.spmd_runtime.worker.coherence_runtime import CoherenceBatchRetireRuntime
+from fluxway.spmd_runtime.worker.data_plane import CompiledSendPlan
 
 
 def publication_callback(
@@ -244,8 +246,8 @@ The following example demonstrates direct local mailbox deposit, ready detection
 
 ```python
 import numpy as np
-from fluxway.common.tensor.transport_tensor import TransportTensor
-from fluxway.spmd.worker.mailbox import (
+from fluxway import TransportTensor
+from fluxway.spmd_runtime.worker.mailbox import (
     DirectLocalMailbox,
     create_operator_mailbox,
 )
@@ -335,7 +337,7 @@ consumer that finishes using the storage before it returns:
 ```python
 from collections.abc import Callable
 from typing import Any
-from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway import TransportTensor
 
 
 def consume_dlpack(tensor: TransportTensor, consume: Callable[[Any], Any]) -> Any:
@@ -366,7 +368,7 @@ Routing a sample to the right consumer does not select which version of mutable
 operator state its computation reads. A bounded-staleness policy is declared as:
 
 ```python
-from fluxway.common.graph.policy import AsyncPolicy
+from fluxway import AsyncPolicy
 
 policy = AsyncPolicy.bounded_stale(depth=8, max_staleness=7)
 assert policy.max_staleness == 7
@@ -441,10 +443,19 @@ path.
   to contiguous host memory first. Serialization encodes a 1-D `uint8` byte view
   off the event loop (`asyncio.to_thread`) and supports all 23 registered
   standard and `ml_dtypes` dtypes (`bfloat16`, `float8_*`, etc.).
-- **Receiver**: batch-resolves `RayObjectRefSegment` references with a single
-  `ray.get` off the event loop (`resolve_ray_object_ref_segments`) and
-  reconstructs readonly `np.ndarray` views in `O(1)` via
-  `.view(dtype).reshape(shape)`.
+- **Receiver** deduplicates Plasma references and awaits them with
+  `asyncio.gather`. The decoder restores read-only NumPy views with
+  `.view(dtype).reshape(shape)`. RDT references use a separate worker thread
+  for target binding and retrieval, including in mixed batches.
+- **Device selection** keeps CPU inputs on the host during transport planning
+  even when a worker computes on CUDA across `HybridBackend`, `TorchBackend`,
+  and `JaxBackend` (`host_scope()`) for all host-capable carriers
+  (`RayActorDataPlane`, `LocalWorkerDataPlane`, `RayRdtDataPlane` with non-`CUDA_IPC`
+  backends such as `NIXL`, and `AxonDataPlane` targeting CPU peers). `AxonDataPlane`
+  targeting CUDA peers and `RayRdtDataPlane` using `CUDA_IPC` retain device staging.
+  When Ray RDT NIXL writes a `numpy` host payload directly into a pre-reserved CUDA
+  `ContiguousSliceSink` slice, `_decode_rdt_placed_slice` preserves the placed
+  CUDA tensor zero-copy.
 - **Access-intent safety**: backends that enforce readonly CPU views consume
   single-shard Plasma buffers zero-copy on `TensorAccessIntent.READONLY` ports.
   `TensorAccessIntent.WRITABLE` and `TensorAccessIntent.DONATE` ports
@@ -485,3 +496,89 @@ When sending CUDA `torch.Tensor` payloads over `AxonDataPlane`:
     release.
   - `TorchBackend.asarray(x, *, copy=None, device=None, stream=None)` forwards
     `stream` for DLPack CUDA stream handoff.
+
+## Layered OCP data plane, two-phase endpoint exchange, and Ray RDT
+
+`fluxway.rpc` organizes transport carriers behind four open-closed layers so new
+backends can be added without modifying the controller, drivers, or batching
+executor:
+
+```mermaid
+flowchart TD
+    L3["Layer 3: Control-plane two-phase endpoint exchange<br/>export_data_plane_endpoints -> PeerEndpointDescriptor -> register_endpoint_topology"]
+    L0["Layer 0: Pure Contracts (fluxway/rpc/contracts.py)<br/>TransportConfig, PeerEndpointDescriptor, DataPlaneCallable,<br/>DataPlaneServerEndpoint, DataPlaneTransportPlugin, TargetPlacementProvider"]
+    L1["Layer 1: Runtime Primitives & Registry (fluxway/rpc/primitives.py, registry.py)<br/>DeviceFenceProvider, await_future_pinned, DataPlaneRegistry (declarative lazy plugins)"]
+    L2["Layer 2: Symmetric Carrier Plugins (fluxway/rpc/transports/)<br/>local.py | axon/ (config, codec, runtime, memory_policy, peer_handle, endpoint, dataplane)<br/>ray/ (resolver, base, plasma, lazy rdt/: config, codec, dataplane, bridge)"]
+
+    L3 --> L0
+    L1 --> L0
+    L2 --> L0
+    L2 --> L1
+```
+
+- **Two-phase endpoint exchange and worker-local connection**: During topology
+  registration, the controller invokes `export_data_plane_endpoints` on each driver
+  (calling `SPMDWorker.export_data_plane_endpoint` to collect serializable
+  `PeerEndpointDescriptor` records), then delivers peer descriptors through
+  `register_endpoint_topology` so each sender worker connects peer links locally via
+  `SPMDWorker.connect_data_plane_peers` and `DataPlaneRegistry.connect_peer(...)`
+  without pickling native RDMA/UCX handles. All built-in transports are registered
+  declaratively as lazy descriptors in `fluxway/rpc/transports/__init__.py` with
+  zero module-import side effects.
+- **Standalone `AxonDataPlane` primary path (`fluxway/rpc/transports/axon/`)**:
+  Decomposed into cohesive modules (`config.py`, `codec.py`, `memory_policy.py`,
+  `runtime.py`, `peer_handle.py`, `endpoint.py`, `dataplane.py`). `config.py` owns
+  `AxonTransportConfig`, `AxonCompletionMode`, and `RetentionStrategy`; `codec.py`
+  owns both the heterogeneous host-inline/bulk slot-map batch packer and zero-pickle
+  Cista flat-vector wire serialization. `AxonServerEndpoint` offloads
+  blocking runtime/CUDA bootstrap off the event loop, deduplicates concurrent
+  UCX peer handshakes per `peer_name` (eliminating global lock serialization),
+  and registers `FLUXWAY_AXON_TRANSPORT_FRAMES_FN_ID` and
+  `FLUXWAY_AXON_CONTROL_FN_ID`. `AxonNativePeerHandle` drives `invoke_raw`
+  using zero-pickle Cista `RpcRequestHeader` tables paired with a homogeneous
+  `UcxBufferVec`, always stripping local `producer_events` before wire send.
+  `AxonDataPlane` declares `clock_mode="axon"` and resolves its HLC bridge via
+  `fluxway.profiler.clock.resolve_clock_bridge` (zero upward import from
+  transport to profiler). On the receiver, `AxonDirectPlacementMemoryPolicy`
+  enables RNDV direct placement via `WorkerTransportContext.placement_provider`
+  with strict shape/dtype validation and transactional batch reservation rollback
+  (no silent fallback), and `SPMDWorker._shutdown()` stops `AxonRuntime` only
+  after draining tasks, `CudaStreamLeaseReleaser`, and tensor invalidation.
+- **Unified external segment resolution (`fluxway/rpc/transports/ray/resolver.py`)**:
+  `AxonServerEndpoint` and `LocalWorkerDataPlane` deliver envelopes straight to
+  raw ingress; Ray RPC receivers resolve external segments through
+  `UnifiedExternalSegmentResolver` with O(1) cached declarative discovery
+  (`external_segment_decoder()` classmethod on `RayObjectRefSegment` and
+  `RayRdtSegmentSlice`, zero import-time side effects), deduplicating
+  `RayObjectRefSegment` references with native `asyncio.gather` concurrently
+  alongside worker-thread RDT target binding and batch `ray.get`. Each batch
+  captures the decoder and reference once per external segment before any waits.
+  Only frames with external segments are rebuilt, in input order. Both ingress
+  paths share the admission fence and batch profiling scope. They deliver frames
+  in order and return one watermark per frame.
+- **Opt-in community `RayRdtDataPlane` (`transport_type="ray_rdt"`) and external RDT
+  bridge (`fluxway/rpc/transports/ray/rdt/`)**: Decomposed into `config.py`,
+  `codec.py`, `dataplane.py`, and `bridge.py`, registered lazily through
+  `DataPlaneRegistry.register_lazy_plugin` so unused jobs pay zero RDT import or
+  runtime overhead. `RayRdtDataPlane` shares `RayRpcDataPlane`
+  (`fluxway/rpc/transports/ray/base.py`) with `RayActorDataPlane`, packs all
+  qualifying tensors in a coalesced frame batch into one
+  `ray.put(..., _tensor_transport=...)` referenced by `RayRdtSegmentSlice`,
+  requires one-sided backends (such as `nixl` or `cuda_ipc`), fails fast on
+  collective backends or non-contiguous tensors, supports NIXL
+  `set_target_for_ref` direct placement with strong pinning governed by the
+  `RdtBackendCapabilities` registry in `fluxway/rpc/transports/ray/rdt/config.py`
+  (exposing stream-binding and memory-pool hooks offloaded off the event loop, with
+  automatic `TargetPlacementProvider.release_reservations` rollback on receive failure),
+  and confirms producer release via `ProducerRetentionGuard` on a dedicated bounded
+  executor whenever the RPC has already been submitted (preserving RDMA memory safety
+  even on post-submit cancellation without masking the caller's exception).
+  Both `dataplane.py` and `bridge.py` share `decode_rdt_tensor` (`codec.py`) over
+  `dlpack.torch_cpu_tensor_to_numpy_zerocopy` for extended `bfloat16`/`float8_*`
+  dtypes. For external Ray RDT ecosystems (such as serving or rollout actors),
+  `fluxway.rpc.transports.ray.rdt` (`bridge.py`) provides `RdtIngressAdapter`,
+  `RdtEgressAdapter` / `RdtExportHandle` (pairing Fluxway `ConsumerLease` with
+  `wait_tensor_freed`), and `create_sync_rdt_proxy_class`.
+
+See [shard assembly and direct placement](shard_assembly.md) for cross-producer
+metadata consensus, sparse post-`unique` rules, and receiver-side placement sinks.

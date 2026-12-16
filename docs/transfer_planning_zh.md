@@ -14,7 +14,7 @@
 恰好接收 `U(e, f(c))`：
 
 ```python
-from fluxway.common.graph.transfer import WholeUnitRouting
+from fluxway import WholeUnitRouting
 
 relation = WholeUnitRouting((1, 0, 1, 0)).bind(source_count=2, target_count=4)
 assert relation.producers_by_target == ((1,), (0,), (1,), (0,))
@@ -31,9 +31,7 @@ assert relation.consumers_by_source == ((1, 3), (0, 2))
 ```python
 import numpy as np
 import fluxway as fw
-from fluxway.common.graph.transfer import WholeUnitRouting
-from fluxway.common.tensor.sharding import P, ShardingSpec
-from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway import P, ShardingSpec, TransportTensor, WholeUnitRouting
 
 
 class Producer:
@@ -96,8 +94,8 @@ assert relation.consumers_by_source == ((1, 3), (0, 2))
 以下本地编译示例用于检查运行时内部接入所使用的布局：
 
 ```python
+from fluxway import DeviceMesh
 from fluxway.common.graph.execution_layout import compile_execution_layout
-from fluxway.common.tensor.mesh import DeviceMesh
 
 layout = compile_execution_layout(
     DeviceMesh(("data",), (8,)),
@@ -133,8 +131,8 @@ assert layout.group_for_rank(5).physical_rank(0) == 1
 以下本地示例将 12 个坐标分配到两个数据编号，并沿三个模型编号复制各分区：
 
 ```python
-from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.tensor.sharding import P, RangeIndices, RoutingDomain, ShardingSpec
+from fluxway import DeviceMesh, P, ShardingSpec
+from fluxway.common.tensor.sharding import RangeIndices, RoutingDomain
 
 mesh = DeviceMesh(("data", "model"), (2, 3))
 target = ShardingSpec.chunk(P("data")).bind(mesh)
@@ -172,6 +170,40 @@ assert identity.length == 6
 多个路由轴使用 `combine="cartesian"` 时形成笛卡尔积；运行时逐行绑定使用
 `combine="zip"`，让每行只有一个路由决定。可选的 `valid_length` 表示容量填充前的有效前缀。
 
+## 静态坐标投影与边界校验
+
+静态分区策略在 `fluxway.common.tensor.sharding` 中同时定义正向路由（`__call__`、`plan_indices_spec`）与
+逆向局部投影（`shard_extent`、`shard_bounds`、`project_global_to_local -> LocalSlotProjection`）。
+`ceil_chunk_size` 与 `chunk_bounds` 作为分块几何的唯一数学实现，使 `PhysicalLayout.get_shard_shape()`
+能够以 `O(1)` 闭式计算静态分片形状而无需分配坐标数组。`CyclicPartition` 等非连续静态策略直接将全局坐标投影到
+局部槽位，不依赖连续包围区间假设：
+
+```python
+import numpy as np
+from fluxway import DeviceMesh, P, ShardingSpec, use_backend
+
+with use_backend("numba_cpu"):
+    mesh = DeviceMesh(("data",), (2,))
+    cyclic = ShardingSpec.cyclic(P("data")).bind(mesh)
+    coords = np.array([0, 1, 2, 3, 4], dtype=np.int64)
+    proj = cyclic.project_global_to_local(1, 0, coords, data_shape=(5, 2))
+    assert proj.shard_extent == 2
+    assert proj.owned_mask.tolist() == [False, True, False, True, False]
+    assert proj.local_slots.tolist() == [0, 1]
+```
+
+- **静态与动态坐标域**：静态策略（`RoutingParadigm.STATIC`）要求整数坐标严格位于 `[0, dim_size)` 内。
+  `TransportPlanner` 在规划阶段将越界静态坐标统计至 `TransportPlan.invalid_destination_count`，由
+  `BaseDataDistributor.plan_and_shard()` 立即抛错，接收端在 `PhysicalLayout.project_global_to_local()`
+  中执行同等校验；动态策略（`RoutingParadigm.DYNAMIC`）支持任意业务键域。
+- **显式路由、规范落地与有界缓存**：1:1 恒等直发捷径（`CompiledTensorRoute.effective_direct_targets()`）仅在
+  `RoutingSourceKind.SOURCE_LAYOUT` 时生效，显式 `routing_indices` 或回执路由不会被静态捷径绕过。
+  `PhysicalLayout.supports_contiguous_target_slice()` 作为规范 dim-0 `ChunkPartition` 直接落地的单一事实来源；
+  当实际行数偏离规范 `shard_extent` 时置位 `LAYOUT_FLAG_NON_CANONICAL_PLACEMENT = 0x08`（由
+  `fluxway.transport.coherence.unpack_entry_state_flags` 单次解包校验）。副本展开与目标映射统一经
+  `DeviceMesh.get_rank()` 支持非恒等 `device_ids`，`TransportFrameTemplateCache` 采用有界 LRU，规范 CUDA 设备字符串
+  （`cuda`、`cuda:N`）在 `HybridBackend` 与 `dlpack` 中语义一致。接收端装配契约见[分片装配与直接落地](shard_assembly_zh.md)。
+
 ## 解析动态路由资源
 
 `FunctionPartition` 为每个输入键计算目标分区。函数接收 `values`，以及关键字参数
@@ -180,13 +212,13 @@ assert identity.length == 6
 
 ```python
 import numpy as np
-from fluxway.common.runtime.resource_registry import (
+from fluxway import (
+    FunctionPartition,
     ResourceHandle,
     ResourceRegistry,
     bind_resource_registry,
+    use_backend,
 )
-from fluxway.common.tensor.backend import use_backend
-from fluxway.common.tensor.sharding import FunctionPartition
 
 
 def route(values, *, partition_count, domain_size, offset):
@@ -211,8 +243,7 @@ with use_backend("numba_cpu"), bind_resource_registry(registry):
 它不映射物理编号，也不负责扩缩容后的状态恢复：
 
 ```python
-from fluxway.common.graph.logical_partition_binding import LogicalPartitionBinding
-from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway import DeviceMesh, LogicalPartitionBinding
 
 mesh = DeviceMesh(("data", "model"), (2, 3))
 binding = LogicalPartitionBinding({0: "left", 1: "right"}, axes=("data",))

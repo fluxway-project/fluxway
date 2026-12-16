@@ -120,9 +120,9 @@ sequenceDiagram
 因此严格尾部策略能够接受最后一个完整训练步：
 
 ```python
+from fluxway import SourceControlConfig
 from fluxway.common.ingestion import SourceBindingIdentity, ingestion_worker_id
 from fluxway.common.core.metadata import metadata_digest
-from fluxway.common.types.configs import SourceControlConfig
 from fluxway.control_plane.ingestion import (
     RankDemand,
     ReaderGroupDemand,

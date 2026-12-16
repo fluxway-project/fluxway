@@ -18,16 +18,18 @@
 ```python
 import numpy as np
 
-from fluxway.common.graph.context import operator_context
-from fluxway.common.graph.decorators import operator
+from fluxway import (
+    OperatorContext,
+    TransportTensor,
+    operator,
+    operator_context,
+    set_backend,
+)
 from fluxway.common.ingestion import (
     LayoutUnitDescriptor,
     SourceWorkAssignment,
     SourceWorkItem,
 )
-from fluxway.common.tensor.backend import set_backend
-from fluxway.common.graph.context import OperatorContext
-from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.reader import BaseReader
 
 
@@ -134,11 +136,13 @@ assert nested.global_shape is None
 ```python
 import numpy as np
 
-from fluxway.common.graph.context import operator_context
-from fluxway.common.graph.decorators import operator
-from fluxway.common.tensor.backend import set_backend
-from fluxway.common.graph.context import OperatorContext
-from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway import (
+    OperatorContext,
+    TransportTensor,
+    operator,
+    operator_context,
+    set_backend,
+)
 from fluxway.reader import BaseReader
 
 

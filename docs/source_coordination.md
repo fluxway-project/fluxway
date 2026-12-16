@@ -140,9 +140,9 @@ readers. The source contains twelve records, so the selected strict tail policy
 accepts its final step:
 
 ```python
+from fluxway import SourceControlConfig
 from fluxway.common.ingestion import SourceBindingIdentity, ingestion_worker_id
 from fluxway.common.core.metadata import metadata_digest
-from fluxway.common.types.configs import SourceControlConfig
 from fluxway.control_plane.ingestion import (
     RankDemand,
     ReaderGroupDemand,

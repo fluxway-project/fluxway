@@ -76,7 +76,7 @@ python -m venv "$release_check_dir/wheel-env"
 - 二进制分发包从隔离环境导入，安装元数据一致，并能处理 NumPy 传输张量。
 - 核心导入不会加载可选的 JAX、Orbax 或 etils 后端。
 
-本地成功不能替代 Python 3.12/3.13 持续集成矩阵或分布式运行验证。
+本地成功不能替代 Python 3.12–3.14 持续集成矩阵或分布式运行验证。
 使用缺少可选后端的功能时，会收到明确的安装错误。
 
 ## 理解发布触发条件
@@ -106,7 +106,7 @@ sequenceDiagram
     par 质量检查
         C->>C: 格式与静态检查
     and CPU 测试矩阵
-        C->>C: Python 3.12 / 3.13
+        C->>C: Python 3.12 / 3.13 / 3.14
     and 分发产物检查
         C->>A: 构建、验证并保存同一组 wheel 与源码包
     end

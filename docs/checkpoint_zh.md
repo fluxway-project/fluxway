@@ -12,11 +12,11 @@ Fluxway 决定事务、进度切点、引用和保留策略；各组件负责编
 
 ```python
 import fluxway as fw
+from fluxway import spmd
 from fluxway.checkpoint import (
     register_checkpoint_component,
     state_checkpoint_component,
 )
-from fluxway.common.graph.decorators import spmd
 
 
 def restore_counter(owner, state, session):
@@ -507,8 +507,8 @@ def committed_object(
 在 `CheckpointConfig` 配置保留策略，不在单个对象描述符上配置：
 
 ```python
+from fluxway import CheckpointConfig
 from fluxway.checkpoint import CheckpointRetentionPolicy
-from fluxway.common.types import CheckpointConfig
 
 config = CheckpointConfig(
     repository_dir="checkpoints/training",
@@ -600,7 +600,7 @@ sequenceDiagram
 下面的本地配置选择已保存的 `training` 状态，并绑定到 `evaluation`。它本身不授权改变拓扑：
 
 ```python
-from fluxway.common.types import CheckpointConfig
+from fluxway import CheckpointConfig
 
 config = CheckpointConfig(
     repository_dir="checkpoints/training",
@@ -617,9 +617,7 @@ assert config.restore_spmd_bindings["training"] == "evaluation"
 
 ```python
 import fluxway
-from fluxway.common.types import CheckpointConfig, Graph
-from fluxway.common.types.checkpoint import RestoreOptions
-from fluxway.placement import PlacementRecipe
+from fluxway import CheckpointConfig, Graph, PlacementRecipe, RestoreOptions
 
 
 async def resume_training(

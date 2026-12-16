@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import fluxway as fw
-from fluxway.common.graph.policy import AsyncPolicy, StatePolicy
+from fluxway import AsyncPolicy, StatePolicy
 
 
 @fw.requires_worker_process
@@ -522,16 +522,14 @@ flowchart TD
 以下独立示例展示了静态特征解析、标准通道推导与优先级计算：
 
 ```python
+from fluxway import ResourceProfile, SchedulePolicy, get_spmd_config, operator, spmd
 from fluxway.common.graph.canonical_lanes import (
     compute_lane_priority,
     infer_canonical_lane,
     is_io_operator,
     resolve_operator_execution_trait,
 )
-from fluxway.common.graph.decorators import get_spmd_config, operator, spmd
-from fluxway.common.graph.policy import SchedulePolicy
 from fluxway.common.graph.spec import OperatorExecutionTrait
-from fluxway.resources import ResourceProfile
 
 
 @spmd(resource_profile=ResourceProfile(base={"CPU": 1}))

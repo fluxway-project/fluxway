@@ -59,7 +59,7 @@ literal test identifiers. Internal integration can inspect a binding as follows:
 
 ```python
 from fluxway.common.coherence import CoherenceInstance
-from fluxway.spmd.worker.data_plane import CompiledSendPlan
+from fluxway.spmd_runtime.worker.data_plane import CompiledSendPlan
 
 
 def bound_instance(
@@ -164,7 +164,7 @@ from fluxway.common.coherence import (
     GrantPending,
     GrantReady,
 )
-from fluxway.spmd.worker.coherence_runtime import CoherenceAdmissionRuntime
+from fluxway.spmd_runtime.worker.coherence_runtime import CoherenceAdmissionRuntime
 
 
 async def local_write_after_read() -> None:
@@ -373,8 +373,8 @@ from fluxway.common.coherence import (
     CoherenceInstance,
     CoherenceSubject,
 )
-from fluxway.spmd.worker.coherence_runtime import CoherenceAdmissionRuntime
-from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
+from fluxway.spmd_runtime.worker.coherence_runtime import CoherenceAdmissionRuntime
+from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
 
 
 async def ordered_publications() -> None:
@@ -465,8 +465,8 @@ from fluxway.common.coherence import (
     CoherenceInstance,
     CoherenceSubject,
 )
-from fluxway.spmd.worker.coherence_runtime import CoherenceAdmissionRuntime
-from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
+from fluxway.spmd_runtime.worker.coherence_runtime import CoherenceAdmissionRuntime
+from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
 
 
 async def reserved_consumer() -> None:
@@ -583,10 +583,10 @@ transport so missing direct-parent handlers fail immediately:
 
 ```python
 from collections.abc import Mapping
+from fluxway import TransportTensor
 from fluxway.common.coherence.allocation import AllocationRegistry
 from fluxway.common.coherence import CoherenceDirectory, CoherenceInstance
-from fluxway.common.tensor.transport_tensor import TransportTensor
-from fluxway.spmd.worker.coherence_runtime import (
+from fluxway.spmd_runtime.worker.coherence_runtime import (
     CoherenceAdmissionRuntime,
     InputCoherenceRelease,
     InputCoherenceReleasePlan,

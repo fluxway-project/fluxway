@@ -7,7 +7,7 @@ Each guide pairs a short explanation with code, expected results, and limits.
 
 ## Run the examples
 
-Use Linux and Python 3.12 or 3.13. Install Fluxway in your environment:
+Use Linux and Python 3.12–3.14. Install Fluxway in your environment:
 
 ```bash
 python -m pip install fluxway
@@ -32,6 +32,7 @@ Individual guides name optional dependencies and device requirements.
 | Source work protocol | [source_spmd_formal_protocol.md](source_spmd_formal_protocol.md) | [source_spmd_formal_protocol_zh.md](source_spmd_formal_protocol_zh.md) |
 | Transfer planning | [transfer_planning.md](transfer_planning.md) | [transfer_planning_zh.md](transfer_planning_zh.md) |
 | Data-plane runtime | [dataplane_runtime.md](dataplane_runtime.md) | [dataplane_runtime_zh.md](dataplane_runtime_zh.md) |
+| Shard assembly and direct placement | [shard_assembly.md](shard_assembly.md) | [shard_assembly_zh.md](shard_assembly_zh.md) |
 | Coherence protocol | [coherence_protocol.md](coherence_protocol.md) | [coherence_protocol_zh.md](coherence_protocol_zh.md) |
 | Resource placement | [resource_placement.md](resource_placement.md) | [resource_placement_zh.md](resource_placement_zh.md) |
 | Operators and tooling | [worker_process_operators.md](worker_process_operators.md) | [worker_process_operators_zh.md](worker_process_operators_zh.md) |
@@ -70,7 +71,7 @@ may represent a group of concurrent actors.
 | Batched acquisition, out-of-order ACKs, and contiguous progress | [Source work protocol](source_spmd_formal_protocol.md) |
 | Asynchronous reads and complete exhaustion | [Reader API](base_reader.md) |
 | Snapshot preparation, commit, crash reconciliation, and read protection | [Checkpoints](checkpoint.md) |
-| Plan handoff, fanout delivery, and commit barriers | [Transfer planning](transfer_planning.md), [data-plane runtime](dataplane_runtime.md) |
+| Plan handoff, fanout delivery, direct placement, and commit barriers | [Transfer planning](transfer_planning.md), [data-plane runtime](dataplane_runtime.md), [shard assembly](shard_assembly.md) |
 | Share returns, exclusive ownership, ordered retirement, and input release | [Coherence protocol](coherence_protocol.md) |
 | Placement readiness, thread execution, and trace export | [Resource placement](resource_placement.md), [worker-process operators](worker_process_operators.md), [user profiling](user_profiler.md) |
 | CI, package publishing, and release creation | [Releasing](releasing.md) |

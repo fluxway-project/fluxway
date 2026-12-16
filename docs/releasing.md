@@ -115,7 +115,7 @@ sequenceDiagram
     par Quality checks
         C->>C: Formatting and lint
     and CPU test matrix
-        C->>C: Python 3.12 / 3.13
+        C->>C: Python 3.12 / 3.13 / 3.14
     and Distribution checks
         C->>A: Build, validate, and store wheel and source<br/>distribution
     end

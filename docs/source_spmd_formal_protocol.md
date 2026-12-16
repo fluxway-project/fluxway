@@ -281,7 +281,7 @@ and distinct active step numbers:
 import asyncio
 
 from fluxway.common.ingestion import SourceWorkLease
-from fluxway.spmd.worker.source_work import SourceWorkRuntime
+from fluxway.spmd_runtime.worker.source_work import SourceWorkRuntime
 
 
 async def acquire_pipeline_steps(

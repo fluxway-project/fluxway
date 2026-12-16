@@ -23,8 +23,7 @@
 ```python
 import numpy as np
 import fluxway as fw
-from fluxway.common.tensor.sharding import P, ShardingSpec
-from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway import P, ShardingSpec, TransportTensor
 
 
 class Preprocessor:
@@ -119,7 +118,7 @@ pip install "fluxway[jax,profiler,visualization]"
 | --- | --- |
 | 架构与执行 | [架构](docs/ARCHITECTURE_zh.md)、[执行生命周期](docs/execution_lifecycle_zh.md)、[检查点与恢复](docs/checkpoint_zh.md) |
 | 数据读取 | [来源协调](docs/source_coordination_zh.md)、[来源任务协议](docs/source_spmd_formal_protocol_zh.md)、[读取接口](docs/base_reader_zh.md) |
-| 数据交付 | [传输计划](docs/transfer_planning_zh.md)、[数据面运行时](docs/dataplane_runtime_zh.md)、[一致性协议](docs/coherence_protocol_zh.md) |
+| 数据交付 | [传输计划](docs/transfer_planning_zh.md)、[数据面运行时](docs/dataplane_runtime_zh.md)、[分片装配与直接落地](docs/shard_assembly_zh.md)、[一致性协议](docs/coherence_protocol_zh.md) |
 | 资源与算子 | [资源放置与调度](docs/resource_placement_zh.md)、[放置约束与优化参考](docs/placement_constraints_zh.md)、[工作进程算子](docs/worker_process_operators_zh.md) |
 | 观察与诊断 | [用户性能分析](docs/user_profiler_zh.md)、[计算图可视化](docs/graph_visualization_zh.md) |
 | 开发与发布 | [贡献指南](CONTRIBUTING_zh.md)、[版本发布](docs/releasing_zh.md) |

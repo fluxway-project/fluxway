@@ -6,7 +6,7 @@
 
 ## 运行示例
 
-使用 Linux 和 Python 3.12 或 3.13，在当前环境安装 Fluxway：
+使用 Linux 和 Python 3.12–3.14，在当前环境安装 Fluxway：
 
 ```bash
 python -m pip install fluxway
@@ -28,6 +28,7 @@ python -m pip install fluxway
 | 读取接口 | [base_reader_zh.md](base_reader_zh.md) | [base_reader.md](base_reader.md) |
 | 传输计划 | [transfer_planning_zh.md](transfer_planning_zh.md) | [transfer_planning.md](transfer_planning.md) |
 | 数据面运行时 | [dataplane_runtime_zh.md](dataplane_runtime_zh.md) | [dataplane_runtime.md](dataplane_runtime.md) |
+| 分片装配与直接落地 | [shard_assembly_zh.md](shard_assembly_zh.md) | [shard_assembly.md](shard_assembly.md) |
 | 一致性协议 | [coherence_protocol_zh.md](coherence_protocol_zh.md) | [coherence_protocol.md](coherence_protocol.md) |
 | 资源放置与调度 | [resource_placement_zh.md](resource_placement_zh.md) | [resource_placement.md](resource_placement.md) |
 | 放置约束与优化参考 | [placement_constraints_zh.md](placement_constraints_zh.md) | [placement_constraints.md](placement_constraints.md) |
@@ -53,7 +54,7 @@ python -m pip install fluxway
 | 批量领取、乱序确认与连续进度 | [来源任务协议](source_spmd_formal_protocol_zh.md) |
 | 异步读取与完整耗尽 | [读取接口](base_reader_zh.md) |
 | 快照准备、提交、崩溃协调与读取保护 | [检查点与恢复](checkpoint_zh.md) |
-| 计划交接、多目标交付与提交屏障 | [传输计划](transfer_planning_zh.md)、[数据面运行时](dataplane_runtime_zh.md) |
+| 计划交接、多目标交付、直接落地与提交屏障 | [传输计划](transfer_planning_zh.md)、[数据面运行时](dataplane_runtime_zh.md)、[分片装配与直接落地](shard_assembly_zh.md) |
 | 共享归还、独占授权、有序退休与输入释放 | [一致性协议](coherence_protocol_zh.md) |
 | 放置就绪、线程执行与轨迹导出 | [资源放置与调度](resource_placement_zh.md)、[工作进程算子](worker_process_operators_zh.md)、[用户性能分析](user_profiler_zh.md) |
 | 持续集成、包发布与版本发布 | [版本发布](releasing_zh.md) |
