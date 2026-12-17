@@ -18,6 +18,7 @@ import threading
 import inspect as _inspect
 
 from fluxway.common.graph.policy import ArgumentType
+from fluxway.spmd_runtime.worker.receipt import ReceiptSource
 from fluxway.common.graph import (
     CompiledDependency,
     CompiledLogicalTensor,
@@ -298,7 +299,7 @@ class OperatorManager:
         self._dispatchers: dict[str, ExecutionDispatcher] = {}
         self._input_transfer_codes: dict[str, dict[str, int]] = {}
         self._incoming_routes_by_code: dict[int, ResolvedDependencyRoute] = {}
-        self._transfer_target_by_code: dict[int, str] = {}
+        self.receipt_sources: dict[int, ReceiptSource] = {}
         self._outgoing_tensor_dependencies_by_source_op: dict[
             str, tuple[CompiledDependency, ...]
         ] = {}
@@ -472,7 +473,6 @@ class OperatorManager:
                     )
                 self._predecessor_topology[op_name][code] = route
                 self._incoming_routes_by_code[code] = route
-                self._transfer_target_by_code[code] = op_name
                 self._input_transfer_codes[op_name][target_path] = code
                 self._input_sharding[op_name][code] = transfer.target_sharding
 
@@ -588,6 +588,11 @@ class OperatorManager:
             for route in self.get_predecessor_routes(op_name):
                 code = route.transfer_code
                 source_spec = route.effective_source_sharding
+                completion = route.transfer.completion
+                if completion is not None:
+                    self.receipt_sources[code] = ReceiptSource(
+                        op_name, route.spmd_id, route.world_size, completion
+                    )
                 if is_periodic:
                     from fluxway.common.graph.policy import PeriodicBarrierConfig
 
@@ -954,7 +959,7 @@ class OperatorManager:
 
     def get_transfer_target_op(self, transfer_code: int) -> str:
         try:
-            return self._transfer_target_by_code[transfer_code]
+            return self._incoming_routes_by_code[transfer_code].target_op
         except KeyError as exc:
             raise ValueError(
                 f"SPMD {self._spmd_id!r} has no target operator for transfer code "

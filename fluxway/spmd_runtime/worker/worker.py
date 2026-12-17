@@ -176,6 +176,7 @@ from fluxway.spmd_runtime.worker.data_plane import (
     skipped_dependency_decisions,
 )
 from fluxway.spmd_runtime.worker.data_plane_executor import BatchingDataPlaneExecutor
+from fluxway.spmd_runtime.worker.receipt import ReplyBinding
 from fluxway.spmd_runtime.worker.coherence_runtime import (
     CoherenceAdmissionRuntime,
     CoherenceBatchRetireRuntime,
@@ -808,7 +809,8 @@ class SPMDWorker:
         self._allocation_registry = AllocationRegistry()
         self._data_plane_executor = self._profiler_runtime.data_plane_backend_executor(
             BatchingDataPlaneExecutor(
-                monitor_accumulator=self._monitor.hot_path_accumulator
+                monitor_accumulator=self._monitor.hot_path_accumulator,
+                bind_reply=self._bind_reply,
             )
         )
         self._worker_process_call_runtime = WorkerProcessCallRuntime(
@@ -1191,6 +1193,7 @@ class SPMDWorker:
                 self.spmd_id,
                 **manager_kwargs,
             )
+            self._mailbox.receipt_sources = self.op_manager.receipt_sources
             self._placement_coordinator = TargetPlacementCoordinator(
                 worker_rank=self.rank,
                 device_str=self._tensor_device,
@@ -1954,6 +1957,10 @@ class SPMDWorker:
             )
 
         sender_rank = int(frame.frame_i32[FRAME_SENDER_RANK])
+        if self._mailbox.receipt_sources:
+            self._mailbox.validate_receipt_frame(
+                sender_id, frame, self._completed_step_count
+            )
         op_to_entry_indices: dict[str, list[int]] = {}
         for entry_index, entry in enumerate(frame.entry_i32):
             transfer_code = int(entry[ENTRY_ROUTE_CODE])
@@ -3288,6 +3295,11 @@ class SPMDWorker:
         if errors:
             raise BaseExceptionGroup("checkpoint coordinator shutdown failed", errors)
 
+    def _bind_reply(self, step: int, binding: ReplyBinding) -> None:
+        for op_name, code in binding.request.replies:
+            self._ensure_step_declared(op_name, step)
+            self._mailbox.bind_reply_senders(op_name, step, code, binding.senders)
+
     async def _propagate_completed_without_tensor(
         self,
         op_name: str,
@@ -3324,6 +3336,9 @@ class SPMDWorker:
             batch_flush_us=self._data_plane_batch_flush_us,
             submit_delivery=self._delivery_submitter(op_name, step),
             delivery_schedule_key=self._effective_schedule_key(op_name, step),
+            peer_targets=await self._mailbox.get_receipt_targets(
+                op_name, step, send_context.compiled_plan.reply_inputs
+            ),
             batch_submit=partial(
                 self._coherence_batch_retire_runtime.retire_publication,
                 send_context.compiled_plan,
@@ -5593,6 +5608,9 @@ class SPMDWorker:
                 delivery_schedule_key=self._effective_schedule_key(op_name, exec_step),
                 dependency_decisions=transport.select_dependency_decisions(
                     dependency_decisions
+                ),
+                peer_targets=await self._mailbox.get_receipt_targets(
+                    op_name, exec_step, transport.compiled_plan.reply_inputs
                 ),
                 batch_submit=partial(
                     self._coherence_batch_retire_runtime.retire_publication,

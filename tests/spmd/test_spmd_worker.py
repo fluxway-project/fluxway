@@ -385,6 +385,7 @@ def test_worker_setup_and_start_initializes_runtime(monkeypatch):
             num_nodes=1,
             worker_process_runtime=None,
         ):
+            self.receipt_sources = {}
             self.payload = (
                 config,
                 rank,
@@ -507,7 +508,7 @@ def test_worker_setup_and_start_logs_phase_markers(monkeypatch, capsys):
 
     class FakeOperatorManager:
         def __init__(self, *args, **kwargs):
-            pass
+            self.receipt_sources = {}
 
         def is_source_operator(self, op_name):
             return False
