@@ -36,8 +36,12 @@ from fluxway.common.tensor.sharding import AlgebraicRouting, ChunkPartition
 from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
+from fluxway.transport.coherence import entry_tensor_kind
 from fluxway.transport.manifest import (
     ENTRY_GLOBAL_SHAPE_BEGIN,
+    ENTRY_EXPECTED_COUNT,
+    ENTRY_STATE_FLAGS,
+    TensorEntryKind,
     ENTRY_GLOBAL_SHAPE_COUNT,
     ENTRY_AUX,
 )
@@ -663,167 +667,48 @@ class TestScalarAndComplexObjectRouting(unittest.TestCase):
             self.assertEqual(inferred, (), "Successfully inferred global scalar shape")
 
 
-class TestStaticToStaticCoverageValidation(unittest.TestCase):
-    """
-    Validates the Static Coverage Check in communication.py:
-    - Undersized batch raises ValueError
-    - Exact-size batch passes
-    - EOS empty packet (global_shape=None) is NOT blocked
-    """
+@pytest.mark.parametrize(
+    ("rows", "declared"), [(0, True), (0, False), (4, True), (4, False), (6, True)]
+)
+@pytest.mark.asyncio
+async def test_static_shards_preserve_schema_on_empty_targets(rows, declared):
+    from fluxway.transport.communication import AsyncDataDistributor
 
-    def _make_specs(self, total_items: int, dp: int):
-        from fluxway.common.tensor.sharding import (
-            AlgebraicRouting,
-            ShardingSpec,
-            ChunkPartition,
-            PartitionSpec,
+    source = ShardingSpec.chunk(PartitionSpec("dp")).bind(DeviceMesh(("dp",), (1,)))
+    target = ShardingSpec.chunk(PartitionSpec("dp")).bind(DeviceMesh(("dp",), (6,)))
+    values = jnp.ones((rows, 1), dtype=jnp.float32)
+    tensor = TransportTensor(
+        values, global_shape=values.shape if declared else None, source_step=0
+    )
+    tensor._bind_coherence_instances(
+        (CoherenceInstance(CoherenceSubject(1, 0, 79), 0),)
+    )
+    received = {}
+
+    async def receive(rank, header, *segments):
+        assert rank not in received
+        entry = header.entry_i32[0]
+        assert entry[ENTRY_EXPECTED_COUNT] == 1
+        expected_shape = list(values.shape) if declared or rank >= rows else []
+        assert header.global_shape_i64.tolist() == expected_shape
+        assert segments[0].shape == ((1, 1) if rank < rows else (0, 1))
+        received[rank] = TensorEntryKind(
+            entry_tensor_kind(int(entry[ENTRY_STATE_FLAGS]))
         )
 
-        sender_mesh = DeviceMesh(device_shape=(1,), axis_names=("worker",))
-        receiver_mesh = DeviceMesh(device_shape=(dp,), axis_names=("dp",))
-        source_spec = ShardingSpec(
-            routing=AlgebraicRouting(
-                strategy=ChunkPartition(), partition=PartitionSpec("worker")
-            )
-        ).bind(sender_mesh)
-        target_spec = ShardingSpec(
-            routing=AlgebraicRouting(
-                strategy=ChunkPartition(), partition=PartitionSpec("dp")
-            )
-        ).bind(receiver_mesh)
-        return source_spec, target_spec, total_items
-
-    def _run_distributor(self, values, global_shape, source_spec, target_spec):
-        """Drive AsyncDataDistributor synchronously; collect any raised errors."""
-        import asyncio
-        from fluxway.transport.communication import AsyncDataDistributor
-
-        tt = TransportTensor(
-            jnp.array(values, dtype=jnp.float32),
-            global_shape=global_shape,
-            source_step=0,
-        )
-        tt._bind_coherence_instances(
-            (CoherenceInstance(CoherenceSubject(1, 0, 79), 0),)
-        )
-        distributor = AsyncDataDistributor(local_rank=0)
-
-        async def mock_send(*args, **kwargs):
-            return True
-
-        async def _run():
-            await distributor.distribute(
-                [tt],
-                source_spec,
-                target_spec,
-                mock_send,
-                transfer_codes=78,
-                sender_rank=0,
-                sender_world_size=1,
-            )
-
-        asyncio.run(_run())
-
-    def test_undersized_batch_raises(self):
-        """batch_size=4 with dp=6 must raise a clear ValueError."""
-        source_spec, target_spec, _ = self._make_specs(total_items=4, dp=6)
-        tt = TransportTensor(
-            jnp.ones((4, 1), dtype=jnp.float32),
-            global_shape=(4, 1),
-            source_step=0,
-        )
-        tt._bind_coherence_instances(
-            (CoherenceInstance(CoherenceSubject(1, 0, 79), 0),)
-        )
-        import asyncio
-        from fluxway.transport.communication import AsyncDataDistributor
-
-        distributor = AsyncDataDistributor(local_rank=0)
-
-        async def mock_send(*args, **kwargs):
-            return True
-
-        with self.assertRaises(ValueError) as ctx:
-            asyncio.run(
-                distributor.distribute(
-                    [tt],
-                    source_spec,
-                    target_spec,
-                    mock_send,
-                    transfer_codes=79,
-                    sender_rank=0,
-                    sender_world_size=1,
-                )
-            )
-        self.assertIn("Static Sharding Error", str(ctx.exception))
-        self.assertIn("6", str(ctx.exception))  # sub_mesh_size mentioned
-
-    def test_exact_size_passes(self):
-        """batch_size=6 with dp=6 must pass without raising."""
-        source_spec, target_spec, _ = self._make_specs(total_items=6, dp=6)
-        tt = TransportTensor(
-            jnp.ones((6, 1), dtype=jnp.float32),
-            global_shape=(6, 1),
-            source_step=0,
-        )
-        tt._bind_coherence_instances(
-            (CoherenceInstance(CoherenceSubject(1, 0, 80), 0),)
-        )
-        import asyncio
-        from fluxway.transport.communication import AsyncDataDistributor
-
-        distributor = AsyncDataDistributor(local_rank=0)
-
-        async def mock_send(*args, **kwargs):
-            return True
-
-        try:
-            asyncio.run(
-                distributor.distribute(
-                    [tt],
-                    source_spec,
-                    target_spec,
-                    mock_send,
-                    transfer_codes=80,
-                    sender_rank=0,
-                    sender_world_size=1,
-                )
-            )
-        except ValueError as e:
-            self.fail(f"Unexpected ValueError for exact-size batch: {e}")
-
-    def test_eos_empty_packet_not_blocked(self):
-        """A legitimate EOS packet with global_shape=None must NOT trigger the Coverage Check."""
-        source_spec, target_spec, _ = self._make_specs(total_items=0, dp=6)
-        empty_tt = TransportTensor(
-            jnp.zeros((0,), dtype=jnp.float32),
-            global_shape=None,  # EOS signal — no global shape
-            source_step=0,
-        )
-        import asyncio
-        from fluxway.transport.communication import AsyncDataDistributor
-
-        distributor = AsyncDataDistributor(local_rank=0)
-
-        async def mock_send(*args, **kwargs):
-            return True
-
-        # Should not raise
-        try:
-            asyncio.run(
-                distributor.distribute(
-                    [empty_tt],
-                    source_spec,
-                    target_spec,
-                    mock_send,
-                    transfer_codes=81,
-                    sender_rank=0,
-                    sender_world_size=1,
-                )
-            )
-        except ValueError as e:
-            if "Static Sharding Error" in str(e):
-                self.fail(f"EOS empty packet incorrectly blocked: {e}")
+    await AsyncDataDistributor(local_rank=0).distribute(
+        [tensor],
+        source,
+        target,
+        receive,
+        transfer_codes=79,
+        sender_rank=0,
+        sender_world_size=1,
+    )
+    assert received == {
+        i: TensorEntryKind.TENSOR if i < rows else TensorEntryKind.ROUTING_MISS
+        for i in range(6)
+    }
 
 
 if __name__ == "__main__":

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import dataclasses
 from contextlib import nullcontext
+from functools import lru_cache
+from itertools import product
 from typing import Any
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
 import logging
-import math
 import threading
 
 import asyncio
@@ -53,13 +55,14 @@ from fluxway.transport.manifest import (
     ENTRY_ROUTE_CODE,
     ENTRY_STATE_FLAGS,
     PAYLOAD_VALID_COUNT,
+    UniformFanIn,
     PayloadRole,
-    SenderEmissionMode,
+    ReceiptTargets,
     TensorEntryKind,
     TransportFrameBuilder,
     TransportFrameHeader,
     TransportFrameTemplate,
-    TransportPlanManifest,
+    StaticTargets,
     dtype_code,
 )
 from fluxway.transport.coherence import (
@@ -78,6 +81,7 @@ from fluxway.transport.routing import (
     SelectedRoutingSource,
     TransportRoutingMode,
     receipt_destination_assignment,
+    routing_extents,
     select_routing_source,
 )
 
@@ -97,28 +101,6 @@ class TransportFrameBatch:
     batch_seq: int
     frames: tuple[tuple[TransportFrameHeader, tuple[Any, ...]], ...]
     delegations: tuple[TransportDelegationDescriptor, ...]
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class TransportBatchPlan:
-    frame_groups: tuple[
-        tuple[int, tuple[int, TransportFrameHeader, tuple[Any, ...]]], ...
-    ]
-
-    @classmethod
-    def from_frame_groups(
-        cls,
-        frame_groups: list[
-            tuple[int, tuple[int, TransportFrameHeader, tuple[Any, ...]]]
-        ],
-    ) -> TransportBatchPlan:
-        return cls(frame_groups=tuple(frame_groups))
-
-    def batches(self, *, batch_max_frames: int) -> list[TransportFrameBatch]:
-        return build_transport_frame_batches(
-            frame_groups=list(self.frame_groups),
-            batch_max_frames=batch_max_frames,
-        )
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -246,6 +228,8 @@ def build_transport_frame_batches(
     frame_groups: list[tuple[int, tuple[int, TransportFrameHeader, tuple[Any, ...]]]],
     *,
     batch_max_frames: int,
+    on_tensor_entry: Callable[[int, int, TensorEntryKind, np.ndarray], None]
+    | None = None,
 ) -> list[TransportFrameBatch]:
     if batch_max_frames <= 0:
         raise ValueError(f"batch_max_frames must be positive, got {batch_max_frames}.")
@@ -275,8 +259,19 @@ def build_transport_frame_batches(
                     _, tensor_kind_code, coherence_action = unpack_entry_state_flags(
                         flags
                     )
+                    kind = TensorEntryKind(tensor_kind_code)
                     if (
-                        TensorEntryKind(tensor_kind_code) is not TensorEntryKind.TENSOR
+                        on_tensor_entry is not None
+                        and kind is not TensorEntryKind.NOT_APPLICABLE
+                    ):
+                        on_tensor_entry(
+                            int(entry[ENTRY_ROUTE_CODE]),
+                            target_rank,
+                            kind,
+                            header.payload_i32[entry[ENTRY_PAYLOAD_BEGIN]],
+                        )
+                    if (
+                        kind is not TensorEntryKind.TENSOR
                         or coherence_action is not CoherenceAction.BUS_RD
                     ):
                         continue
@@ -300,66 +295,14 @@ def build_transport_frame_batches(
     return batches
 
 
-# ============================================================
-# SrcSideView — transport层 own 的 src-side derivation
-# ============================================================
-#
-# Patch K 的核心抽象：把调用栈中各处散落的 src 侧推导逻辑收敛到一个纯
-# 函数。函数完全由 src_spec + src_local_rank + dst_partitions 推导，不依赖运
-# 行时数据（除非路由本身是数据驱动）。这同时修复：
-#
-#  - F: 多 routing dim 异构切分下非 primary dim 丢失 LOCAL indices
-#  - G: src 侧 replication 发送权未去重（owner gating）
-#  - J: 接收侧 N 隐式协议（transport 未 own expected_senders 推导）
-#
-# 设计不变量：
-#  1. always-full 是正确性默认 —— expected_senders_per_dst is None 时指示
-#     调用方必须遵循 always-full SPMD（所有 src rank 都参与、含空包）。
-#  2. 静态可推导路径是优化 —— expected_senders_per_dst is tuple[int, ...]
-#     时，transport 可以跳过零 sender 的 dst 以及非 owner src rank，同时
-#     把 N 派发给接收侧 ArrivalBarrier 以消除上层隐式协议。
-#  3. eager / graph 不分叉 —— 分叉点恶是路由是否数据驱动。
-# ============================================================
-
-
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, slots=True)
 class SrcSideView:
-    """Source-side derivation consumed by ``_build_routing_domain``.
-
-    Carries everything L2 needs to know about the *sender's* geometry,
-    derived purely from ``src_spec + src_local_rank + dst_partitions``.
-    Replaces the loose ``src_geometry_indices``/``src_spec``/``src_local_rank``
-    triplet that was previously threaded through the call stack and
-    silently dropped (`del src_local_rank, src_spec, ...`) inside
-    ``_build_routing_domain``.
-
-    Attributes:
-        per_dim_indices: For every dim that is routed on the *destination*
-            side, the LOCAL ``IndicesSpec`` describing what this src rank
-            owns along that dim. Stored as a sorted tuple of
-            ``(routed_dim, IndicesSpec)`` pairs (frozen-dataclass-friendly
-            dict replacement). Empty tuple is illegal — callers must
-            short-circuit fully-replicated dst before reaching the
-            planner.
-        is_sender_active: ``False`` when this src rank lies on a
-            non-canonical coordinate of *some* mesh axis on which the src
-            layout is replicated (i.e. some other src rank holds the
-            same data and is the canonical sender). When ``False`` the
-            distributor must still participate in the SPMD round but only
-            transmits routing-miss entries.
-        expected_senders_per_dst: For each dst rank ``d`` (indexed by
-            ``dst_world_size``), the number of src ranks that will send
-            *non-empty* payload to ``d``. ``None`` indicates the routing
-            graph contains at least one data-driven dim (Hash / Indexed),
-            so this count cannot be computed without running data
-            through the routing function — callers must fall back to
-            ``always-full SPMD`` and configure ``ArrivalBarrier`` with
-            ``N = src_world_size``.
-    """
+    """Local indices, replica ownership and static sender counts for one source."""
 
     per_dim_indices: tuple[tuple[int, IndicesSpec], ...]
     is_sender_active: bool
     expected_senders_per_dst: tuple[int, ...] | None
+    schema_targets: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.per_dim_indices:
@@ -381,13 +324,6 @@ class SrcSideView:
                     f"per_dim_indices[{dim}] must be IndicesSpec; got "
                     f"{type(spec).__name__}"
                 )
-        if self.expected_senders_per_dst is not None:
-            for n in self.expected_senders_per_dst:
-                if not isinstance(n, int) or n < 0:
-                    raise TypeError(
-                        f"expected_senders_per_dst entries must be non-negative "
-                        f"int; got {n!r}"
-                    )
 
     @property
     def routed_dims(self) -> tuple[int, ...]:
@@ -402,56 +338,32 @@ class SrcSideView:
         raise KeyError(f"dim {dim} is not routed in this SrcSideView")
 
 
-def _src_replicated_axes(src_spec: PhysicalLayout) -> tuple[str, ...]:
-    """Mesh axes on which the src layout is replicated (not in partitions).
+def _replica_positions(layout: PhysicalLayout) -> tuple[int, ...]:
+    return tuple(layout.mesh.axis_map[axis] for axis in layout.replica_axes or ())
 
-    A src rank's coord on these axes determines whether it is the
-    canonical sender for the data fragment (coord 0 → owner). Empty tuple
-    means src is fully partitioned — every rank is its own owner.
-    """
-    if src_spec is None or src_spec.mesh is None:
-        return ()
-    used: set[str] = set()
-    for axes in src_spec.partitions.values():
-        for ax in axes:
-            used.add(ax)
-    return tuple(name for name in src_spec.mesh.axis_names if name not in used)
+
+def _replica_ranks(
+    layout: PhysicalLayout,
+    coords: tuple[int, ...] | list[int],
+    positions: tuple[int, ...],
+) -> list[int]:
+    mesh = layout.mesh
+    if not positions:
+        return [mesh.get_rank(tuple(coords))]
+    axes = [
+        range(mesh.shape[i]) if i in positions else (value,)
+        for i, value in enumerate(coords)
+    ]
+    return [mesh.get_rank(point) for point in product(*axes)]
 
 
 def _is_owner_on_replicated_axes(
     src_spec: PhysicalLayout | None, src_local_rank: int
 ) -> bool:
-    """True iff ``src_local_rank`` has coord 0 on every src-replicated axis.
-
-    On the canonical (coord==0) rank we transmit real payload; on the
-    other replicas we still participate in the SPMD round but emit empty
-    packets. This collapses ``K`` duplicate sends to 1 without dropping
-    SPMD safety.
-    """
-    if src_spec is None:
-        return True
-    if src_spec.mesh is None:
-        raise ValueError("src_spec.mesh is required for replicated-axis owner gating.")
-    rep_axes = _src_replicated_axes(src_spec)
-    if not rep_axes:
+    if src_spec is None or not src_spec.replica_axes:
         return True
     coords = src_spec.mesh.get_coordinate(src_local_rank)
-    axis_names = list(src_spec.mesh.axis_names)
-    for ax in rep_axes:
-        if ax in axis_names and coords[axis_names.index(ax)] != 0:
-            return False
-    return True
-
-
-def _is_data_driven_routing(target: PhysicalLayout) -> bool:
-    """True iff *any* routed dim depends on runtime data values.
-
-    When True the per-dst sender count cannot be derived statically and
-    callers must fall back to always-full SPMD with ``N = src_world_size``.
-    """
-    if target is None:
-        return False
-    return target.is_content_addressable
+    return not any(coords[pos] for pos in _replica_positions(src_spec))
 
 
 def _src_local_indices_for_routed_dim(
@@ -478,7 +390,7 @@ def _src_local_indices_for_routed_dim(
        length placeholder is finalised by ``_build_routing_domain`` to
        the primary axis length, and the planner uses an XLA broadcast
        fast path that never materialises a length-sized constant array.
-       This is the Patch L fix for multi-routing-dim zip semantics.
+
     3. ``src_spec`` partitions ``dim`` with heterogeneous chunk geometry
        (``src.shard_size(dim) != dst.shard_size(dim)``): each rank owns a
        contiguous slice ``[shard_rank * chunk, (shard_rank+1) * chunk)``
@@ -523,7 +435,7 @@ def _src_local_indices_for_routed_dim(
     start, end = chunk_bounds(shard_rank, sub_size, dst_global_dim)
     length = end - start
 
-    # Patch L: detect isomorphic chunk geometry so the auxiliary axis
+    # Detect isomorphic chunk geometry so the auxiliary axis
     # collapses to a constant under zip semantics.  When ``target`` is
     # supplied and ``target.shard_size(dim) == src.shard_size(dim)`` along
     # this dim, every entity on this rank routes to the *same* dst
@@ -541,138 +453,75 @@ def _src_local_indices_for_routed_dim(
     return RangeIndices.contiguous(start=start, length=length)
 
 
-def _expected_senders_per_dst(
-    src_spec: PhysicalLayout | None,
+@dataclasses.dataclass(frozen=True, slots=True)
+class _StaticCoverage:
+    counts: tuple[int, ...]
+    schema_targets: tuple[tuple[int, ...], ...] = ()
+
+    def __post_init__(self) -> None:
+        if any(n <= 0 for n in self.counts):
+            raise ValueError("static coverage requires a sender for every destination")
+
+
+@lru_cache
+def _ranks_by_shard(
     target: PhysicalLayout,
-    dst_global_shape: tuple[int | None, ...],
-) -> tuple[int, ...] | None:
-    """Compute static N per dst rank, or None when routing is data-driven.
+) -> Mapping[tuple[int, ...], tuple[int, ...]]:
+    dims = target.partitions
+    ranks: dict[tuple[int, ...], list[int]] = {}
+    for rank in range(target.mesh.size):
+        shard = tuple(target.get_shard_rank(rank, dim) for dim in dims)
+        ranks.setdefault(shard, []).append(rank)
+    return MappingProxyType({key: tuple(group) for key, group in ranks.items()})
 
-    Algorithm: for every owner src rank, derive its per-dim LOCAL
-    ``[start, end)`` range, intersect it with each dst sub-rank's chunk
-    boundaries to obtain the set of dst sub-ranks hit on that dim, then
-    take the Cartesian product across routed dims to get the full set
-    of dst ranks reached. Cost: O(src_world * ∏ sub_size) which is
-    bounded by the mesh size and runs only at planning time.
 
-    Returns None when any dst dim uses a data-driven strategy (Hash /
-    Indexed) so the caller falls back to always-full SPMD.
-    """
-    if _is_data_driven_routing(target) or (
-        src_spec is not None and src_spec.is_content_addressable
-    ):
-        return None
-    if target is None or target.mesh is None:
-        return None
-
+@lru_cache
+def _static_coverage(
+    src_spec: PhysicalLayout,
+    target: PhysicalLayout,
+    extents: tuple[int, ...],
+    requires_reply: bool,
+) -> _StaticCoverage:
     dst_world = target.mesh.size
     counts = [0] * dst_world
 
-    if src_spec is None or src_spec.mesh is None:
-        return None
-
     src_world = src_spec.mesh.size
-    routed_dims = sorted(target.partitions.keys())
-    if not routed_dims:
-        return None
-
-    mesh_axis_names = target.mesh.axis_names
-    axis_map = target.mesh.axis_map
-    routed_axis_positions = {
-        axis_map[ax]
-        for dim in routed_dims
-        for ax in target.partitions[dim]
-        if ax in axis_map
-    }
-    replica_axis_positions = [
-        pos for pos in range(len(mesh_axis_names)) if pos not in routed_axis_positions
-    ]
-    dim_sub_axes = [
-        tuple(ax for ax in target.partitions[dim] if ax in axis_map)
-        for dim in routed_dims
-    ]
-    dim_sub_mesh_positions = [
-        tuple(axis_map[ax] for ax in axes) for axes in dim_sub_axes
-    ]
-    dim_sub_sizes = [
-        tuple(target.mesh.shape[pos] for pos in positions)
-        for positions in dim_sub_mesh_positions
-    ]
-    dim_sub_tails = [
-        tuple(math.prod(sizes[i + 1 :]) for i in range(len(sizes)))
-        for sizes in dim_sub_sizes
-    ]
+    routed_dims = target.partitions
+    owners = []
+    idle = []
+    ranks_by_shard = _ranks_by_shard(target)
 
     for src_rank in range(src_world):
         if not _is_owner_on_replicated_axes(src_spec, src_rank):
             continue
 
+        owners.append(src_rank)
         per_dim_subranks: list[list[int]] = []
-        for dim in routed_dims:
-            raw_dim = dst_global_shape[dim] if dim < len(dst_global_shape) else 0
-            global_dim = raw_dim if raw_dim is not None else 0
-            if global_dim <= 0:
-                return None
+        for dim, global_dim in zip(routed_dims, extents, strict=True):
             per_dim_subranks.append(
                 _hit_dst_subranks_for_dim(src_spec, target, src_rank, dim, global_dim)
             )
             if not per_dim_subranks[-1]:
+                if requires_reply:
+                    idle.append(src_rank)
                 break
-        if not per_dim_subranks or any(not ranks for ranks in per_dim_subranks):
-            continue
+        else:
+            for shard in product(*per_dim_subranks):
+                for dst_rank in ranks_by_shard[shard]:
+                    counts[dst_rank] += 1
 
-        hit_dsts: set[int] = set()
-
-        def _expand_replicas(
-            rep_idx: int,
-            mesh_coords: list[int],
-            *,
-            hit_dsts: set[int] = hit_dsts,
-        ) -> None:
-            if rep_idx == len(replica_axis_positions):
-                hit_dsts.add(target.mesh.get_rank(tuple(mesh_coords)))
-                return
-            pos = replica_axis_positions[rep_idx]
-            for coord in range(target.mesh.shape[pos]):
-                next_coords = list(mesh_coords)
-                next_coords[pos] = coord
-                _expand_replicas(rep_idx + 1, next_coords)
-
-        def _walk(
-            dim_idx: int,
-            mesh_coords: list[int],
-            *,
-            per_dim_subranks: list[list[int]] = per_dim_subranks,
-        ) -> None:
-            if dim_idx == len(routed_dims):
-                _expand_replicas(0, mesh_coords)
-                return
-
-            sub_axes = dim_sub_axes[dim_idx]
-            sub_positions = dim_sub_mesh_positions[dim_idx]
-            sub_tails = dim_sub_tails[dim_idx]
-            for sub_rank in per_dim_subranks[dim_idx]:
-                rem = sub_rank
-                next_coords = list(mesh_coords)
-                for axis_name, mesh_pos, tail in zip(
-                    sub_axes, sub_positions, sub_tails, strict=True
-                ):
-                    coord = rem if tail == 1 else rem // tail
-                    rem = 0 if tail == 1 else rem % tail
-                    if next_coords[mesh_pos] not in (-1, coord):
-                        raise ValueError(
-                            f"Overlapping target mesh axis {axis_name!r} maps to "
-                            f"conflicting coords {next_coords[mesh_pos]} and {coord}."
-                        )
-                    next_coords[mesh_pos] = coord
-                _walk(dim_idx + 1, next_coords)
-
-        _walk(0, [-1] * len(mesh_axis_names))
-        for dst_rank in hit_dsts:
-            if 0 <= dst_rank < dst_world:
-                counts[dst_rank] += 1
-
-    return tuple(counts)
+    empty = [rank for rank, count in enumerate(counts) if not count]
+    if not empty and not idle:
+        return _StaticCoverage(tuple(counts))
+    providers = idle or owners
+    targets = empty or range(dst_world)
+    schema: list[list[int]] = [[] for _ in range(src_world)]
+    for i in range(max(len(empty), len(idle))):
+        src = providers[i % len(providers)]
+        dst = targets[i % len(targets)]
+        schema[src].append(dst)
+        counts[dst] += 1
+    return _StaticCoverage(tuple(counts), tuple(map(tuple, schema)))
 
 
 def _hit_dst_subranks_for_dim(
@@ -688,8 +537,14 @@ def _hit_dst_subranks_for_dim(
     if dst_sub_size <= 0:
         raise ValueError(f"target shard size for dim={dim} must be positive.")
 
+    if global_dim == 0:
+        return []
     if dim not in src_spec.partitions:
-        return list(range(dst_sub_size))
+        return [
+            rank
+            for rank in range(dst_sub_size)
+            if dst_strategy.shard_extent(rank, dst_sub_size, global_dim)
+        ]
 
     src_sub_size = src_spec.shard_size(dim)
     src_sub_rank = src_spec.get_shard_rank(src_rank, dim)
@@ -735,12 +590,11 @@ def _hit_dst_subranks_for_dim(
     if isinstance(src_strategy, CyclicPartition) and isinstance(
         dst_strategy, CyclicPartition
     ):
-        gcd = math.gcd(src_sub_size, dst_sub_size)
-        return [
-            dst_sub_rank
-            for dst_sub_rank in range(dst_sub_size)
-            if src_sub_rank % gcd == dst_sub_rank % gcd
-        ]
+        return sorted(
+            src_strategy.peer_ranks(
+                src_sub_rank, src_sub_size, dst_sub_size, global_dim
+            )
+        )
 
     raise NotImplementedError(
         f"Static expected sender count is not implemented for "
@@ -753,30 +607,20 @@ def derive_src_side_view(
     src_local_rank: int,
     target: PhysicalLayout,
     dst_global_shape: tuple[int | None, ...],
+    *,
+    requires_reply: bool = False,
 ) -> SrcSideView:
-    """Pure derivation of ``SrcSideView`` from layout + rank.
-
-    Combines the F/G/J fixes:
-      F: every routed dst dim gets its own LOCAL ``IndicesSpec`` reflecting
-         the src rank's actual fragment along that dim.
-      G: ``is_sender_active`` is False on src ranks that share data with
-         the canonical (coord==0) replica on at least one src-replicated
-         mesh axis.
-      J: ``expected_senders_per_dst`` is computed when routing is fully
-         static (Chunk/Cyclic) and returned as ``None`` otherwise so the
-         caller falls back to always-full SPMD.
-    """
+    """Resolve the source geometry for the routed target dimensions."""
     if target is None or not target.partitions:
         raise ValueError(
             "derive_src_side_view: target must be a routed PhysicalLayout "
             "(target.partitions must be non-empty); fully replicated dst "
             "should not reach the planner."
         )
-    routed_dims = sorted(target.partitions.keys())
+    routed_dims = target.partitions
+    extents = routing_extents(target, dst_global_shape)
     per_dim: list[tuple[int, IndicesSpec]] = []
-    for dim in routed_dims:
-        raw_dim = dst_global_shape[dim] if dim < len(dst_global_shape) else 0
-        global_dim = raw_dim if raw_dim is not None else 0
+    for dim, global_dim in zip(routed_dims, extents, strict=True):
         per_dim.append(
             (
                 dim,
@@ -785,12 +629,20 @@ def derive_src_side_view(
                 ),
             )
         )
+    coverage = None
+    if (
+        src_spec is not None
+        and not src_spec.is_content_addressable
+        and not target.is_content_addressable
+    ):
+        coverage = _static_coverage(src_spec, target, extents, requires_reply)
     return SrcSideView(
         per_dim_indices=tuple(per_dim),
         is_sender_active=_is_owner_on_replicated_axes(src_spec, src_local_rank),
-        expected_senders_per_dst=_expected_senders_per_dst(
-            src_spec, target, dst_global_shape
-        ),
+        expected_senders_per_dst=coverage.counts if coverage else None,
+        schema_targets=coverage.schema_targets[src_local_rank]
+        if coverage and coverage.schema_targets
+        else (),
     )
 
 
@@ -835,7 +687,9 @@ class BaseDataDistributor:
         self._dest_agg: dict[int, list[AggregatedTransportGroup]] = defaultdict(list)
         self._meta_sort_indices = None
         self._current_src_view: SrcSideView | None = None
-        self._current_plan_manifest: TransportPlanManifest | None = None
+        self._current_plan_manifest: (
+            StaticTargets | UniformFanIn | ReceiptTargets | None
+        ) = None
 
     @property
     def last_src_view(self) -> SrcSideView | None:
@@ -847,26 +701,16 @@ class BaseDataDistributor:
         """
         return self._current_src_view
 
-    def expected_n_for_dst(self, dst_rank: int, src_world_size: int) -> int:
-        """Number of senders ``dst_rank`` will receive from in the next round.
-
-        Returns the static count derived from
-        ``SrcSideView.expected_senders_per_dst`` when routing is fully
-        static (Chunk/Cyclic across every routed dim). Falls back to
-        ``src_world_size`` (always-full SPMD) when:
-          - no plan has been built yet, OR
-          - the last plan contains a data-driven dim (Hash/Indexed),
-            in which case the count cannot be proven without inspecting
-            runtime tensor values.
-
-        Callers should pass the result directly to ``ArrivalBarrier``'s
-        ``wait_for_n_slices`` so the receiver does not need to encode
-        any private agreement with the distributor about routing-miss arrivals.
-        """
-        manifest = self._current_plan_manifest
-        if manifest is None:
-            return src_world_size
-        return manifest.expected_count_for(dst_rank)
+    def expected_n_for_dst(self, dst_rank: int) -> int:
+        if self._current_plan_manifest is not None:
+            return self._current_plan_manifest.expected_count_for(dst_rank)
+        entries = self._dest_agg.get(dst_rank)
+        if not entries:
+            raise ValueError(f"no transfer planned for target rank {dst_rank}")
+        expected = entries[0].expected_count
+        if any(entry.expected_count != expected for entry in entries):
+            raise ValueError(f"ambiguous transfer counts for target rank {dst_rank}")
+        return expected
 
     def plan_routing_miss(
         self,
@@ -932,29 +776,7 @@ class BaseDataDistributor:
                 "coherence_instance must be CoherenceInstance, "
                 f"got {type(coherence_instance).__name__}."
             )
-        target_world_size = target_rank + 1
-        manifest = self._current_plan_manifest
-        if manifest is not None:
-            target_world_size = max(target_world_size, manifest.target_world_size)
-        expected = [0] * target_world_size
-        sender_has_data = [False] * target_world_size
-        if manifest is not None:
-            expected[: manifest.target_world_size] = manifest.expected_senders_per_dst
-            sender_has_data[: manifest.target_world_size] = (
-                manifest.sender_has_data_per_dst
-            )
-        existing = expected[target_rank]
-        if existing not in (0, expected_count):
-            raise ValueError(
-                f"Conflicting absent-entry expected_count for target_rank={target_rank}: "
-                f"existing={existing} new={expected_count}."
-            )
-        expected[target_rank] = expected_count
-        self._current_plan_manifest = TransportPlanManifest(
-            expected_senders_per_dst=tuple(expected),
-            sender_has_data_per_dst=tuple(sender_has_data),
-            emission_mode=SenderEmissionMode.ALL_EXPECTED_SENDERS,
-        )
+        self._current_plan_manifest = None
         self._dest_agg[target_rank].append(
             AggregatedTransportGroup(
                 transfer_codes=(transfer_code,),
@@ -980,6 +802,8 @@ class BaseDataDistributor:
         transfer_codes: int | list[int] | None = None,
         transfer_code_to_name: dict[int, str] | None = None,
         direct_targets: tuple[int, ...] | None = None,
+        receipt_targets: ReceiptTargets | None = None,
+        requires_reply: bool = False,
     ):
         """Generates plans and padded sequences for a single distribution group.
 
@@ -1028,7 +852,7 @@ class BaseDataDistributor:
 
         primary = tensors_to_pack[0]
         local_shape = primary.logical_shape
-        primary_logical_shape = (
+        dst_shape = (
             primary.global_shape if primary.global_shape is not None else local_shape
         )
         backend = get_backend()
@@ -1040,7 +864,10 @@ class BaseDataDistributor:
                 f"tensor={actual_req}."
             )
         uses_receipt_routing = routing_source.kind is RoutingSourceKind.RECEIPT
-        target_is_content_addressable = target.is_content_addressable
+        if receipt_targets is not None and (
+            not uses_receipt_routing or direct_targets is not None
+        ):
+            raise ValueError("receipt targets require receipt routing")
         receipt: SymmetryReceipt | None = None
         if uses_receipt_routing:
             receipt = routing_source.value
@@ -1054,6 +881,13 @@ class BaseDataDistributor:
                     f"receipt={receipt.world_size} target={target.mesh.size}."
                 )
             receipt.validate_entity_count(actual_req)
+            if (
+                actual_req == 0
+                and receipt_targets is not None
+                and not receipt_targets.counts
+            ):
+                self._current_plan_manifest = receipt_targets
+                return
 
         direct_views = self._preserve_host_payloads and direct_targets is not None
         payloads = []
@@ -1173,154 +1007,132 @@ class BaseDataDistributor:
 
             has_meta_tensor_state_list.append(meta_tensor_state)
 
-        if direct_targets is not None:
-            target_count = target.mesh.size
-            if len(set(direct_targets)) != len(direct_targets) or any(
-                type(rank) is not int or not 0 <= rank < target_count
-                for rank in direct_targets
-            ):
-                raise ValueError("direct destination ranks are invalid")
-            self._current_plan_manifest = TransportPlanManifest(
-                expected_senders_per_dst=(1,) * target_count,
-                sender_has_data_per_dst=tuple(
-                    rank in direct_targets for rank in range(target_count)
-                ),
-                emission_mode=SenderEmissionMode.STATIC_PRODUCERS_ONLY,
+        source_layout = routing_source.kind is RoutingSourceKind.SOURCE_LAYOUT
+        global_shapes_list = [tt.global_shape for tt in tensors_to_pack]
+        empty_shard = (
+            actual_req == 0
+            and source_layout
+            and source is not None
+            and source.is_static
+            and target.is_static
+        )
+        if (
+            source_layout
+            and source is not None
+            and source.partitions
+            and source.mesh.size > 1
+            and (direct_targets is None or empty_shard)
+            and primary.shape != ()
+            and primary.global_shape is None
+            and not source.is_content_addressable
+            and not target.is_content_addressable
+        ):
+            raise ValueError(
+                "[Distributor] Static-to-Static routing requires a valid 'global_shape' "
+                "to determine shard boundaries for transfer code(s) "
+                f"{self._format_transfer_codes(transfer_codes, transfer_code_to_name)}."
             )
-            direct_payloads, counts, compact_params = _static_identity_payload_group(
+
+        if empty_shard and source is not None and primary.global_shape is not None:
+            if source.shard_extent(
+                self.local_rank, source.primary_routing_dim, primary.global_shape
+            ):
+                raise ValueError(
+                    f"[Fluxway Static Sharding Error] unexpected empty source shard "
+                    f"on rank {self.local_rank} for global_shape={dst_shape}"
+                )
+
+        def schema_shapes():
+            if source is None or (source.partitions and source.mesh.size > 1):
+                return global_shapes_list
+            return [
+                tt.shape
+                if tt.global_shape is None and not tt.is_ragged
+                else tt.global_shape
+                for tt in tensors_to_pack
+            ]
+
+        def direct_group(
+            targets: tuple[int, ...] | range, coverage: StaticTargets | None = None
+        ):
+            self._current_plan_manifest = coverage or UniformFanIn(1, target.mesh.size)
+            kind = (
+                TensorEntryKind.ROUTING_MISS if empty_shard else TensorEntryKind.TENSOR
+            )
+            values, counts, params = _static_identity_payload_group(
                 payloads=payloads,
                 nested_length_list=nested_length_list,
                 has_meta_tensor_state_list=has_meta_tensor_state_list,
                 compact_desc_info=compact_desc_info,
             )
-            yield (
-                direct_targets,
-                direct_payloads,
+            return (
+                targets,
+                values,
                 counts,
                 None,
-                [tt.global_shape for tt in tensors_to_pack],
+                schema_shapes() if empty_shard else global_shapes_list,
                 has_meta_tensor_state_list,
-                compact_params,
-                [int(TensorEntryKind.TENSOR)] * len(tensors_to_pack),
+                params,
+                [int(kind)] * len(tensors_to_pack),
                 coherence_epochs_list,
             )
+
+        if direct_targets is not None:
+            if len(set(direct_targets)) != len(direct_targets) or any(
+                type(rank) is not int or not 0 <= rank < target.mesh.size
+                for rank in direct_targets
+            ):
+                raise ValueError("direct destination ranks are invalid")
+            yield direct_group(direct_targets)
             return
 
-        if (
-            not uses_receipt_routing
-            and routing_source.kind is RoutingSourceKind.SOURCE_LAYOUT
-            and source is None
-        ):
+        if source is None:
             raise ValueError(
-                "Source-layout routing requires a source PhysicalLayout for "
-                f"transfer code(s) {self._format_transfer_codes(transfer_codes, transfer_code_to_name)}."
+                "Transport manifest requires a source PhysicalLayout to determine "
+                "the sender rank domain."
             )
 
-        if uses_receipt_routing:
-            src_geometry_indices = None
-            src_geometry_name = routing_source.kind.value
-            dst_content_routing_values = None
-        elif target_is_content_addressable:
-            src_geometry_indices = None
-            src_geometry_name = routing_source.kind.value
-            dst_content_routing_values = routing_source.value
-        else:
-            src_geometry_indices = routing_source.value
-            src_geometry_name = routing_source.kind.value
-            dst_content_routing_values = None
-
-        # For dst layout, prefer explicit global_shape, then tensor's global_shape, then primary_logical_shape.
-        dst_shape = (
-            primary.global_shape
-            if primary.global_shape is not None
-            else primary_logical_shape
-        )
-        if (
-            actual_req == 0
-            and primary.shape != ()
-            and target
-            and target.is_static
-            and primary.global_shape is not None
-        ):
-            raise ValueError(
-                f"[Fluxway Static Sharding Error] Static tensor has zero "
-                "routing rows for transfer code(s): "
-                f"{self._format_transfer_codes(transfer_codes, transfer_code_to_name)}. "
-                f"local_shape={local_shape}, global_shape={dst_shape}, "
-                f"target_partitions={target.partitions}. "
-                "Static outputs must be non-empty; use an explicit control tensor "
-                "for optional data semantics."
-            )
-
-        if (
-            not uses_receipt_routing
-            and target
-            and source
-            and not target.is_content_addressable
-            and not source.is_content_addressable
-            and primary.shape != ()
-        ):
-            is_fallback_shape = (dst_shape == local_shape) or (
-                primary.global_shape is None
-            )
-            src_mesh_size = source.mesh.size if source.mesh is not None else 1
-            # axis=[] → source.partitions == {} → fully replicated; local_shape == global_shape is correct
-            is_src_replicated = not source.partitions
-            if dst_shape is None or (
-                is_fallback_shape and src_mesh_size > 1 and not is_src_replicated
-            ):
-                raise ValueError(
-                    f"[Distributor] Static-to-Static routing requires a valid 'global_shape' to determine shard boundaries. "
-                    "transfer code(s): "
-                    f"{self._format_transfer_codes(transfer_codes, transfer_code_to_name)}. "
-                    f"Please ensure the source TransportTensor has 'global_shape' set explicitly."
-                )
-
-        if (
-            not uses_receipt_routing
-            and target
-            and source
-            and not target.is_content_addressable
-            and not source.is_content_addressable
-            and dst_shape is not None
-            and target.partitions
-        ):
-            for d, axes in target.partitions.items():
-                if d >= len(dst_shape):
-                    continue
-                global_dim = dst_shape[d]
-                sub_mesh_size = target.shard_size(d)
-                if (
-                    global_dim is not None
-                    and global_dim > 0
-                    and global_dim < sub_mesh_size
-                ):
-                    axis_names = list(axes)
-                    raise ValueError(
-                        f"\n[Fluxway Static Sharding Error] Data dimension {d} has size {global_dim}, "
-                        f"but the target mesh needs {sub_mesh_size} elements (axes={axis_names}) "
-                        f"to give every worker at least one element.\n"
-                        "  transfer code(s): "
-                        f"{self._format_transfer_codes(transfer_codes, transfer_code_to_name)}\n"
-                        f"  global_shape={dst_shape}, target mesh axes={axis_names}, "
-                        f"sub_mesh_size={sub_mesh_size}\n"
-                        f"  Fix: Increase the data size along dimension {d} to >= {sub_mesh_size}, "
-                        f"or reduce the target mesh size."
-                    )
-
-        if (
-            source is not None
-            and target is not None
-            and logger.isEnabledFor(logging.DEBUG)
-        ):
+        if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "[Distributor] Planning: src_mesh=%s dst_mesh=%s "
                 "local_rank=%s src_index_source=%s",
-                source.mesh.size if source.mesh is not None else 1,
-                target.mesh.size if target.mesh is not None else 1,
+                source.mesh.size,
+                target.mesh.size,
                 self.local_rank,
-                src_geometry_name,
+                routing_source.kind.value,
             )
+
+        replicated = source_layout and not source.partitions and not target.partitions
+        if not uses_receipt_routing and (primary.shape == () or replicated):
+            targets = source.replica_targets(self.local_rank, target.mesh.size)
+            if targets:
+                yield direct_group(targets)
+            return
+
+        if source_layout:
+            identity = compile_complete_shard_target(source, target, self.local_rank)
+            if identity is not None:
+                yield direct_group((identity,))
+                return
+
+        src_view: SrcSideView | None = None
+        if not uses_receipt_routing:
+            src_view = derive_src_side_view(
+                src_spec=source,
+                src_local_rank=self.local_rank,
+                target=target,
+                dst_global_shape=dst_shape,
+                requires_reply=requires_reply,
+            )
+            self._current_src_view = src_view
+            if empty_shard and src_view.expected_senders_per_dst is not None:
+                coverage = StaticTargets(
+                    src_view.expected_senders_per_dst, src_view.schema_targets
+                )
+                self._current_plan_manifest = coverage
+                if coverage.destinations:
+                    yield direct_group(coverage.destinations, coverage)
+                return
 
         # Set capacity bucket. Bucketing is *only* needed when the active
         # backend requires static shapes (jax.jit / torch.compile). Pure
@@ -1342,109 +1154,6 @@ class BaseDataDistributor:
                 capacity = None if actual_req is None else _bucket_capacity(actual_req)
             else:
                 capacity = actual_req
-
-        global_shapes_list = [tt.global_shape for tt in tensors_to_pack]
-
-        is_src_replicated = (
-            source is not None
-            and not source.partitions
-            and target is not None
-            and not target.partitions
-            and routing_source.kind is RoutingSourceKind.SOURCE_LAYOUT
-        )
-        if not uses_receipt_routing and (primary.shape == () or is_src_replicated):
-            if source is None:
-                raise ValueError(
-                    "Replicated transport requires a source PhysicalLayout."
-                )
-            target_world_size = target.mesh.size
-            src_world_size = source.mesh.size
-
-            # Replicated dispatch: responsible_src = floor(j * N / M)
-            # Each target j receives exactly one copy from a designated source.
-            # N < M → broadcast (contiguous block per source)
-            # N > M → selection (only sources 0..M-1 send, others idle)
-            # N == M → 1:1 bijection
-            targets_to_send = []
-            for j in range(target_world_size):
-                responsible_src = (j * src_world_size) // target_world_size
-                if responsible_src == self.local_rank:
-                    targets_to_send.append(j)
-
-            responsible = tuple(
-                (j * src_world_size) // target_world_size == self.local_rank
-                for j in range(target_world_size)
-            )
-            self._current_plan_manifest = TransportPlanManifest(
-                expected_senders_per_dst=(1,) * target_world_size,
-                sender_has_data_per_dst=responsible,
-                emission_mode=SenderEmissionMode.STATIC_PRODUCERS_ONLY,
-            )
-
-            if not targets_to_send:
-                return
-
-            direct_payloads, counts, direct_compact_params = (
-                _static_identity_payload_group(
-                    payloads=payloads,
-                    nested_length_list=nested_length_list,
-                    has_meta_tensor_state_list=has_meta_tensor_state_list,
-                    compact_desc_info=compact_desc_info,
-                )
-            )
-            yield (
-                targets_to_send,
-                direct_payloads,
-                counts,
-                None,
-                global_shapes_list,
-                has_meta_tensor_state_list,
-                direct_compact_params,
-                [int(TensorEntryKind.TENSOR)] * len(has_meta_tensor_state_list),
-                coherence_epochs_list,
-            )
-            return
-
-        identity_target_rank = (
-            None
-            if routing_source.kind is not RoutingSourceKind.SOURCE_LAYOUT
-            else compile_complete_shard_target(source, target, self.local_rank)
-        )
-        if identity_target_rank is not None and target is not None:
-            target_world_size = target.mesh.size
-            sender_has_data = [False] * target_world_size
-            sender_has_data[identity_target_rank] = True
-            self._current_plan_manifest = TransportPlanManifest(
-                expected_senders_per_dst=(1,) * target_world_size,
-                sender_has_data_per_dst=tuple(sender_has_data),
-                emission_mode=SenderEmissionMode.STATIC_PRODUCERS_ONLY,
-            )
-            direct_payloads, counts, direct_compact_params = (
-                _static_identity_payload_group(
-                    payloads=payloads,
-                    nested_length_list=nested_length_list,
-                    has_meta_tensor_state_list=has_meta_tensor_state_list,
-                    compact_desc_info=compact_desc_info,
-                )
-            )
-            yield (
-                [identity_target_rank],
-                direct_payloads,
-                counts,
-                None,
-                global_shapes_list,
-                has_meta_tensor_state_list,
-                direct_compact_params,
-                [int(TensorEntryKind.TENSOR)] * len(has_meta_tensor_state_list),
-                coherence_epochs_list,
-            )
-            return
-
-        if source is None:
-            raise ValueError(
-                "Transport manifest requires a source PhysicalLayout to determine "
-                "the sender rank domain."
-            )
 
         # Pad payloads and lengths to capacity bucket shape to avoid JAX JIT recompilation
         # (only when the active backend requires static shapes; for pure
@@ -1512,7 +1221,6 @@ class BaseDataDistributor:
         payload_routing_axes_tuple = tuple(payload_routing_axes)
         static_shapes_tuple = tuple(static_shapes)
         invalid_destination_count = None
-        src_view: SrcSideView | None = None
         if uses_receipt_routing:
             if receipt is None:
                 raise RuntimeError("Receipt routing lost its validated receipt.")
@@ -1539,19 +1247,13 @@ class BaseDataDistributor:
                 static_shapes_tuple,
             )
         else:
-            src_view = derive_src_side_view(
-                src_spec=source,
-                src_local_rank=self.local_rank,
-                target=target,
-                dst_global_shape=dst_shape if dst_shape is not None else local_shape,
-            )
-            self._current_src_view = src_view
+            if src_view is None:
+                raise RuntimeError("Algebraic routing requires a source-side view.")
             domain = _build_routing_domain(
                 target=target,
                 src_view=src_view,
                 primary_local_shape=local_shape,
-                src_geometry_indices=src_geometry_indices,
-                dst_content_routing_values=dst_content_routing_values,
+                primary_indices=routing_source.value,
                 bk_static=bk_static,
                 capacity=capacity,
                 actual_req=actual_req,
@@ -1595,15 +1297,9 @@ class BaseDataDistributor:
             invalid_count = int(backend.to_numpy(invalid_destination_count))
             if invalid_count:
                 if uses_receipt_routing:
-                    target_size = (
-                        target.mesh.size
-                        if target is not None
-                        and getattr(target, "mesh", None) is not None
-                        else -1
-                    )
                     raise ValueError(
                         "Destination assignment contains invalid rank entries: "
-                        f"count={invalid_count} target_rank_count={target_size}."
+                        f"count={invalid_count} target_rank_count={target.mesh.size}."
                     )
                 raise ValueError(
                     "[Fluxway Coordinate Error] Routing coordinates out of global "
@@ -1737,131 +1433,56 @@ class BaseDataDistributor:
 
         is_replicated = replication_factor > 1
 
-        if (
-            uses_receipt_routing
-            or routing_source.kind is not RoutingSourceKind.SOURCE_LAYOUT
+        miss_shapes = global_shapes_list
+        if receipt_targets is not None:
+            receipt_targets.validate_counts(counts_host)
+            manifest = receipt_targets
+        elif (
+            source_layout
+            and src_view is not None
+            and src_view.expected_senders_per_dst is not None
         ):
-            source_world_size = source.mesh.size
-            manifest = TransportPlanManifest(
-                expected_senders_per_dst=(source_world_size,) * len(counts_host),
-                sender_has_data_per_dst=tuple(bool(count) for count in counts_host),
-                emission_mode=SenderEmissionMode.ALL_EXPECTED_SENDERS,
+            if src_view.schema_targets:
+                miss_shapes = schema_shapes()
+            manifest = StaticTargets(
+                src_view.expected_senders_per_dst,
+                tuple(counts_host.nonzero()[0].tolist()) + src_view.schema_targets
+                if src_view.is_sender_active
+                else (),
             )
         else:
-            if src_view is None:
-                raise RuntimeError("Algebraic routing lost its source-side view.")
-            expected_per_dst = src_view.expected_senders_per_dst
-            is_sender_active = src_view.is_sender_active
-            if expected_per_dst is None:
-                source_world_size = source.mesh.size
-                manifest = TransportPlanManifest(
-                    expected_senders_per_dst=(source_world_size,) * len(counts_host),
-                    sender_has_data_per_dst=tuple(bool(count) for count in counts_host),
-                    emission_mode=SenderEmissionMode.ALL_EXPECTED_SENDERS,
-                )
-            else:
-                manifest = TransportPlanManifest(
-                    expected_senders_per_dst=expected_per_dst,
-                    sender_has_data_per_dst=tuple(
-                        (is_sender_active and int(count) > 0) for count in counts_host
-                    ),
-                    emission_mode=SenderEmissionMode.STATIC_PRODUCERS_ONLY,
-                )
+            manifest = UniformFanIn(source.mesh.size, len(counts_host))
         self._current_plan_manifest = manifest
-        expected_counts = manifest.expected_senders_per_dst
-        sender_has_data = manifest.sender_has_data_per_dst
-        emit_all_senders = (
-            manifest.emission_mode is SenderEmissionMode.ALL_EXPECTED_SENDERS
-        )
 
-        if is_replicated:
-            # Fan-out: map each primary destination rank to its full replica group on target.mesh.
-            replica_axes = set(target.replica_axes or ())
-            mesh_axis_names = target.mesh.axis_names
-            replica_positions = [
-                idx for idx, ax in enumerate(mesh_axis_names) if ax in replica_axes
-            ]
-
-            def _replica_group_targets(primary_rank: int) -> list[int]:
-                base_coord = list(target.mesh.get_coordinate(primary_rank))
-                group: list[int] = []
-
-                def _walk_rep(r_idx: int, coords: list[int]) -> None:
-                    if r_idx == len(replica_positions):
-                        group.append(target.mesh.get_rank(tuple(coords)))
-                        return
-                    pos = replica_positions[r_idx]
-                    for val in range(target.mesh.shape[pos]):
-                        nxt = list(coords)
-                        nxt[pos] = val
-                        _walk_rep(r_idx + 1, nxt)
-
-                _walk_rep(0, base_coord)
-                return group
-
-            for device_id, count in enumerate(counts_host):
-                if expected_counts[device_id] <= 0 or (
-                    not emit_all_senders and not sender_has_data[device_id]
-                ):
-                    continue
+        replica_positions = _replica_positions(target) if is_replicated else ()
+        for device_id in manifest.destinations:
+            if is_replicated and (
+                counts_host[device_id] or not isinstance(manifest, StaticTargets)
+            ):
                 coord = target.mesh.get_coordinate(device_id)
                 if any(coord[pos] != 0 for pos in replica_positions):
                     continue
-
-                targets = _replica_group_targets(device_id)
-                if sender_has_data[device_id]:
-                    p_flat, c_flat = _get_flat_payloads_for_rank(device_id)
-                    tensor_kind_list = [int(TensorEntryKind.TENSOR)] * len(
-                        has_meta_tensor_state_list
-                    )
-                else:
-                    p_flat, c_flat = _get_empty_flat_payloads()
-                    tensor_kind_list = [int(TensorEntryKind.ROUTING_MISS)] * len(
-                        has_meta_tensor_state_list
-                    )
-
-                yield (
-                    targets,
-                    p_flat,
-                    c_flat,
-                    None,
-                    global_shapes_list,
-                    has_meta_tensor_state_list,
-                    _get_slice_compact_desc_params(device_id),
-                    tensor_kind_list,
-                    coherence_epochs_list,
-                )
-        else:
-            # Scatter-send
-            for device_id, count in enumerate(counts_host):
-                if expected_counts[device_id] <= 0 or (
-                    not emit_all_senders and not sender_has_data[device_id]
-                ):
-                    continue
-
+                targets = _replica_ranks(target, coord, replica_positions)
+            else:
                 targets = [device_id]
-                if sender_has_data[device_id]:
-                    p_flat, c_flat = _get_flat_payloads_for_rank(device_id)
-                    tensor_kind_list = [int(TensorEntryKind.TENSOR)] * len(
-                        has_meta_tensor_state_list
-                    )
-                else:
-                    p_flat, c_flat = _get_empty_flat_payloads()
-                    tensor_kind_list = [int(TensorEntryKind.ROUTING_MISS)] * len(
-                        has_meta_tensor_state_list
-                    )
 
-                yield (
-                    targets,
-                    p_flat,
-                    c_flat,
-                    sort_indices,
-                    global_shapes_list,
-                    has_meta_tensor_state_list,
-                    _get_slice_compact_desc_params(device_id),
-                    tensor_kind_list,
-                    coherence_epochs_list,
-                )
+            if counts_host[device_id]:
+                p_flat, c_flat = _get_flat_payloads_for_rank(device_id)
+                kind = TensorEntryKind.TENSOR
+            else:
+                p_flat, c_flat = _get_empty_flat_payloads()
+                kind = TensorEntryKind.ROUTING_MISS
+            yield (
+                targets,
+                p_flat,
+                c_flat,
+                None if is_replicated else sort_indices,
+                global_shapes_list if kind is TensorEntryKind.TENSOR else miss_shapes,
+                has_meta_tensor_state_list,
+                _get_slice_compact_desc_params(device_id),
+                [int(kind)] * len(has_meta_tensor_state_list),
+                coherence_epochs_list,
+            )
 
     def plan_and_shard(
         self,
@@ -1874,6 +1495,8 @@ class BaseDataDistributor:
         transfer_codes: int | list[int] | None = None,
         transfer_code_to_name: dict[int, str] | None = None,
         direct_targets: tuple[int, ...] | None = None,
+        receipt_targets: ReceiptTargets | None = None,
+        requires_reply: bool = False,
     ) -> None:
         """Computes sharding plan and buffers data for all destinations."""
         if transfer_codes is None:
@@ -1919,6 +1542,8 @@ class BaseDataDistributor:
                 transfer_codes=transfer_codes,
                 transfer_code_to_name=transfer_code_to_name,
                 direct_targets=direct_targets,
+                receipt_targets=receipt_targets,
+                requires_reply=requires_reply,
             ):
                 if logger.isEnabledFor(logging.DEBUG):
                     logger.debug(
@@ -2480,48 +2105,21 @@ def _build_routing_domain(
     target: PhysicalLayout,
     src_view: SrcSideView,
     primary_local_shape: tuple[int | None, ...],
-    src_geometry_indices: Any | None,
-    dst_content_routing_values: Any | None,
+    primary_indices: Any | None,
     bk_static: bool,
     capacity: int,
     actual_req: int,
     dst_global_shape: tuple[int | None, ...] | None = None,
 ) -> RoutingDomain:
-    """Build the RoutingDomain consumed by ``TransportPlanner``.
-
-    L1's *single* contract with L2: the planner sees only routing-domain
-    sizes and 1-D index tensors per axis — never tensor data shape.
-
-    Sizing rule per axis:
-      - ``axis.size`` is the strategy's ``dim_size`` (the GLOBAL routing
-        extent over which the strategy partitions). For static targets we
-        prefer ``dst_global_shape[dim]`` when available, otherwise we fall
-        back to ``primary_local_shape[dim]`` (correct for fully replicated
-        / single-rank cases).
-      - ``axis.indices`` is an ``IndicesSpec`` instance (strict typing).
-        For the *primary* (data-driving) routed dim we wrap the
-        runtime tensor in ``LiteralIndices(values, length,
-        valid_length=...)``; ``valid_length`` marks the real entries
-        when capacity padding introduces ``-1`` sentinels.
-        For *auxiliary* routed dims we consume the LOCAL
-        ``IndicesSpec`` derived by ``derive_src_side_view`` (Patch K),
-        so non-primary axes correctly reflect this src rank's actual
-        fragment along that dim instead of the previous degenerate
-        ``IdentityIndices(global_dim)`` placeholder.
-    """
-    spec = target.spec
-    partitions = getattr(spec, "partitions", None) or {}
-    ordered_dims = sorted(partitions.keys())
+    """Bind the primary indices and local auxiliary axes to the target layout."""
+    partitions = target.partitions
+    ordered_dims = sorted(partitions)
     if not ordered_dims:
         raise ValueError(
             "_build_routing_domain requires a target with non-empty partitions; "
             "fully replicated targets must be handled before reaching the planner."
         )
 
-    # Strict invariant: SrcSideView.routed_dims must match target.partitions.
-    # ``derive_src_side_view`` is the only legitimate constructor and it
-    # iterates the same sorted target dims, so any mismatch points to a
-    # caller wiring bug.
     if tuple(src_view.routed_dims) != tuple(ordered_dims):
         raise ValueError(
             f"SrcSideView.routed_dims={src_view.routed_dims} does not match "
@@ -2529,20 +2127,10 @@ def _build_routing_domain(
             f" SrcSideView produced by derive_src_side_view(target=target)."
         )
 
-    primary_dim = target.routing_dim
-    if isinstance(primary_dim, tuple):
-        primary_dim = primary_dim[0] if primary_dim else ordered_dims[0]
+    primary_dim = target.primary_routing_dim
     if primary_dim not in partitions:
         primary_dim = ordered_dims[0]
 
-    primary_indices = (
-        dst_content_routing_values
-        if dst_content_routing_values is not None
-        else src_geometry_indices
-    )
-
-    # Encode capacity bucketing into the IndicesSpec: ``length`` is the
-    # padded buffer length; ``valid_length`` is the real entry count.
     padded = bk_static and capacity > actual_req
     primary_length = capacity if padded else actual_req
     primary_valid_length: int | None = actual_req if padded else None
@@ -2619,26 +2207,8 @@ def _build_routing_domain(
                 else:
                     axis_indices_list.append(src_spec)
         else:
-            # Auxiliary routed axes: consume the LOCAL IndicesSpec from
-            # SrcSideView (Patch K — fixes Patch F: previous code hard-
-            # coded ``IdentityIndices(global_dim)`` and lost per-rank
-            # locality on heterogeneous dp×tp layouts).
             axis_indices_list.append(src_view.indices_for(dim))
 
-    # Patch L: finalise the entity count under zip semantics.
-    #   - Primary axis defines the entity count (LiteralIndices.length
-    #     under capacity bucketing, or the SrcSideView fallback length).
-    #   - ``ConstantIndices(length=-1)`` placeholders inherit that
-    #     length so the planner's zip-mode invariant holds.
-    #   - Non-primary axes that are not ConstantIndices (RangeIndices /
-    #     IdentityIndices / LiteralIndices) are required to already
-    #     match the primary length — a mismatch surfaces in the
-    #     planner's zip-invariant check with a clear diagnostic.
-    # Choose the entity count for zip-mode finalisation.  Prefer any
-    # non-ConstantIndices length (LiteralIndices under capacity bucketing,
-    # or the SrcSideView RangeIndices/IdentityIndices fallback).  When all
-    # axes are ConstantIndices placeholders the routing domain degenerates
-    # to a single entity (one constant decision per rank).
     primary_eff_length: int | None = None
     for spec in axis_indices_list:
         if not (isinstance(spec, ConstantIndices) and spec.length < 0):

@@ -20,7 +20,10 @@ from fluxway.spmd_runtime.worker.data_plane import (
     build_completed_without_tensor_step_frame_groups,
     build_step_frame_groups,
 )
-from fluxway.transport.communication import TransportBatchPlan, TransportFrameBatch
+from fluxway.transport.communication import (
+    TransportFrameBatch,
+    build_transport_frame_batches,
+)
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.spmd_runtime.worker.runtime import ScheduleKey
 
@@ -279,8 +282,8 @@ async def _build_and_send_frame_groups(
 
     def build_and_fence() -> tuple[list[TransportFrameBatch], int]:
         groups = build_frame_groups_sync()
-        batches = TransportBatchPlan.from_frame_groups(groups).batches(
-            batch_max_frames=batch_max_frames,
+        batches = build_transport_frame_batches(
+            groups, batch_max_frames=batch_max_frames
         )
         for batch in batches:
             envelopes = []
