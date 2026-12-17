@@ -479,3 +479,19 @@ def test_replicated_responsibility_mapping():
     for i in range(3):
         consumers = src_layout.resolve_consumers(dst_layout, i)
         assert list(consumers) == assignment[i], f"Src Rank {i} responsibility mismatch"
+
+
+@pytest.mark.parametrize("rows", [1, 3, 5, 6, 13])
+def test_cyclic_peers_match_finite_rows(rows):
+    spec = ShardingSpec.cyclic(P("data"))
+    source = spec.bind(DeviceMesh(("data",), (2,)))
+    target = spec.bind(DeviceMesh(("data",), (3,)))
+    pairs = {(i % 2, i % 3) for i in range(rows)}
+    for rank in range(2):
+        assert source.resolve_consumers(target, rank, dim_size=rows) == sorted(
+            dst for src, dst in pairs if src == rank
+        )
+    for rank in range(3):
+        assert source.resolve_producers(target, rank, dim_size=rows) == sorted(
+            src for src, dst in pairs if dst == rank
+        )

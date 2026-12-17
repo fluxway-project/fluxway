@@ -407,13 +407,7 @@ class OperatorManager:
             return list(producers)
 
         input_layout = self._get_target_layout(op_name, transfer_code)
-        raw_dim = input_layout.routing_dim
-        if isinstance(raw_dim, tuple):
-            dim = raw_dim[0] if raw_dim else 0
-        elif isinstance(raw_dim, int):
-            dim = raw_dim
-        else:
-            dim = 0
+        dim = input_layout.primary_routing_dim
 
         dim_size: int | None = None
         if global_shape is not None and 0 <= dim < len(global_shape):
