@@ -34,6 +34,7 @@ classifiers = [
 
 dependencies = [
     "pydantic",
+    "aiohttp>=3.9",
     "uvloop",
     "numpy>=1.22,<2.5",
     "ml_dtypes>=0.4.0",
@@ -75,6 +76,12 @@ visualization = [
 ]
 recommendation = [
     "sparse_embedding[pylance]>=0.1.0",
+]
+otel = [
+    "opentelemetry-proto>=1.25.0",
+]
+kafka = [
+    "confluent-kafka>=2.3.0",
 ]
 
 
@@ -164,13 +171,18 @@ disallow_untyped_defs = false
 
 [tool.pyrefly]
 ignore-missing-imports = [
+    "aiohttp",
     "axon",
+    "confluent_kafka",
+    "confluent_kafka.*",
     "cupy",
     "cupy.*",
     "cupyx",
     "cupyx.*",
     "flax",
     "flax.*",
+    "google",
+    "google.*",
     "grain",
     "grain.*",
     "jax",
@@ -185,6 +197,8 @@ ignore-missing-imports = [
     "numba.*",
     "numpy",
     "numpy.*",
+    "opentelemetry",
+    "opentelemetry.*",
     "orbax",
     "orbax.*",
     "ortools",

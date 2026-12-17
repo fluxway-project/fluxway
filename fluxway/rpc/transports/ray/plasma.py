@@ -30,6 +30,7 @@ from fluxway.rpc.contracts import (
     TargetPlacementProvider,
     TransportConfig,
     TransportFrameEnvelope,
+    TransportMetricsObserver,
     WorkerTransportContext,
     extract_transport_options,
     validated_transport_header,
@@ -142,7 +143,7 @@ async def resolve_ray_object_ref_segments(
 class RayPlasmaCodec:
     """SegmentOffloadCodec spilling large CPU arrays to Ray Plasma as uint8 buffers."""
 
-    __slots__ = ("_threshold_bytes", "_offload_threshold")
+    __slots__ = ("_threshold_bytes", "_offload_threshold", "_metrics_observer")
 
     def __init__(
         self,
@@ -157,6 +158,10 @@ class RayPlasmaCodec:
             if self._threshold_bytes > 0
             else DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES
         )
+        self._metrics_observer: TransportMetricsObserver | None = None
+
+    def set_metrics_observer(self, observer: TransportMetricsObserver | None) -> None:
+        self._metrics_observer = observer
 
     @property
     def object_store_threshold_bytes(self) -> int:
@@ -211,6 +216,20 @@ class RayPlasmaCodec:
             )
             for frame in frames
         )
+        observer = self._metrics_observer
+        if observer is not None:
+            offload_bytes = 0
+            inline_bytes = 0
+            for wf in wire_frames:
+                for seg in wf.payload_segments:
+                    if isinstance(seg, RayObjectRefSegment):
+                        offload_bytes += seg.nbytes
+                    else:
+                        inline_bytes += known_payload_nbytes(seg) or 0
+            if offload_bytes > 0 or inline_bytes > 0:
+                observer.record_plasma_transfer(
+                    offload_bytes=offload_bytes, inline_bytes=inline_bytes
+                )
         return wire_frames, None
 
     async def after_delivery(self, retention_token: Any) -> None:

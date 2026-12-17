@@ -57,6 +57,7 @@ from fluxway.control_plane.components import (
 from fluxway.profiler import ProfilerRuntimeFactory
 from fluxway.common.runtime.async_utils import consume_task_exception
 from fluxway.profiler.record import RecordingChange, ProfilerSnapshot
+from fluxway.monitoring.schema import SpmdTelemetryDetail
 from fluxway.common.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -127,6 +128,15 @@ class SPMDDriver:
             process_name=f"driver/{self.spmd_id}",
         )
         self._profile_heartbeat = self._profiler_runtime.heartbeat_diagnostics_enabled()
+        from fluxway.monitoring.runtimes.driver import DriverMonitorRuntime
+
+        monitor_config = getattr(config, "monitor_config", None)
+        self._monitor = DriverMonitorRuntime.from_config(
+            monitor_config,
+            spmd_id=self.spmd_id,
+            num_workers=self.config.num_workers,
+            max_rank_step_skew=self.config.max_rank_step_skew,
+        )
 
         # Initialize Components
         self.executor = RayWorkerExecutor(
@@ -179,6 +189,11 @@ class SPMDDriver:
             profiler_runtime=self._profiler_runtime,
             get_worker_heartbeats=lambda: self._worker_heartbeats,
             inactivity_timeout_s=self.config.inactivity_timeout_s,
+            build_telemetry_summary=(
+                (lambda: self._monitor.latest_summary)
+                if self._monitor.enabled
+                else None
+            ),
         )
 
         self.credit_manager = CreditManager(
@@ -201,6 +216,14 @@ class SPMDDriver:
     # =====================================================================
 
     async def initialize(self, checkpoint_id: str | None = None) -> None:
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None and monitor.enabled:
+            monitor.start()
+            monitor.start_sampling(
+                self.config.heartbeat_interval_s,
+                self._sample_monitor,
+                self._report_component_failure,
+            )
         await self._effect_scheduler.start()
         profiler_recorder = (
             self._profiler_runtime.recorder if self._profiler_runtime.enabled else None
@@ -440,7 +463,7 @@ class SPMDDriver:
     def _stopping(self) -> bool:
         return self.state_machine.state in (DriverState.STOPPING, DriverState.STOPPED)
 
-    async def stop(self, save_checkpoint: bool = False) -> None:
+    async def stop(self, save_checkpoint: bool = False) -> SpmdTelemetryDetail | None:
         if save_checkpoint:
             raise ValueError(
                 "Driver stop requires checkpoint coordination before shutdown"
@@ -450,6 +473,10 @@ class SPMDDriver:
             self._shutdown_task = asyncio.create_task(self._shutdown())
             self._shutdown_task.add_done_callback(self._shutdown_finished)
         await asyncio.shield(self._shutdown_task)
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None and monitor.enabled:
+            return monitor.get_detail(include_workers=True)
+        return None
 
     def _shutdown_finished(self, task: asyncio.Task[None]) -> None:
         consume_task_exception(task)
@@ -469,11 +496,19 @@ class SPMDDriver:
             await self.heartbeat_manager.stop()
         except Exception as error:
             shutdown_errors.append(error)
-
+        monitor = getattr(self, "_monitor", None)
         try:
-            shutdown_errors.extend(await self.executor.stop_workers())
+            result = await self.executor.stop_workers()
+            shutdown_errors.extend(result.errors)
+            if monitor is not None and monitor.enabled:
+                monitor.observe_final_digests(result.digests)
         except Exception as error:
             shutdown_errors.append(error)
+        if monitor is not None and monitor.enabled:
+            try:
+                await monitor.stop(self._sample_monitor)
+            except Exception as error:
+                shutdown_errors.append(error)
         try:
             await self._wait_for_driver_effects()
             await self._effect_scheduler.close()
@@ -566,6 +601,9 @@ class SPMDDriver:
 
         self._worker_heartbeats[rank] = heartbeat
         self._worker_heartbeat_times[rank] = time.time()
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None:
+            monitor.observe_worker_heartbeat(rank, heartbeat)
         if self._profile_heartbeat:
             self._profiler_runtime.recorder.driver_worker_heartbeat(
                 rank=rank,
@@ -764,6 +802,20 @@ class SPMDDriver:
             "failure": self.state_machine.failure,
             "worker_failures": self.state_machine.get_worker_failures(),
         }
+
+    async def _sample_monitor(self) -> None:
+        await self._monitor.sample(
+            worker_heartbeats=dict(self._worker_heartbeats),
+            worker_steps_by_rank=self.spmd_synchronizer.get_all_worker_steps(),
+            locked_worker_count=self.spmd_synchronizer.get_locked_worker_count(),
+            heartbeat_timeout_s=self.config.heartbeat_timeout_s,
+        )
+
+    def get_telemetry(self, include_workers: bool = False) -> Any:
+        monitor = getattr(self, "_monitor", None)
+        if monitor is None:
+            return None
+        return monitor.get_detail(include_workers=include_workers)
 
     # =====================================================================
     # Source Node Control

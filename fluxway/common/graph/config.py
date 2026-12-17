@@ -151,6 +151,9 @@ class SPMDConfig(FluxwayBaseSchema):
     # workers construct the original executors and data-plane handlers directly.
     profiler_config: Any | None = None
 
+    # Optional monitoring configuration propagated from Controller.
+    monitor_config: Any | None = None
+
     @property
     def num_workers(self) -> int:
         """Derive world size (total workers) from mesh size."""

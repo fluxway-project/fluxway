@@ -117,16 +117,20 @@ class ControllerStateMachine:
                 event=event.name,
                 to_state=next_state.name,
             )
+        monitor = getattr(self._controller, "_monitor", None)
+        try:
+            if monitor is not None and monitor.enabled:
+                monitor.observe_state_transition(next_state)
+        finally:
+            if transition.effect is ControllerEffect.BEGIN_TERMINAL_CLEANUP:
+                self._controller._execution_lifecycle.begin_terminal_cleanup(next_state)
+            else:
+                await self._controller._execution_lifecycle.enter_state(next_state)
         logger.debug(
             "State transition: %s -> %s (event: %s)", old_state, next_state, event
         )
         if failure_to_log is not None:
             logger.error("Controller error: %s", failure_to_log)
-
-        if transition.effect is ControllerEffect.BEGIN_TERMINAL_CLEANUP:
-            self._controller._execution_lifecycle.begin_terminal_cleanup(next_state)
-        else:
-            await self._controller._execution_lifecycle.enter_state(next_state)
         return True
 
     def get_state(self) -> ControllerState:

@@ -8,10 +8,10 @@ from concurrent.futures import Future
 import inspect
 import threading
 from collections.abc import Callable, Mapping
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import ConfigDict
 
@@ -21,6 +21,34 @@ from fluxway.resources import FrozenResourceVector, normalize_resource_vector
 
 class OperatorInitializationError(TypeError):
     pass
+
+
+class EagerOperatorObserver(Protocol):
+    """Layer-0 observer hook invoked by direct eager @operator calls."""
+
+    def track_op(self, op_name: str) -> AbstractContextManager[None]: ...
+
+
+_ACTIVE_EAGER_OBSERVER: contextvars.ContextVar[EagerOperatorObserver | None] = (
+    contextvars.ContextVar("fluxway_active_eager_observer", default=None)
+)
+
+
+def get_eager_operator_observer() -> EagerOperatorObserver | None:
+    """Return the active Layer-0 eager operator observer, or None (~15 ns)."""
+    return _ACTIVE_EAGER_OBSERVER.get()
+
+
+def set_eager_operator_observer(
+    observer: EagerOperatorObserver | None,
+) -> contextvars.Token[EagerOperatorObserver | None]:
+    return _ACTIVE_EAGER_OBSERVER.set(observer)
+
+
+def reset_eager_operator_observer(
+    token: contextvars.Token[EagerOperatorObserver | None],
+) -> None:
+    _ACTIVE_EAGER_OBSERVER.reset(token)
 
 
 def operator_initialization_arguments(

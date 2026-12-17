@@ -755,6 +755,7 @@ class IngestionLayoutPlanningComponent:
                     WorkerLayoutDescriptor.decode(value)
                     for value in activation.descriptors
                 ),
+                descriptor_bytes=activation.descriptor_bytes,
             )
             # All validation and compilation are complete. This owner-loop section
             # intentionally contains no await: planner and ledger become visible

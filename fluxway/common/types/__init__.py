@@ -22,7 +22,6 @@ from .configs import (
     # State Management Types
     GlobalState,
     SPMDState,
-    WorkerTelemetry,
     # Handle Types
     LogicalHandle,
     ActualHandle,
@@ -138,7 +137,6 @@ __all__ = [
     "DriverResourceSpec",
     "GlobalState",
     "SPMDState",
-    "WorkerTelemetry",
     "LogicalHandle",
     "ActualHandle",
     "NodeView",

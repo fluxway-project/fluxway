@@ -26,6 +26,7 @@ from fluxway.common.tensor.dlpack import (
 )
 from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.tensor.protocol import is_transport_tensor
+from fluxway.common.tensor.backend.base import DeviceMemoryStats
 
 
 class JaxBackend(TensorBackend):
@@ -103,6 +104,35 @@ class JaxBackend(TensorBackend):
 
     def empty_cache(self) -> None:
         self._jax.clear_caches()
+
+    def memory_stats(self) -> DeviceMemoryStats:
+        dev_str = self.default_device
+        if not dev_str.startswith("cuda"):
+            return DeviceMemoryStats(backend=self.name(), device=dev_str)
+        devices = (
+            self._jax.local_devices(backend="gpu")
+            if dev_str == "cuda"
+            else [self._resolve_device(dev_str)]
+        )
+        stats = [device.memory_stats() for device in devices]
+
+        def total(key: str) -> int | None:
+            if not stats or any(
+                values is None or key not in values for values in stats
+            ):
+                return None
+            return sum(int(values[key]) for values in stats)
+
+        return DeviceMemoryStats(
+            backend=self.name(),
+            device=dev_str,
+            allocated_bytes=total("bytes_in_use"),
+            reserved_bytes=total("bytes_reserved"),
+            peak_allocated_bytes=total("peak_bytes_in_use")
+            if len(stats) == 1
+            else None,
+            limit_bytes=total("bytes_limit"),
+        )
 
     def allocation_descriptor(self, value: Any) -> AllocationDescriptor:
         if not isinstance(value, self._jax.Array):

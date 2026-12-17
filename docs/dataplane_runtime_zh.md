@@ -201,7 +201,7 @@ assert lifetime.released
 ```mermaid
 flowchart TD
     Inbound["入站张量传输 (Inbound Tensor)"] --> Branch{"传输拓扑类型"}
-    Branch -->|同进程内部 (local_only=True)| FastPath["DirectLocalMailbox (零锁直通)"]
+    Branch -->|"同进程内部 (local_only=True)"| FastPath["DirectLocalMailbox (零锁直通)"]
     Branch -->|跨节点/跨进程传输| DistPath["DelegatedWorkerMailbox -> WorkerMailbox"]
 
     subgraph DirectLocal["DirectLocalMailbox 极速路径"]
@@ -420,16 +420,16 @@ Object Store。阈值设为 `0` 时关闭该路径。
   - `TorchBackend.asarray(x, *, copy=None, device=None, stream=None)` 支持通过
     `stream` 参数传递 DLPack CUDA 流。
 
-## OCP 分层数据面、两阶段端点交换与 Ray RDT 接入
+## 可插拔传输架构、两阶段端点交换与 Ray RDT 接入
 
-`fluxway.rpc` 采用四层开闭原则（OCP）架构，新增或替换传输载体无需修改控制器、驱动器或批处理执行器：
+`fluxway.rpc` 将传输接口、公共工具、具体传输插件与控制面建链流程分开，新增或替换传输后端不需要修改控制器、驱动器或批处理执行器：
 
 ```mermaid
 flowchart TD
-    L3["Layer 3: 控制面两阶段端点交换<br/>export_data_plane_endpoints -> PeerEndpointDescriptor -> register_endpoint_topology"]
-    L0["Layer 0: 纯净核心契约 (fluxway/rpc/contracts.py)<br/>TransportConfig、PeerEndpointDescriptor、DataPlaneCallable、<br/>DataPlaneServerEndpoint、DataPlaneTransportPlugin、TargetPlacementProvider"]
-    L1["Layer 1: 通用原语与注册表 (fluxway/rpc/primitives.py、registry.py)<br/>DeviceFenceProvider、await_future_pinned、DataPlaneRegistry（声明式懒加载插件）"]
-    L2["Layer 2: 对称传输载体插件 (fluxway/rpc/transports/)<br/>local.py | axon/ (config、codec、runtime、memory_policy、peer_handle、endpoint、dataplane)<br/>ray/ (resolver、base、plasma、按需 rdt/: config、codec、dataplane、bridge)"]
+    L3["控制面两阶段端点交换<br/>export_data_plane_endpoints -> PeerEndpointDescriptor -> register_endpoint_topology"]
+    L0["传输接口定义 (fluxway/rpc/contracts.py)<br/>TransportConfig、PeerEndpointDescriptor、DataPlaneCallable、<br/>DataPlaneServerEndpoint、DataPlaneTransportPlugin、TargetPlacementProvider"]
+    L1["公共原语与插件注册表 (fluxway/rpc/primitives.py、registry.py)<br/>DeviceFenceProvider、await_future_pinned、DataPlaneRegistry（按需懒加载）"]
+    L2["内置传输插件 (fluxway/rpc/transports/)<br/>local.py | axon/ (config、codec、runtime、memory_policy、peer_handle、endpoint、dataplane)<br/>ray/ (resolver、base、plasma、按需 rdt/: config、codec、dataplane、bridge)"]
 
     L3 --> L0
     L1 --> L0

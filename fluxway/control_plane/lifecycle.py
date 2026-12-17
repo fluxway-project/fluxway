@@ -370,10 +370,13 @@ class ExecutionLifecycle:
                         f"execution lifecycle rejected {ControllerEvent.CANCEL}"
                     )
                 cancelling = machine.state is ControllerState.CANCELLING
-        if self._terminal_cleanup is not None:
-            await asyncio.shield(self._terminal_cleanup)
+        await self.wait_for_cleanup()
         if cancelling and machine.state is ControllerState.FAILED:
             raise ExecutionFailedError(machine.get_failures())
+
+    async def wait_for_cleanup(self) -> None:
+        if self._terminal_cleanup is not None:
+            await asyncio.shield(self._terminal_cleanup)
 
     async def _run_terminal_cleanup(self, state: ControllerState) -> None:
         controller = self._controller
@@ -446,7 +449,12 @@ class ExecutionLifecycle:
                 ControllerEvent.CLEANUP_FINISHED
             )
         finally:
-            await self._effects.close()
+            try:
+                monitor = getattr(controller, "_monitor", None)
+                if monitor is not None:
+                    await monitor.stop()
+            finally:
+                await self._effects.close()
 
     def _terminal_cleanup_finished(self, cleanup: asyncio.Task[None]) -> None:
         consume_task_exception(cleanup)

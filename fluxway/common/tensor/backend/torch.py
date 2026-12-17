@@ -29,6 +29,7 @@ from fluxway.common.tensor.dlpack import (
     torch_to_dlpack,
 )
 from fluxway.common.tensor.dtype import DLDeviceType, DTypeRegistry
+from fluxway.common.tensor.backend.base import DeviceMemoryStats
 
 
 _torch_host_scope: ContextVar[bool] = ContextVar("torch_host_scope", default=False)
@@ -77,6 +78,21 @@ class TorchBackend(TensorBackend):
     def empty_cache(self) -> None:
         if self._torch.cuda.is_available():
             self._torch.cuda.empty_cache()
+
+    def memory_stats(self) -> DeviceMemoryStats:
+        dev = self.default_device
+        if dev.startswith("cuda") and self._torch.cuda.is_available():
+            torch_dev = self._torch.device(dev)
+            props = self._torch.cuda.get_device_properties(torch_dev)
+            return DeviceMemoryStats(
+                backend=self.name(),
+                device=str(torch_dev),
+                allocated_bytes=self._torch.cuda.memory_allocated(torch_dev),
+                reserved_bytes=self._torch.cuda.memory_reserved(torch_dev),
+                peak_allocated_bytes=self._torch.cuda.max_memory_allocated(torch_dev),
+                limit_bytes=int(props.total_memory),
+            )
+        return DeviceMemoryStats(backend=self.name(), device=dev)
 
     def allocation_descriptor(self, value: Any) -> AllocationDescriptor:
         if not isinstance(value, self._torch.Tensor):

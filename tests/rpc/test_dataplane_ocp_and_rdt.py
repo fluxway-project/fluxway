@@ -1218,7 +1218,7 @@ def test_top_level_fluxway_public_api_exports():
     assert fw.spmd is graph_decorators.spmd
     assert callable(fw.spmd)
 
-    subpackage_facades = {"checkpoint", "profiler", "reader"}
+    subpackage_facades = {"checkpoint", "monitoring", "profiler", "reader"}
     assert fw.__file__ is not None
     pkg_dir = os.path.dirname(fw.__file__)
     subnames = {

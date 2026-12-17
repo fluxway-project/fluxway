@@ -6,10 +6,12 @@ import asyncio
 from collections.abc import Callable
 from inspect import isawaitable
 import logging
+from math import prod
 from typing import Any, ClassVar, Protocol
 
 import numpy as np
 
+from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.tensor.cuda_lease import record_cuda_stream_event, torch_cuda_stream
 from fluxway.common.tensor.dlpack import (
     _get_cupy_module,
@@ -121,6 +123,12 @@ def estimate_payload_bytes_and_gpu(
 
 
 def capture_cuda_events(payloads: tuple[Any, ...]) -> tuple[tuple[int, Any], ...]:
+    return capture_payload_metadata(payloads, measure_bytes=False)[0]
+
+
+def capture_payload_metadata(
+    payloads: tuple[Any, ...], *, measure_bytes: bool
+) -> tuple[tuple[tuple[int, Any], ...], int]:
     """Record producer fences once per CUDA device on the thread that built payloads.
 
     Supports PyTorch CUDA tensors (CUDA stream events), JAX GPU arrays (including
@@ -129,7 +137,10 @@ def capture_cuda_events(payloads: tuple[Any, ...]) -> tuple[tuple[int, Any], ...
     streams: dict[int, Any] = {}
     extra_fences: list[tuple[int, Any]] = []
     cupy_devices: set[int] = set()
+    size = 0
     for payload in payloads:
+        if measure_bytes:
+            size += prod(payload.shape) * DTypeRegistry.resolve(payload.dtype).itemsize
         if isinstance(payload, np.ndarray):
             continue
         stream = torch_cuda_stream(payload)
@@ -165,7 +176,7 @@ def capture_cuda_events(payloads: tuple[Any, ...]) -> tuple[tuple[int, Any], ...
                 ev.record()
             events.append((dev_id, _CuPyReadyEvent(ev)))
     events.extend(extra_fences)
-    return tuple(events)
+    return tuple(events), size
 
 
 class _CuPyReadyEvent:

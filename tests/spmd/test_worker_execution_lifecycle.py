@@ -15,6 +15,7 @@ from fluxway.common.types import (
     WorkerHeartbeat,
     WorkerStatus,
 )
+from fluxway.spmd_runtime.driver.executor.base import WorkerShutdownResult
 from fluxway.spmd_runtime.worker.checkpoint_activity import CheckpointActivity
 from fluxway.spmd_runtime.worker.lifecycle import WorkerExecutionLifecycle, WorkerPhase
 from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
@@ -254,7 +255,7 @@ async def test_driver_stop_excludes_late_activation_and_shares_shutdown():
 
     driver.executor = SimpleNamespace(
         activate_execution=activate,
-        stop_workers=AsyncMock(return_value=[]),
+        stop_workers=AsyncMock(return_value=WorkerShutdownResult()),
     )
     driver.heartbeat_manager.stop = AsyncMock()
     driver._wait_for_driver_component_notifications = AsyncMock()

@@ -106,6 +106,11 @@ class CoherenceBatchRetireRuntime:
         self._admission_runtime = CoherenceAdmissionRuntime(directory)
         self._sequencer = sequencer
         self._next_publication_id = 1
+        self._inflight_publications = 0
+
+    @property
+    def inflight_publication_count(self) -> int:
+        return self._inflight_publications
 
     def retire_publication(
         self,
@@ -143,6 +148,7 @@ class CoherenceBatchRetireRuntime:
         )
 
         async def admitted_delivery() -> Any:
+            self._inflight_publications += 1
             receipts = _ChildDeliveryReceipts(self._directory)
             try:
                 await self._delegate_publication_reads(
@@ -190,6 +196,8 @@ class CoherenceBatchRetireRuntime:
                     lifetime.fence(error)
                 receipts.fail()
                 raise
+            finally:
+                self._inflight_publications -= 1
             receipts.succeed()
             return tuple(completion.result for completion in result)
 

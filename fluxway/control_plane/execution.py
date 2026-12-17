@@ -21,6 +21,14 @@ from fluxway.common.runtime.async_utils import consume_task_exception
 from fluxway.control_plane.controller import ControllerActor
 
 if TYPE_CHECKING:
+    from fluxway.monitoring.config import MonitorConfig
+    from fluxway.monitoring.schema import (
+        AnomalyRecord,
+        ClusterHealthSnapshot,
+        LifecycleEventRecord,
+        RayClusterStateSnapshot,
+        SpmdTelemetryDetail,
+    )
     from fluxway.profiler.analysis import ParsedTrace, TraceAnalysisReport
     from fluxway.profiler.config import ProfilerConfig
     from fluxway.profiler.session import _ProfileExecutionContext
@@ -97,6 +105,40 @@ class GraphExecution:
         Cancel execution and clean up resources.
         """
         await self._controller.stop.remote(save_checkpoint=False)
+
+    async def health(self) -> ClusterHealthSnapshot:
+        """Return a read-only cluster health, anomaly, and telemetry summary."""
+        return await self._controller.get_health_snapshot.remote()
+
+    async def telemetry(
+        self,
+        spmd_id: str | None = None,
+        *,
+        include_workers: bool = False,
+    ) -> dict[str, SpmdTelemetryDetail] | SpmdTelemetryDetail:
+        """Query SPMD telemetry, optionally including per-rank WorkerTelemetryDigest."""
+        return await self._controller.get_spmd_telemetry.remote(
+            spmd_id, include_workers=include_workers
+        )
+
+    async def anomalies(self) -> tuple[AnomalyRecord, ...]:
+        """Return currently active anomalies across the cluster."""
+        snapshot = await self.health()
+        return snapshot.active_anomalies
+
+    async def events(
+        self, *, limit: int = 100, kind: str | None = None
+    ) -> tuple[LifecycleEventRecord, ...]:
+        """Return recent lifecycle, fault, eviction, and checkpoint events."""
+        return await self._controller.get_lifecycle_events.remote(
+            limit=limit, kind=kind
+        )
+
+    async def inspect_ray_state(
+        self, *, timeout_s: float = 5.0
+    ) -> RayClusterStateSnapshot:
+        """Perform an on-demand Ray State API query (zero steady-state GCS polling)."""
+        return await self._controller.inspect_ray_state.remote(timeout_s=timeout_s)
 
     async def is_profiler_recording_enabled(self) -> bool:
         return bool(await self._controller.is_profiler_recording_enabled.remote())
@@ -248,6 +290,7 @@ async def start(
     runtime_env: dict[str, Any] | None = None,
     transport_config: dict[str, str] | None = None,
     profiler_config: ProfilerConfig | None = None,
+    monitor_config: MonitorConfig | None = None,
 ) -> GraphExecution:
     """
     Start a Graph execution.
@@ -277,6 +320,25 @@ async def start(
     if placement_runtime is None:
         placement_runtime = PlacementRuntimeConfig()
 
+    from fluxway.monitoring.config import MonitorConfig as _MonitorConfig
+
+    resolved_monitor_config = (
+        _MonitorConfig() if monitor_config is None else monitor_config
+    )
+    if not isinstance(resolved_monitor_config, _MonitorConfig):
+        raise TypeError(
+            f"monitor_config must be MonitorConfig or None, got {type(resolved_monitor_config).__name__}."
+        )
+
+    if resolved_monitor_config.enabled:
+        from dataclasses import replace
+        from fluxway.monitoring.registry import get_sink_registry
+
+        registry = resolved_monitor_config.registry or get_sink_registry()
+        resolved_monitor_config = replace(
+            resolved_monitor_config, registry=registry.select(resolved_monitor_config)
+        )
+
     controller = (
         cast(Any, ControllerActor)
         .options(runtime_env=runtime_env)
@@ -289,6 +351,7 @@ async def start(
             checkpoint_config=checkpoint_config,
             transport_config=transport_config,
             profiler_config=profiler_config,
+            monitor_config=resolved_monitor_config,
             placement_runtime=placement_runtime,
         )
     )

@@ -257,6 +257,20 @@ class HlcClockBridge(Protocol):
     def receive_carrier(self, carrier: Any, result: Any) -> Any: ...
 
 
+class TransportMetricsObserver(Protocol):
+    """Layer-0 optional observer for DETAILED transport metrics (zero monitoring imports)."""
+
+    def record_rdt_transfer(
+        self, *, direct: bool, wait_freed_ms: float = 0.0
+    ) -> None: ...
+
+    def record_plasma_transfer(
+        self, *, offload_bytes: int, inline_bytes: int
+    ) -> None: ...
+
+    def record_axon_fence(self, fence_ms: float) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class TransportTelemetryAdapter:
     """Connect-time telemetry adapter replacing isinstance dispatch in profiler wrappers."""
@@ -309,6 +323,11 @@ class DataPlaneCallable(ABC):
     def telemetry_adapter(self) -> TransportTelemetryAdapter:
         """Return connect-time telemetry hooks without runtime isinstance branching."""
         return TransportTelemetryAdapter(clock_mode="ray", receive_frames_profiled=None)
+
+    def set_metrics_observer(self, observer: TransportMetricsObserver | None) -> None:
+        """Attach an optional Layer-0 transport metrics observer (DETAILED mode only)."""
+        del observer
+        return None
 
     async def close(self) -> None:
         """Release any sender-side resources bound to this link."""
@@ -387,6 +406,7 @@ __all__ = [
     "TargetPlacementProvider",
     "TransportConfig",
     "TransportFrameEnvelope",
+    "TransportMetricsObserver",
     "TransportTelemetryAdapter",
     "WorkerTransportContext",
     "coerce_payload_device_class",

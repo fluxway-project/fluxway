@@ -222,7 +222,7 @@ The worker runtime maintains an explicit `OperatorMailbox` abstraction for each 
 ```mermaid
 flowchart TD
     Inbound["Inbound Tensor"] --> Branch{"Routing Topology"}
-    Branch -->|Intra-worker (local_only=True)| FastPath["DirectLocalMailbox (Zero-Lock Fast-Path)"]
+    Branch -->|"Intra-worker (local_only=True)"| FastPath["DirectLocalMailbox (Zero-Lock Fast-Path)"]
     Branch -->|Cross-Worker / Distributed| DistPath["DelegatedWorkerMailbox -> WorkerMailbox"]
 
     subgraph DirectLocal["DirectLocalMailbox Fast-Path"]
@@ -497,18 +497,18 @@ When sending CUDA `torch.Tensor` payloads over `AxonDataPlane`:
   - `TorchBackend.asarray(x, *, copy=None, device=None, stream=None)` forwards
     `stream` for DLPack CUDA stream handoff.
 
-## Layered OCP data plane, two-phase endpoint exchange, and Ray RDT
+## Pluggable transport architecture, two-phase endpoint exchange, and Ray RDT
 
-`fluxway.rpc` organizes transport carriers behind four open-closed layers so new
-backends can be added without modifying the controller, drivers, or batching
-executor:
+`fluxway.rpc` separates transport interfaces, shared helpers, carrier plugins, and
+control-plane wiring so new backends can be added without modifying the controller,
+drivers, or batching executor:
 
 ```mermaid
 flowchart TD
-    L3["Layer 3: Control-plane two-phase endpoint exchange<br/>export_data_plane_endpoints -> PeerEndpointDescriptor -> register_endpoint_topology"]
-    L0["Layer 0: Pure Contracts (fluxway/rpc/contracts.py)<br/>TransportConfig, PeerEndpointDescriptor, DataPlaneCallable,<br/>DataPlaneServerEndpoint, DataPlaneTransportPlugin, TargetPlacementProvider"]
-    L1["Layer 1: Runtime Primitives & Registry (fluxway/rpc/primitives.py, registry.py)<br/>DeviceFenceProvider, await_future_pinned, DataPlaneRegistry (declarative lazy plugins)"]
-    L2["Layer 2: Symmetric Carrier Plugins (fluxway/rpc/transports/)<br/>local.py | axon/ (config, codec, runtime, memory_policy, peer_handle, endpoint, dataplane)<br/>ray/ (resolver, base, plasma, lazy rdt/: config, codec, dataplane, bridge)"]
+    L3["Control-plane two-phase endpoint exchange<br/>export_data_plane_endpoints -> PeerEndpointDescriptor -> register_endpoint_topology"]
+    L0["Transport Interfaces (fluxway/rpc/contracts.py)<br/>TransportConfig, PeerEndpointDescriptor, DataPlaneCallable,<br/>DataPlaneServerEndpoint, DataPlaneTransportPlugin, TargetPlacementProvider"]
+    L1["Shared Primitives & Registry (fluxway/rpc/primitives.py, registry.py)<br/>DeviceFenceProvider, await_future_pinned, DataPlaneRegistry (lazy plugins)"]
+    L2["Built-in Transport Plugins (fluxway/rpc/transports/)<br/>local.py | axon/ (config, codec, runtime, memory_policy, peer_handle, endpoint, dataplane)<br/>ray/ (resolver, base, plasma, lazy rdt/: config, codec, dataplane, bridge)"]
 
     L3 --> L0
     L1 --> L0

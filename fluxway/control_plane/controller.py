@@ -312,6 +312,7 @@ class ControllerActor:
         checkpoint_config: CheckpointConfig | None = None,
         transport_config: dict[str, str] | None = None,
         profiler_config: Any | None = None,
+        monitor_config: Any | None = None,
         placement_runtime: PlacementRuntimeConfig | None = None,
     ):
         """
@@ -335,6 +336,7 @@ class ControllerActor:
         self._checkpoint_config = checkpoint_config
         self._transport_config = transport_config or {}
         self._profiler_config = profiler_config
+        self._monitor_config = monitor_config
         self._profiler_lock = asyncio.Lock()
         self._completed_spmds: set[str] = set()
         self._recording_before_window: bool | None = None
@@ -342,6 +344,9 @@ class ControllerActor:
             profiler_config,
             process_name="controller",
         )
+        from fluxway.monitoring.runtimes.controller import ControllerMonitorRuntime
+
+        self._monitor = ControllerMonitorRuntime.from_config(monitor_config)
         self._execution_sequence = 0
         self._heartbeat_observer = self._profiler_runtime.heartbeat_observer()
 
@@ -526,6 +531,7 @@ class ControllerActor:
             for node_id, node in self._graph.nodes.items():
                 if node.spmd_config is not None:
                     node.spmd_config.profiler_config = self._profiler_config
+                    node.spmd_config.monitor_config = self._monitor_config
                     limit = self._async_step_config.node_max_steps.get(
                         node_id, self._async_step_config.max_steps
                     )
@@ -544,6 +550,17 @@ class ControllerActor:
             # Register SPMDs for heartbeat monitoring
             for node_name in self._graph.nodes:
                 self.heartbeat_manager.register_spmd(node_name)
+            monitor = getattr(self, "_monitor", None)
+            if monitor is not None:
+                monitor.start()
+                if monitor.enabled:
+                    monitor.start_sampling(
+                        self._heartbeat_config.heartbeat_interval,
+                        self._sample_health,
+                        lambda exc: asyncio.create_task(
+                            self._execution_lifecycle.fail(exc, "MONITOR")
+                        ),
+                    )
 
             # Allocate resources
             if profiler_recorder is None:
@@ -825,6 +842,9 @@ class ControllerActor:
         self, heartbeat: DriverHeartbeat
     ) -> None:
         await self.heartbeat_manager.receive_heartbeat(heartbeat)
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None:
+            monitor.observe_driver_heartbeat(heartbeat)
 
     # =====================================================================
     # Op Completion Interface (called by drivers)
@@ -843,6 +863,9 @@ class ControllerActor:
             completed_count: Completed count (number of steps finished)
         """
         self.async_step_manager.report_op_completed(spmd_id, op_name, completed_count)
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None:
+            monitor.observe_op_completed(spmd_id, op_name, completed_count)
         windows = self._flow_control_manager.observe_op_completed(
             spmd_id, op_name, completed_count
         )
@@ -1226,36 +1249,64 @@ class ControllerActor:
         permit: CheckpointCommitPermit,
         deadline: CheckpointDeadline | None = None,
     ) -> None:
-        tasks = []
-        for spmd_id in self.spmd_manager.get_all_spmd_ids():
-            driver = self.spmd_manager.get_driver_handle(spmd_id)
-            if driver is None:
+        monitor = getattr(self, "_monitor", None)
+        t0_ns = time.perf_counter_ns() if monitor is not None and monitor.enabled else 0
+        try:
+            tasks = []
+            for spmd_id in self.spmd_manager.get_all_spmd_ids():
+                driver = self.spmd_manager.get_driver_handle(spmd_id)
+                if driver is None:
+                    raise RuntimeError(
+                        f"snapshot checkpoint_object commit is missing Driver {spmd_id!r}"
+                    )
+                tasks.append(driver.publish_snapshot.remote(checkpoint_id, permit))
+            if deadline is not None:
+                results = await deadline.run_phase(asyncio.gather(*tasks))
+            else:
+                results = await asyncio.gather(*tasks)
+            context = self._snapshot_publication_context.get(checkpoint_id)
+            if not any(result is True for result in results):
+                self._snapshot_publication_context.pop(checkpoint_id, None)
+                if monitor is not None and monitor.enabled:
+                    monitor.observe_checkpoint(
+                        phase="publish",
+                        outcome="saved",
+                        duration_ms=(time.perf_counter_ns() - t0_ns) / 1_000_000.0,
+                        checkpoint_id=checkpoint_id,
+                    )
+                return
+            if context is None:
                 raise RuntimeError(
-                    f"snapshot checkpoint_object commit is missing Driver {spmd_id!r}"
+                    f"checkpoint output publication context is missing for {checkpoint_id!r}"
                 )
-            tasks.append(driver.publish_snapshot.remote(checkpoint_id, permit))
-        if deadline is not None:
-            results = await deadline.run_phase(asyncio.gather(*tasks))
-        else:
-            results = await asyncio.gather(*tasks)
-        context = self._snapshot_publication_context.get(checkpoint_id)
-        if not any(result is True for result in results):
-            self._snapshot_publication_context.pop(checkpoint_id, None)
-            return
-        if context is None:
-            raise RuntimeError(
-                f"checkpoint output publication context is missing for {checkpoint_id!r}"
+            repository_root, attempt_id, position = context
+            await _publish_checkpoint_output_step(
+                repository_root, checkpoint_id, attempt_id, position
             )
-        repository_root, attempt_id, position = context
-        await _publish_checkpoint_output_step(
-            repository_root, checkpoint_id, attempt_id, position
-        )
-        self._snapshot_publication_context.pop(checkpoint_id, None)
+            self._snapshot_publication_context.pop(checkpoint_id, None)
+        except Exception:
+            if monitor is not None and monitor.enabled:
+                monitor.observe_checkpoint(
+                    phase="publish",
+                    outcome="failed",
+                    duration_ms=(time.perf_counter_ns() - t0_ns) / 1_000_000.0,
+                    checkpoint_id=checkpoint_id,
+                )
+            raise
+        if monitor is not None and monitor.enabled:
+            monitor.observe_checkpoint(
+                phase="publish",
+                outcome="saved",
+                duration_ms=(time.perf_counter_ns() - t0_ns) / 1_000_000.0,
+                checkpoint_id=checkpoint_id,
+            )
 
     @require_spmd_manager
     async def rollback_snapshot(
         self, checkpoint_id: str, permit: CheckpointCommitPermit
     ) -> None:
+        monitor = getattr(self, "_monitor", None)
+        t0_ns = time.perf_counter_ns() if monitor is not None and monitor.enabled else 0
         tasks = []
         for spmd_id in self.spmd_manager.get_all_spmd_ids():
             driver = self.spmd_manager.get_driver_handle(spmd_id)
@@ -1265,11 +1316,21 @@ class ControllerActor:
                 )
             tasks.append(driver.rollback_snapshot.remote(checkpoint_id, permit))
         await asyncio.gather(*tasks)
+        if monitor is not None and monitor.enabled:
+            monitor.observe_checkpoint(
+                phase="rollback",
+                outcome="failed",
+                duration_ms=(time.perf_counter_ns() - t0_ns) / 1_000_000.0,
+                checkpoint_id=checkpoint_id,
+            )
 
     abort_snapshot = rollback_snapshot
 
     async def report_flow_control_state(self, state: FlowControlState) -> None:
         self._flow_control_manager.report_state(state)
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None:
+            monitor.observe_spmd_paused(state.spmd_id, state.paused)
 
     @require_spmd_manager
     async def _apply_flow_control_windows(
@@ -1613,23 +1674,42 @@ class ControllerActor:
         repository_root: str,
         restore_options: RestoreOptions | None = None,
     ) -> None:
-        if self._profiler_runtime.enabled:
-            async with self._profiler_runtime.recorder.controller_restore(
-                checkpoint_id=checkpoint_id,
-            ):
+        monitor = getattr(self, "_monitor", None)
+        t0_ns = time.perf_counter_ns() if monitor is not None and monitor.enabled else 0
+        try:
+            if self._profiler_runtime.enabled:
+                async with self._profiler_runtime.recorder.controller_restore(
+                    checkpoint_id=checkpoint_id,
+                ):
+                    await self._restore_snapshot_unprofiled(
+                        checkpoint_id,
+                        manifest,
+                        repository_root,
+                        restore_options,
+                    )
+            else:
                 await self._restore_snapshot_unprofiled(
                     checkpoint_id,
                     manifest,
                     repository_root,
                     restore_options,
                 )
-            return
-        await self._restore_snapshot_unprofiled(
-            checkpoint_id,
-            manifest,
-            repository_root,
-            restore_options,
-        )
+        except Exception:
+            if monitor is not None and monitor.enabled:
+                monitor.observe_checkpoint(
+                    phase="restore",
+                    outcome="failed",
+                    duration_ms=(time.perf_counter_ns() - t0_ns) / 1_000_000.0,
+                    checkpoint_id=checkpoint_id,
+                )
+            raise
+        if monitor is not None and monitor.enabled:
+            monitor.observe_checkpoint(
+                phase="restore",
+                outcome="restored",
+                duration_ms=(time.perf_counter_ns() - t0_ns) / 1_000_000.0,
+                checkpoint_id=checkpoint_id,
+            )
 
     async def _restore_snapshot_unprofiled(
         self,
@@ -2098,6 +2178,22 @@ class ControllerActor:
             failure: Structured execution failure
         """
         logger.error(f"SPMD {spmd_id} reported error: {failure}")
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None:
+            from fluxway.monitoring.schema import LifecycleEventKind
+
+            monitor.record_lifecycle_event(
+                kind=LifecycleEventKind.DRIVER_ERROR,
+                severity="error",
+                message=f"{failure.exception_type}: {failure.message}",
+                spmd_id=spmd_id,
+                rank=failure.rank,
+                details={
+                    "phase": failure.phase,
+                    "op_name": failure.op_name,
+                    "step": failure.step,
+                },
+            )
         await self.state_machine.trigger_event(
             ControllerEvent.DRIVER_ERROR, spmd_id=spmd_id, failure=failure
         )
@@ -2387,9 +2483,11 @@ class ControllerActor:
                 async with self._profiler_runtime.recorder.spmd_manager_driver_stop(
                     spmd_id=spmd_id,
                 ):
-                    await stop_spmd()
+                    detail = await stop_spmd()
             else:
-                await stop_spmd()
+                detail = await stop_spmd()
+            if detail is not None:
+                self._monitor.retain_detail(detail)
         except Exception as error:
             logger.error(f"Error stopping SPMD {spmd_id}: {error}")
             errors.append(error)
@@ -2515,6 +2613,83 @@ class ControllerActor:
         status = await self.heartbeat_manager.get_all_driver_status()
         return {spmd_id: s.value for spmd_id, s in status.items()}
 
+    async def _sample_health(self) -> None:
+        if not self.state_machine.is_running():
+            return
+        monitor = self._monitor
+        await monitor.evaluate_heartbeats(self._heartbeat_config.heartbeat_timeout)
+        progress = await self.get_async_step_progress()
+        monitor.observe_credit_margins(
+            self._flow_control_manager.credit_margins(progress)
+        )
+        if self._source_control is not None:
+            ledger = self._source_control.work_ledger
+            monitor.observe_source_ledger(
+                inflight_leases=ledger.inflight_lease_count,
+                descriptor_bytes=ledger.descriptor_bytes,
+            )
+
+    async def get_health_snapshot(self) -> Any:
+        spmd_statuses = (
+            await self.get_cluster_status()
+            if self._heartbeat_manager is not None
+            else {}
+        )
+        step_progress = await self.get_async_step_progress()
+        credit_margins = self._flow_control_manager.credit_margins(step_progress)
+        return self._monitor.build_health_snapshot(
+            controller_state=self.state_machine.state.value,
+            spmd_statuses=spmd_statuses,
+            step_progress=step_progress,
+            credit_margins=credit_margins,
+            paused_spmds=self._flow_control_manager.paused_spmds(),
+        )
+
+    async def get_spmd_telemetry(
+        self, spmd_id: str | None = None, *, include_workers: bool = False
+    ) -> Any:
+        from fluxway.monitoring.schema import SpmdTelemetryDetail, SpmdTelemetrySummary
+
+        if spmd_id is not None:
+            if include_workers:
+                retained = self._monitor.final_detail(spmd_id)
+                if retained is not None:
+                    return retained
+            if include_workers and self._spmd_manager is not None:
+                driver = self._spmd_manager.get_driver_handle(spmd_id)
+                if driver is not None:
+                    return await driver.get_telemetry.remote(include_workers=True)
+            summary = self._monitor.get_spmd_summary(spmd_id)
+            if summary is None:
+                summary = SpmdTelemetrySummary(
+                    spmd_id=spmd_id,
+                    timestamp=time.time(),
+                    worker_count=0,
+                    reporting_workers=0,
+                )
+            return SpmdTelemetryDetail(summary=summary, workers={})
+
+        spmd_ids = (
+            list(self._spmd_manager.get_all_spmd_ids())
+            if self._spmd_manager is not None
+            else list(self._graph.nodes.keys())
+        )
+        results = await asyncio.gather(
+            *(
+                self.get_spmd_telemetry(sid, include_workers=include_workers)
+                for sid in spmd_ids
+            )
+        )
+        return dict(zip(spmd_ids, results, strict=True))
+
+    async def get_lifecycle_events(
+        self, *, limit: int = 100, kind: str | None = None
+    ) -> Any:
+        return self._monitor.get_events(limit=limit, kind=kind)
+
+    async def inspect_ray_state(self, *, timeout_s: float = 5.0) -> Any:
+        return await self._monitor.inspect_ray_state(timeout_s=timeout_s)
+
     async def wait_for_completion(self, timeout: float | None = None) -> bool:
         """
         Wait for training to complete.
@@ -2540,7 +2715,9 @@ class ControllerActor:
         self, timeout: float | None = None
     ) -> bool:
         try:
-            state = await self.state_machine.wait_until_terminal(timeout)
+            async with asyncio.timeout(timeout):
+                state = await self.state_machine.wait_until_terminal()
+                await self._execution_lifecycle.wait_for_cleanup()
         except TimeoutError:
             return False
         if state == ControllerState.COMPLETED:

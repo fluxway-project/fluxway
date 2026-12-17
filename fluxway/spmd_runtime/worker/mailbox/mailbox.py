@@ -724,6 +724,22 @@ class WorkerMailbox:
     ) -> None:
         self._placement_coordinator = coordinator
 
+    @property
+    def active_barrier_count(self) -> int:
+        return sum(len(step_map) for step_map in self._barriers.values()) + len(
+            self._periodic_barriers
+        )
+
+    @property
+    def buffered_shard_count(self) -> int:
+        total = 0
+        for step_map in self._states.values():
+            for state in step_map.values():
+                for sender_map in state.transfer_slots.values():
+                    for shards in sender_map.values():
+                        total += len(shards)
+        return total
+
     def is_periodic_op(self, op_name: str) -> bool:
         return op_name in self._periodic_barriers
 

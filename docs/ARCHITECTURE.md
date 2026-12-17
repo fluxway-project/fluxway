@@ -57,7 +57,7 @@ Fluxway is organized into five specialized planes:
 2. **Driver / coordination plane**: supervises each SPMD mesh, coordinating step synchronization, flow-control credit, and worker health.
 3. **Worker / execution plane**: executes partitioned user operators, managing local step pipelines, input assembly, and local checkpoint state.
 4. **Data / transport plane**: handles peer-to-peer tensor delivery, cache coherence (MESI), frame batching, two-phase endpoint exchange, and pluggable transport carriers (`AxonDataPlane`, `RayActorDataPlane`, opt-in `RayRdtDataPlane`, `LocalWorkerDataPlane`).
-5. **Diagnostics, profiling & cross-cutting plane**: provides non-blocking OS signal interception, actor exit attribution, HLC-synchronized Perfetto tracing, and dynamic resource binding.
+5. **Observability, diagnostics, profiling & cross-cutting plane**: provides always-on three-tier monitoring (`fluxway.monitoring`), non-blocking OS signal interception, actor exit attribution, HLC-synchronized Perfetto tracing, and dynamic resource binding.
 
 ```mermaid
 flowchart TB
@@ -139,8 +139,9 @@ flowchart TB
         DP_Backends --> DP_Kernels
     end
 
-    subgraph CrossCutting["Diagnostics, Profiling & Cross-Cutting Infrastructure"]
+    subgraph CrossCutting["Observability, Diagnostics, Profiling & Cross-Cutting Infrastructure"]
         direction LR
+        CC_Mon["fluxway.monitoring<br/>(Controller/Driver/WorkerMonitorRuntime, AnomalyEngine,<br/>MonitorSinkRegistry: Ray Metrics, JSONL Spool, OTLP, Kafka)"]
         CC_Diag["fluxway.diagnostics<br/>(prepare_worker_runtime_env, Hook Injection,<br/>Ray SIGTERM Intercept, Non-blocking Pipe Emitter, Actor Exit)"]
         CC_Prof["fluxway.profiler<br/>(ProfilerRuntimeFactory, PerfettoTraceWriter,<br/>HLC Clock Sync, Scopes: Async/Function/Launch)"]
         CC_Res["fluxway.common Infrastructure<br/>(ResourceRegistry, LogicalPartitionBinding, msgpack_codec)"]
@@ -231,7 +232,8 @@ flowchart TB
     - `LocalWorkerDataPlane`: Same-process direct delivery carrier.
   - Assembly Kernels: `FrameTableKernel`, `ragged.py`, and Numba JIT kernels for accelerated frame table assembly.
 
-#### 5. Diagnostics, profiling & cross-cutting plane (`fluxway.diagnostics`, `fluxway.profiler`, `fluxway.common`)
+#### 5. Observability, diagnostics, profiling & cross-cutting plane (`fluxway.monitoring`, `fluxway.diagnostics`, `fluxway.profiler`, `fluxway.common`)
+- **Always-On Monitoring & Telemetry (`fluxway.monitoring`)**: Built-in low-overhead runtime monitoring across Workers, Drivers, and the Controller. It publishes low-cardinality metrics to `ray.util.metrics` (aggregated per SPMD by default), carries compact worker and driver summaries inside existing heartbeats (no extra steady-state RPCs, no GPU sync), buffers detailed records in a bounded async `AsyncBatchDispatcher` for pluggable exporters (`JsonlSpoolConfig`, `OtlpExporterConfig`, `KafkaExporterConfig`), and provides `fw.metrics` along with `GraphExecution.health()` / `telemetry()` / `anomalies()` / `events()` / `inspect_ray_state()`. See [monitoring](monitoring.md).
 - **Non-blocking Diagnostics**: `prepare_worker_runtime_env` injects `worker_process_setup_hook` into Ray workers. Intercepts Ray SIGTERM handlers, delegating signals through a non-blocking pipe (`os.pipe()` with `os.set_blocking(..., False)`) to a background daemon emitter (`_SignalEventEmitter`), avoiding blocking I/O in signal context. `report_actor_exit` attributes process terminations.
 - **High-Resolution Distributed Profiler**: `ProfilerRuntimeFactory` and `PerfettoTraceWriter` output Perfetto `.pftrace` files and Google Model Explorer graph bundles. Synchronizes events across nodes using Hybrid Logical Clocks (`TraceClockSource`), with hierarchical scopes (`async_scope`, `function_scope`) and explicit user launch boundaries via `scope().launched()`.
 - **Dynamic Resource Registry**: `ResourceRegistry` and `LogicalPartitionBinding` bind dynamic runtime resources (`ResourceHandle(namespace, resource_id)`) across partitions.

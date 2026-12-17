@@ -39,6 +39,7 @@ Individual guides name optional dependencies and device requirements.
 | Placement constraints | [placement_constraints.md](placement_constraints.md) | [placement_constraints_zh.md](placement_constraints_zh.md) |
 | Graph visualization | [graph_visualization.md](graph_visualization.md) | [graph_visualization_zh.md](graph_visualization_zh.md) |
 | User profiler | [user_profiler.md](user_profiler.md) | [user_profiler_zh.md](user_profiler_zh.md) |
+| Monitoring and observability | [monitoring.md](monitoring.md) | [monitoring_zh.md](monitoring_zh.md) |
 | Release process | [releasing.md](releasing.md) | [releasing_zh.md](releasing_zh.md) |
 
 Read [execution lifecycle](execution_lifecycle.md) to start, observe, and stop a

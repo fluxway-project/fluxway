@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import fields as dataclass_fields
+import time
 from typing import Any
 
 from fluxway.common.runtime.transport import validate_non_negative_int
@@ -16,6 +17,7 @@ from fluxway.rpc.contracts import (
     ReceiverIngressCompletion,
     TransportConfig,
     TransportFrameEnvelope,
+    TransportMetricsObserver,
     TransportTelemetryAdapter,
     WorkerTransportContext,
     coerce_payload_device_class,
@@ -122,6 +124,7 @@ class AxonDataPlane(DataPlaneCallable):
             clock_mode="axon",
             receive_frames_profiled=None,
         )
+        self._metrics_observer: TransportMetricsObserver | None = None
         if isinstance(handle, AxonNativePeerHandle):
             self._invoke_transport_frames: Callable[..., Any] | None = (
                 handle.invoke_transport_frames
@@ -133,6 +136,9 @@ class AxonDataPlane(DataPlaneCallable):
 
     def telemetry_adapter(self) -> TransportTelemetryAdapter:
         return self._telemetry_adapter
+
+    def set_metrics_observer(self, observer: TransportMetricsObserver | None) -> None:
+        self._metrics_observer = observer
 
     async def receive_transport_frames(
         self,
@@ -168,7 +174,15 @@ class AxonDataPlane(DataPlaneCallable):
         if invoke is None:
             raise TypeError("AxonDataPlane handle must expose invoke_transport_frames.")
         if self._is_cuda and self._fence_provider is not None:
-            await self._fence_provider.fence_frames(frames)
+            observer = self._metrics_observer
+            if observer is not None:
+                t0_ns = time.perf_counter_ns()
+                await self._fence_provider.fence_frames(frames)
+                observer.record_axon_fence(
+                    (time.perf_counter_ns() - t0_ns) / 1_000_000.0
+                )
+            else:
+                await self._fence_provider.fence_frames(frames)
         if packed is not None:
             pending = invoke(
                 wire_frames,

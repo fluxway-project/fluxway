@@ -629,6 +629,14 @@ class SPMDSynchronizer:
         with self._lock:
             return [op_name for op_name, locked in self._op_locked.items() if locked]
 
+    def get_locked_worker_count(self) -> int:
+        with self._lock:
+            return sum(
+                1
+                for op_locks in self._worker_op_locked.values()
+                if any(op_locks.values())
+            )
+
     # =========================================================================
     # Reset
     # =========================================================================

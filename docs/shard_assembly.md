@@ -3,15 +3,14 @@
 [Chinese edition](shard_assembly_zh.md)
 
 The receiver assembly layer turns inbound shards for one `(op_name, transfer_code, step)`
-into a single `TransportTensor` ready for operator execution. Zero-dependency Layer-0
-shard payload primitives (`TransportShardBase`, `unwrap_payload`, `slice_leading_valid`,
-`extract_origin_descriptor`) live in `fluxway.spmd_runtime.worker.shard_primitives` and are
-shared by `WorkerMailbox` and `assembly/shard_ops.py` without upward imports. The
-layered `fluxway.spmd_runtime.worker.assembly` package (`buffer_domain.py`, `shard_ops.py`,
-`sinks.py`, `coordinator.py`, `strategies.py`) provides the single source of truth for
+into a single `TransportTensor` ready for operator execution. Shared shard payload helpers
+(`TransportShardBase`, `unwrap_payload`, `slice_leading_valid`, `extract_origin_descriptor`)
+live in `fluxway.spmd_runtime.worker.shard_primitives` for both `WorkerMailbox` and
+`assembly/shard_ops.py`. The `fluxway.spmd_runtime.worker.assembly` package
+(`buffer_domain.py`, `shard_ops.py`, `sinks.py`, `coordinator.py`, `strategies.py`) handles
 cross-producer metadata validation, mutable staging buffers (`dlpack.py`/`dtype.py`
-zero-copy including `bfloat16`/`float8_*` and JAX backends), polymorphic `PlacementSink`
-direct placement, and step assembly. See
+zero-copy including `bfloat16`/`float8_*` and JAX backends), direct placement via
+`PlacementSink`, and step assembly. See
 [transfer planning](transfer_planning.md) for sender-side routing geometry and
 [data-plane runtime](dataplane_runtime.md) for transport carriers, mailbox admission,
 and payload lifetimes.
@@ -83,7 +82,7 @@ flowchart TD
 `TargetPlacementCoordinator` implements `TargetPlacementProvider` and compiles per-transfer
 placement specs once per `transfer_code`.
 
-- **Geometry SSOT**: `PhysicalLayout.resolve_contiguous_target_slice()` computes the
+- **Shared slice geometry**: `PhysicalLayout.resolve_contiguous_target_slice()` computes the
   intersection `[max(s_start, d_start), min(s_end, d_end))` between pure dim-0
   `ChunkPartition` source and target layouts (requiring `source_layout.replica_size == 1`)
   and returns a `ContiguousTargetSlice` describing `[local_start, local_end)`,
@@ -208,16 +207,16 @@ with use_backend("numba_cpu"):
 - Periodic trigger operators skip both pre-receive reservation and inline sink
   commit to avoid virtual-step aliasing; reclamation of active sinks is tied to
   `WorkerMailbox.clear_step()` and `clear_all()`.
-- `PlacementSink` defines a closed polymorphic OCP contract (`from_spec`,
+- `PlacementSink` defines the unified sink interface (`from_spec`,
   `absorb_frame_entry`, `reserve_slice`, `should_offload_payload`,
   `should_fallback_on_non_tensor`, `release_reservation`, `matches_plan`, and
-  `finalize_assembled` with zero `**kwargs` and zero enum/binding-table indirection);
-  mutable staging buffer allocation (`allocate_mutable_buffer`, `normalize_backend_family`)
-  is shared from Layer-0 `fluxway.common.tensor.backend.base` across assembly and
-  Axon RNDV memory policies; `IndexedScatterSink` runs coordinate projection,
-  intra-shard duplicate checks, and disjoint-slot scatters lock-free outside the
-  short occupancy-bitmap reservation section; `assemble_tensor_sync` fails fast
-  with `TypeError` on mismatched sink instances rather than silently discarding buffers.
+  `finalize_assembled`), so each concrete sink handles its own validation, absorption,
+  and finalization. Staging buffer helpers (`allocate_mutable_buffer`,
+  `normalize_backend_family`) live in `fluxway.common.tensor.backend.base` and are shared
+  by assembly and Axon RNDV memory policies. `IndexedScatterSink` runs coordinate
+  projection, intra-shard duplicate checks, and disjoint-slot writes outside its short
+  occupancy-bitmap lock. `assemble_tensor_sync` raises `TypeError` immediately if given
+  an incompatible sink instance.
 - Dynamic `StepBarrier` expected-count binding commits transactionally only
   after offloaded sink ingest succeeds.
 - Local pointer-identity checks confirm receiver-side buffer reuse; they do not establish

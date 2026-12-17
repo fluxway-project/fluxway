@@ -174,7 +174,15 @@ _MAX_TRANSPORT_FRAME_TEMPLATES = 256
 class TransportFrameTemplateCache:
     """Thread-safe bounded LRU cache for compiled transport frame templates."""
 
-    __slots__ = ("_lock", "_entries", "_max_entries")
+    __slots__ = (
+        "_lock",
+        "_entries",
+        "_max_entries",
+        "_hits",
+        "_misses",
+        "_evictions",
+        "_reported",
+    )
 
     def __init__(self, max_entries: int = _MAX_TRANSPORT_FRAME_TEMPLATES) -> None:
         if max_entries <= 0:
@@ -182,16 +190,37 @@ class TransportFrameTemplateCache:
         self._lock = threading.Lock()
         self._entries: dict[TransportFrameTemplateKey, TransportFrameTemplate] = {}
         self._max_entries = max_entries
+        self._hits = 0
+        self._misses = 0
+        self._evictions = 0
+        self._reported = (0, 0, 0)
 
     def __len__(self) -> int:
         with self._lock:
             return len(self._entries)
 
+    def stats(self) -> tuple[int, int, int]:
+        """Return monotonic (hits, misses, evictions) counters."""
+        with self._lock:
+            return (self._hits, self._misses, self._evictions)
+
+    def drain_stats(self) -> tuple[int, int, int]:
+        with self._lock:
+            previous = self._reported
+            self._reported = self._hits, self._misses, self._evictions
+            return (
+                self._hits - previous[0],
+                self._misses - previous[1],
+                self._evictions - previous[2],
+            )
+
     def get(self, key: TransportFrameTemplateKey) -> TransportFrameTemplate | None:
         with self._lock:
             template = self._entries.get(key)
             if template is None:
+                self._misses += 1
                 return None
+            self._hits += 1
             self._entries[key] = self._entries.pop(key)
             return template
 
@@ -205,6 +234,7 @@ class TransportFrameTemplateCache:
                 self._entries.pop(key)
             elif len(self._entries) >= self._max_entries:
                 self._entries.pop(next(iter(self._entries)))
+                self._evictions += 1
             self._entries[key] = template
 
     def clear(self) -> None:

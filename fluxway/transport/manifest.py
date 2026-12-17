@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
+import math
 import struct
 from typing import Any, cast
+from collections.abc import Callable
 
 import numpy as np
 
@@ -462,7 +464,12 @@ class TransportFrameHeader:
                     f"{shape_begin + shape_count}) exceeds shape_i32 size={self.shape_i32.shape[0]}."
                 )
 
-    def to_frame(self, payload_segments: tuple[DLPackTensor, ...]) -> TransportFrame:
+    def to_frame(
+        self,
+        payload_segments: tuple[DLPackTensor, ...],
+        *,
+        on_payload_bytes: Callable[[int], None] | None = None,
+    ) -> TransportFrame:
         frame = TransportFrame(
             frame_i32=self.frame_i32,
             entry_i32=self.entry_i32,
@@ -472,7 +479,7 @@ class TransportFrameHeader:
             compact_i64=self.compact_i64,
             payload_segments=payload_segments,
         )
-        frame.validate()
+        frame.validate(on_payload_bytes=on_payload_bytes)
         return frame
 
 
@@ -497,8 +504,11 @@ class TransportFrame:
             compact_i64=self.compact_i64,
         )
 
-    def validate(self) -> None:
+    def validate(
+        self, *, on_payload_bytes: Callable[[int], None] | None = None
+    ) -> None:
         self.header.validate()
+        size = 0
         for entry_index, entry in enumerate(self.payload_i32):
             segment_idx = int(entry[PAYLOAD_SEGMENT_ARG_INDEX])
             if segment_idx >= len(self.payload_segments):
@@ -528,6 +538,13 @@ class TransportFrame:
                     f"payload entry {entry_index} shape={declared_shape} does not "
                     f"match segment shape={payload_shape}."
                 )
+            if on_payload_bytes is not None:
+                size += (
+                    math.prod(payload_shape)
+                    * dtype_from_code(actual_dtype_code).itemsize
+                )
+        if on_payload_bytes is not None:
+            on_payload_bytes(size)
 
 
 @dataclass(frozen=True, slots=True)

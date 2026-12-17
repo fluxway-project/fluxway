@@ -161,6 +161,29 @@ class FlowControlManager:
         with self._lock:
             return self._states_by_spmd_id.get(spmd_id)
 
+    def paused_spmds(self) -> tuple[str, ...]:
+        with self._lock:
+            return tuple(
+                sorted(
+                    spmd_id
+                    for spmd_id, state in self._states_by_spmd_id.items()
+                    if state.paused
+                )
+            )
+
+    def credit_margins(
+        self, completed_steps: dict[str, dict[str, int]]
+    ) -> dict[str, int]:
+        with self._lock:
+            margins: dict[str, int] = {}
+            for edge in self._credit_edges:
+                allowed = self._allowed_by_edge_id[edge.edge_id]
+                upstream_step = completed_steps.get(edge.source_spmd_id, {}).get(
+                    edge.source_op, 0
+                )
+                margins[edge.edge_id] = max(0, allowed - upstream_step)
+            return margins
+
     def _windows_for_driver_locked(self, spmd_id: str) -> tuple[CreditWindow, ...]:
         allowed_by_op: dict[str, int] = {}
         for edge in self._credit_edges:

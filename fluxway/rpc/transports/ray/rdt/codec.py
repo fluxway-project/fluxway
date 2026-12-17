@@ -30,6 +30,7 @@ from fluxway.rpc.contracts import (
     ReservedTargetSlice,
     TargetPlacementProvider,
     TransportFrameEnvelope,
+    TransportMetricsObserver,
     validated_transport_header,
 )
 from fluxway.rpc.primitives import (
@@ -423,6 +424,7 @@ class RayRdtCodec:
         "_min_bytes",
         "_target_device",
         "_retention_guard",
+        "_metrics_observer",
     )
 
     def __init__(self, config: RayRdtConfig) -> None:
@@ -433,6 +435,10 @@ class RayRdtCodec:
             wait_freed_timeout_s=config.wait_freed_timeout_s,
             strict_wait_freed=config.strict_wait_freed,
         )
+        self._metrics_observer: TransportMetricsObserver | None = None
+
+    def set_metrics_observer(self, observer: TransportMetricsObserver | None) -> None:
+        self._metrics_observer = observer
 
     @property
     def backend(self) -> str:
@@ -504,6 +510,9 @@ class RayRdtCodec:
             frame_entries.append(entries)
 
         if not batch_tensors:
+            observer = self._metrics_observer
+            if observer is not None:
+                observer.record_rdt_transfer(direct=False)
             wire_frames = tuple(
                 TransportFrameEnvelope(
                     header=frame.header,
@@ -549,6 +558,13 @@ class RayRdtCodec:
             return
         # Clear sender-side ObjectRef in place across all stack frames before waiting.
         batch_tensors = retention_token.release_ref()
+        observer = self._metrics_observer
+        if observer is not None:
+            t0_ns = time.perf_counter_ns()
+            await self._retention_guard.confirm_rdt_tensors_freed(batch_tensors)
+            wait_ms = (time.perf_counter_ns() - t0_ns) / 1_000_000.0
+            observer.record_rdt_transfer(direct=True, wait_freed_ms=wait_ms)
+            return
         await self._retention_guard.confirm_rdt_tensors_freed(batch_tensors)
 
 

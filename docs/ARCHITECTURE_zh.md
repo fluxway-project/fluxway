@@ -49,7 +49,7 @@ Fluxway 划分为五个高度专业化的平面：
 2. **驱动/协调平面 (Driver / Coordination Plane)**：监督各个 SPMD 网格，协调步进同步、流控信用（Credit）与工作进程就绪状态。
 3. **工作进程/执行平面 (Worker / Execution Plane)**：执行分片后的用户算子，驱动本地微步流水线、输入汇聚组装与本地状态持久化。
 4. **数据与传输平面 (Data / Transport Plane)**：负责点对点（P2P）张量交付、MESI 缓存一致性、数据帧批处理、两阶段端点交换以及可插拔传输载体（`AxonDataPlane`、`RayActorDataPlane`、按需加载的 `RayRdtDataPlane` 与 `LocalWorkerDataPlane`）。
-5. **观测、分析与横切基础设施 (Diagnostics, Profiling & Cross-Cutting Plane)**：提供非阻塞操作系统信号捕获与退出归因、HLC 混合逻辑时钟同步的 Perfetto 跟踪，以及动态资源绑定。
+5. **观测、分析与横切基础设施 (Observability, Diagnostics, Profiling & Cross-Cutting Plane)**：提供全周期常驻三层监控（`fluxway.monitoring`）、非阻塞操作系统信号捕获与退出归因、HLC 混合逻辑时钟同步的 Perfetto 跟踪，以及动态资源绑定。
 
 ```mermaid
 flowchart TB
@@ -131,8 +131,9 @@ flowchart TB
         DP_Backends --> DP_Kernels
     end
 
-    subgraph CrossCutting["观测、性能分析与横切基础设施 (Cross-Cutting Plane)"]
+    subgraph CrossCutting["观测、监控、性能分析与横切基础设施 (Cross-Cutting Plane)"]
         direction LR
+        CC_Mon["fluxway.monitoring 常驻监控系统<br/>(Controller/Driver/WorkerMonitorRuntime、AnomalyEngine、<br/>MonitorSinkRegistry: Ray Metrics / JSONL Spool / OTLP / Kafka)"]
         CC_Diag["fluxway.diagnostics 诊断系统<br/>(prepare_worker_runtime_env 启动注入、Ray SIGTERM 拦截、<br/>非阻塞管道守护输出、进程退出归因)"]
         CC_Prof["fluxway.profiler 性能分析系统<br/>(ProfilerRuntimeFactory、PerfettoTraceWriter、<br/>HLC 混合逻辑时钟同步、分层跟踪作用域)"]
         CC_Res["fluxway.common 基础构件<br/>(ResourceRegistry 动态资源、LogicalPartitionBinding 分片绑定、msgpack_codec)"]
@@ -223,7 +224,8 @@ flowchart TB
     - `LocalWorkerDataPlane`：同进程直通传输载体。
   - 高性能汇聚内核：`FrameTableKernel`、`ragged.py` 以及用于加速帧表拼接的 Numba JIT 内核。
 
-#### 5. 观测、性能分析与横切基础设施 (`fluxway.diagnostics`、`fluxway.profiler`、`fluxway.common`)
+#### 5. 观测、监控、性能分析与横切基础设施 (`fluxway.monitoring`、`fluxway.diagnostics`、`fluxway.profiler`、`fluxway.common`)
+- **常驻运行时监控 (`fluxway.monitoring`)**：覆盖 Worker、Driver 与 Controller 的低开销监控系统。默认按 SPMD 聚合后向 `ray.util.metrics` 上报低基数指标，摘要随现有心跳一起携带（稳态无新增 RPC、无 GPU 同步），明细与事件通过有界异步队列 `AsyncBatchDispatcher` 批量导出到可插拔后端（`JsonlSpoolConfig`、`OtlpExporterConfig`、`KafkaExporterConfig`），并对外提供 `fw.metrics` 以及 `GraphExecution.health()` / `telemetry()` / `anomalies()` / `events()` / `inspect_ray_state()` 查询接口。详见[监控与可观测性](monitoring_zh.md)。
 - **非阻塞诊断与信号捕获**：`prepare_worker_runtime_env` 向 Ray 工作进程注入 `worker_process_setup_hook`，拦截 Ray SIGTERM 处理，通过非阻塞管道（`os.pipe()` 配合 `os.set_blocking(..., False)`）向后台守护输出线程（`_SignalEventEmitter`）投递事件，避免在信号处理上下文中执行阻塞 I/O；`report_actor_exit` 精准归因外部驱逐与抢占。
 - **高精分布式 Profiler**：`ProfilerRuntimeFactory` 与 `PerfettoTraceWriter` 输出 Perfetto `.pftrace` 跟踪文件与 Google Model Explorer 计算图，基于混合逻辑时钟（`TraceClockSource` HLC）对齐多节点时间戳，提供分层跟踪作用域（`async_scope`、`function_scope`）和由 `scope().launched()` 显式标记的用户发射边界。
 - **动态资源注册中心**：`ResourceRegistry` 与 `LogicalPartitionBinding` 在运行时跨分片绑定动态资源句柄（`ResourceHandle(namespace, resource_id)`）。

@@ -1,7 +1,7 @@
 import asyncio
 from functools import partial
 from typing import Any, cast
-from collections.abc import Mapping
+from collections.abc import Mapping, Callable, Awaitable
 
 import ray
 from ray.runtime_env import RuntimeEnv
@@ -40,7 +40,10 @@ from fluxway.profiler.snapshots import apply_recording_change, collect_snapshots
 from fluxway.profiler.record import RecordingChange, ProfilerSnapshot
 from fluxway.diagnostics import prepare_worker_runtime_env
 from fluxway.rpc.contracts import PeerEndpointDescriptor, TransportConfig
-from fluxway.spmd_runtime.driver.executor.base import AbstractWorkerExecutor
+from fluxway.spmd_runtime.driver.executor.base import (
+    AbstractWorkerExecutor,
+    WorkerShutdownResult,
+)
 
 logger = get_logger(__name__)
 
@@ -312,62 +315,42 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
                             continue
                     raise
 
-    async def stop_workers(self) -> list[Exception]:
-        shutdown_errors: list[Exception] = []
+    async def stop_workers(self) -> WorkerShutdownResult:
+        result = WorkerShutdownResult()
+        workers = tuple(self._worker_handles.items())
 
-        async def _wait_with_timeout(
-            rank: int, ref: Any, action: str
-        ) -> Exception | None:
-            try:
-                await asyncio.wait_for(ref, timeout=60.0)
-                return None
-            except TimeoutError:
-                return TimeoutError(f"Worker rank={rank} timed out during {action}")
-            except Exception as e:
-                return e
+        async def fanout(
+            action: str, invoke: Callable[[Any], Awaitable[Any]]
+        ) -> dict[int, Any]:
+            responses: dict[int, Any] = {}
 
-        stop_refs: list[tuple[int, Any]] = []
-        for rank, worker in self._worker_handles.items():
-            try:
-                stop_refs.append((rank, worker.stop.remote()))
-            except Exception as e:
-                shutdown_errors.append(e)
+            async def call(rank: int, worker: Any) -> None:
+                try:
+                    async with asyncio.timeout(60):
+                        response = await invoke(worker)
+                    if response is not None:
+                        responses[rank] = response
+                except TimeoutError:
+                    result.errors.append(
+                        TimeoutError(f"Worker rank={rank} timed out during {action}")
+                    )
+                except Exception as error:
+                    result.errors.append(error)
 
-        worker_handles = list(self._worker_handles.items())
-        if stop_refs:
-            results = await asyncio.gather(
-                *(_wait_with_timeout(rank, ref, "stop()") for rank, ref in stop_refs)
-            )
-            for result in results:
-                if result is not None:
-                    shutdown_errors.append(result)
+            await asyncio.gather(*(call(rank, worker) for rank, worker in workers))
+            return responses
 
-        detach_refs: list[tuple[int, Any]] = []
-        for rank, worker in worker_handles:
-            try:
-                detach_refs.append((rank, worker.set_driver_handle.remote(None)))
-            except Exception as e:
-                shutdown_errors.append(e)
-
-        if detach_refs:
-            detach_results = await asyncio.gather(
-                *(
-                    _wait_with_timeout(rank, ref, "set_driver_handle()")
-                    for rank, ref in detach_refs
-                )
-            )
-            for result in detach_results:
-                if result is not None:
-                    shutdown_errors.append(result)
-
-        for _rank, worker in worker_handles:
+        result.digests = await fanout("stop()", lambda worker: worker.stop.remote())
+        await fanout(
+            "set_driver_handle()", lambda worker: worker.set_driver_handle.remote(None)
+        )
+        for _, worker in workers:
             try:
                 ray.kill(worker, no_restart=True)
             except Exception as error:
-                shutdown_errors.append(error)
-
+                result.errors.append(error)
         self._worker_handles.clear()
-        return shutdown_errors
+        return result
 
     async def inspect_operator_state(self) -> dict[int, Any]:
         tasks = {

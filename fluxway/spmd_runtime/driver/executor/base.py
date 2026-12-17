@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from abc import ABC, abstractmethod
 from typing import Any, TYPE_CHECKING
 
 from fluxway.common.types.drain import DrainAdmission
 
 if TYPE_CHECKING:
+    from fluxway.monitoring.schema import WorkerTelemetryDigest
     from fluxway.common.ingestion.driver_control import DriverControlRequest
     from fluxway.profiler.record import ProfilerSnapshot, RecordingChange
     from fluxway.rpc.contracts import PeerEndpointDescriptor, TransportConfig
+
+
+@dataclass(slots=True)
+class WorkerShutdownResult:
+    errors: list[Exception] = field(default_factory=list)
+    digests: dict[int, WorkerTelemetryDigest] = field(default_factory=dict)
 
 
 class AbstractWorkerExecutor(ABC):
@@ -23,7 +31,7 @@ class AbstractWorkerExecutor(ABC):
     ) -> None: ...
 
     @abstractmethod
-    async def stop_workers(self) -> list[Exception]: ...
+    async def stop_workers(self) -> WorkerShutdownResult: ...
 
     @abstractmethod
     def get_attested_node_ids(self) -> tuple[str, ...]: ...

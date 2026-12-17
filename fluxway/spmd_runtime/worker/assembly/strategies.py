@@ -976,6 +976,7 @@ def assemble_to_dynamic(
     arrivals: dict[Any, dict[str, Any]],
     assemble_plan: CompiledAssemblePlan,
     profiler_recorder: Any | None = None,
+    monitor_accumulator: Any | None = None,
 ) -> TransportTensor:
     backend = get_backend()
     logical_tuuid = assemble_plan.transfer.logical_tuuid
@@ -1162,6 +1163,8 @@ def assemble_to_dynamic(
                 dummy_receipt = receipt_tags is None
                 raw_tags = merged_origin_indices if dummy_receipt else receipt_tags
                 cap = 1 if actual_len <= 1 else 1 << (actual_len - 1).bit_length()
+                if monitor_accumulator is not None:
+                    monitor_accumulator.record_ragged_padding(actual_len, cap)
 
                 sort_values = _pad_tensor_to_power_of_2(
                     merged_values, actual_len, cap, pad_value=0
@@ -1260,6 +1263,7 @@ def assemble_tensor_sync(
     op_manager: AssemblyRouteResolver,
     profiler_recorder: Any | None = None,
     placement_sink: PlacementSink | None = None,
+    monitor_accumulator: Any | None = None,
 ) -> TransportTensor:
     if placement_sink is not None:
         if not placement_sink.matches_plan(assemble_plan):
@@ -1295,6 +1299,7 @@ def assemble_tensor_sync(
             arrivals=arrivals,
             assemble_plan=assemble_plan,
             profiler_recorder=profiler_recorder,
+            monitor_accumulator=monitor_accumulator,
         )
 
     if assemble_plan.has_dynamic_predecessor:

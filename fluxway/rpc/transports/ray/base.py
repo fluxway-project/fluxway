@@ -17,6 +17,7 @@ from fluxway.rpc.contracts import (
     PeerEndpointDescriptor,
     ReceiverIngressCompletion,
     TransportFrameEnvelope,
+    TransportMetricsObserver,
     TransportTelemetryAdapter,
     WorkerTransportContext,
 )
@@ -134,6 +135,11 @@ class RayRpcDataPlane(DataPlaneCallable):
 
     def telemetry_adapter(self) -> TransportTelemetryAdapter:
         return self._telemetry_adapter
+
+    def set_metrics_observer(self, observer: TransportMetricsObserver | None) -> None:
+        setter = getattr(self._codec, "set_metrics_observer", None)
+        if callable(setter):
+            setter(observer)
 
     def receive_transport_frames(
         self,

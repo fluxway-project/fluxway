@@ -134,7 +134,30 @@ from fluxway.common.graph.policy import (
 from fluxway.common.runtime.worker_env import WorkerEnvMode
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.coherence import TensorAccessIntent
-from fluxway import checkpoint, profiler, reader
+from fluxway import checkpoint, monitoring, profiler, reader
+from fluxway.monitoring import (
+    AnomalyRecord,
+    AnomalySeverity,
+    AnomalyThresholds,
+    ClusterHealthSnapshot,
+    EagerMonitorSession,
+    ExportScope,
+    ExporterConfig,
+    JsonlSpoolConfig,
+    KafkaExporterConfig,
+    LifecycleEventKind,
+    LifecycleEventRecord,
+    MetricGranularity,
+    MonitorConfig,
+    MonitorLevel,
+    OtlpExporterConfig,
+    OverflowPolicy,
+    SpmdTelemetryDetail,
+    SpmdTelemetrySummary,
+    WorkerTelemetryDigest,
+    eager_session,
+)
+from fluxway.monitoring.user_api import metrics
 from fluxway.visualization import view_graph, visualize_graph
 
 # Placement & Scheduling Engine
@@ -278,8 +301,31 @@ __all__ = [
     "set_active_resource_registry",
     # Subpackage Facades
     "checkpoint",
+    "metrics",
+    "monitoring",
     "profiler",
     "reader",
+    # Monitoring & Observability
+    "AnomalyRecord",
+    "AnomalySeverity",
+    "AnomalyThresholds",
+    "ClusterHealthSnapshot",
+    "EagerMonitorSession",
+    "ExportScope",
+    "ExporterConfig",
+    "JsonlSpoolConfig",
+    "KafkaExporterConfig",
+    "LifecycleEventKind",
+    "LifecycleEventRecord",
+    "MetricGranularity",
+    "MonitorConfig",
+    "MonitorLevel",
+    "OtlpExporterConfig",
+    "OverflowPolicy",
+    "SpmdTelemetryDetail",
+    "SpmdTelemetrySummary",
+    "WorkerTelemetryDigest",
+    "eager_session",
     # Placement & Scheduling Engine
     "AFFINITY_FIRST",
     "PlacementRecipe",

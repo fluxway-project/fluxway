@@ -38,6 +38,7 @@ class HeartbeatManager:
         profiler_runtime: Any = None,
         get_worker_heartbeats: Callable[[], dict[int, Any]] | None = None,
         inactivity_timeout_s: float = DEFAULT_INACTIVITY_TIMEOUT_SECS,
+        build_telemetry_summary: Callable[[], Any] | None = None,
     ):
         self.spmd_id = spmd_id
         self.num_workers = num_workers
@@ -54,6 +55,7 @@ class HeartbeatManager:
         self._profiler_runtime = profiler_runtime
         self.get_worker_heartbeats = get_worker_heartbeats
         self._inactivity_timeout_s = inactivity_timeout_s
+        self._build_telemetry_summary = build_telemetry_summary
 
         self._heartbeat_running = False
         self._heartbeat_thread: threading.Thread | None = None
@@ -229,6 +231,11 @@ class HeartbeatManager:
         else:
             status = DriverStatus.HEALTHY
 
+        telemetry_summary = (
+            self._build_telemetry_summary()
+            if self._build_telemetry_summary is not None
+            else None
+        )
         heartbeat = DriverHeartbeat(
             spmd_id=self.spmd_id,
             timestamp=time.time(),
@@ -241,6 +248,7 @@ class HeartbeatManager:
             healthy_num_workers=healthy_count,
             workers_ready=self.get_workers_ready(),
             topology_ready=self.get_topology_ready(),
+            monitor_summary=telemetry_summary,
         )
 
         try:

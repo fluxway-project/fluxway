@@ -38,6 +38,7 @@ from fluxway.common.tensor.dtype import (
     DTypeRegistry,
     is_gpu_device_type,
 )
+from fluxway.common.tensor.backend.base import DeviceMemoryStats
 
 
 # --- Numba JIT helpers (CPU acceleration) ---
@@ -151,6 +152,20 @@ class HybridBackend(TensorBackend):
     @property
     def default_device(self) -> str:
         return "cpu" if _host_scope.get() else self._default_device
+
+    def memory_stats(self) -> DeviceMemoryStats:
+        dev = self.default_device
+        if dev.startswith("cuda") and self._cp is not None:
+            pool = self._cp.get_default_memory_pool()
+            return DeviceMemoryStats(
+                backend=self.name(),
+                device=dev,
+                allocated_bytes=int(pool.used_bytes()),
+                reserved_bytes=int(pool.total_bytes()),
+                peak_allocated_bytes=None,
+                limit_bytes=int(pool.get_limit()) if pool.get_limit() > 0 else None,
+            )
+        return DeviceMemoryStats(backend=self.name(), device=dev)
 
     def staging_device(self, value: Any) -> str | None:
         del value

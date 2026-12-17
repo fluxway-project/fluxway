@@ -21,6 +21,7 @@ from fluxway.common.graph.context import (
     _inject_context_properties,
     _is_worker_process_required,
     get_current_context,
+    get_eager_operator_observer,
     operator_initialization_arguments,
     requires_worker_process as requires_worker_process,
 )
@@ -367,7 +368,8 @@ class _OperatorWrapper:
         scheduled: bool = False,
         lock_keys: tuple[str, ...] | None = None,
     ):
-        del scheduled
+        is_eager = not scheduled
+        op_name = self._fluxway_operator_spec.name
         keys = (
             self._fluxway_operator_spec.async_policy.state._shard_lock_order(owner)
             if lock_keys is None
@@ -396,16 +398,23 @@ class _OperatorWrapper:
 
             @functools.wraps(self.func)
             async def async_bound_method(*args, **kwargs):
+                observer = get_eager_operator_observer() if is_eager else None
                 if not keys:
                     instance = _get_or_create_instance()
-                    return await self.func(instance, *args, **kwargs)
+                    if observer is None:
+                        return await self.func(instance, *args, **kwargs)
+                    with observer.track_op(op_name):
+                        return await self.func(instance, *args, **kwargs)
                 async with (
                     get_current_context().instance_container.eager_state.acquire_async(
                         keys, owner=owner
                     )
                 ):
                     instance = _get_or_create_instance()
-                    return await self.func(instance, *args, **kwargs)
+                    if observer is None:
+                        return await self.func(instance, *args, **kwargs)
+                    with observer.track_op(op_name):
+                        return await self.func(instance, *args, **kwargs)
 
             cast(
                 Any, async_bound_method
@@ -414,14 +423,21 @@ class _OperatorWrapper:
 
         @functools.wraps(self.func)
         def bound_method(*args, **kwargs):
+            observer = get_eager_operator_observer() if is_eager else None
             if not keys:
                 instance = _get_or_create_instance()
-                return self.func(instance, *args, **kwargs)
+                if observer is None:
+                    return self.func(instance, *args, **kwargs)
+                with observer.track_op(op_name):
+                    return self.func(instance, *args, **kwargs)
             with get_current_context().instance_container.eager_state.acquire(
                 keys, owner=owner
             ):
                 instance = _get_or_create_instance()
-                return self.func(instance, *args, **kwargs)
+                if observer is None:
+                    return self.func(instance, *args, **kwargs)
+                with observer.track_op(op_name):
+                    return self.func(instance, *args, **kwargs)
 
         cast(Any, bound_method)._fluxway_operator_spec = self._fluxway_operator_spec
         return bound_method

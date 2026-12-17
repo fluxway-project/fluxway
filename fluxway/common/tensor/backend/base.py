@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -22,6 +23,28 @@ from fluxway.common.tensor.dlpack import (
 )
 from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.tensor.protocol import is_transport_tensor
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceMemoryStats:
+    """Non-synchronizing framework allocator memory snapshot."""
+
+    backend: str
+    device: str
+    allocated_bytes: int | None = None
+    reserved_bytes: int | None = None
+    peak_allocated_bytes: int | None = None
+    limit_bytes: int | None = None
+
+    @property
+    def utilization_ratio(self) -> float | None:
+        if (
+            self.allocated_bytes is None
+            or self.limit_bytes is None
+            or self.limit_bytes <= 0
+        ):
+            return None
+        return self.allocated_bytes / self.limit_bytes
 
 
 def torch_allocation_descriptor(value: Any) -> AllocationDescriptor:
@@ -113,6 +136,10 @@ class TensorBackend(ABC):
     def empty_cache(self) -> None:
         """Release unused memory held by this backend's caching allocator."""
         pass
+
+    def memory_stats(self) -> DeviceMemoryStats:
+        """Return non-synchronizing framework allocator memory statistics."""
+        return DeviceMemoryStats(backend=self.name(), device=self.default_device)
 
     @abstractmethod
     def from_dlpack(self, dlpack_capsule: Any) -> Any:

@@ -34,6 +34,8 @@ from collections.abc import Awaitable, Callable, Mapping
 import ray
 
 from fluxway.common.runtime.async_utils import consume_task_exception
+from fluxway.monitoring.user_api import bind_user_metrics
+from fluxway.monitoring.runtimes.worker import WorkerMonitorRuntime, WorkerSample
 from fluxway.common.tensor.cuda_lease import CudaStreamLeaseReleaser
 from fluxway.common.tensor.backend import (
     ensure_cpu_serializable,
@@ -138,6 +140,7 @@ from fluxway.transport.manifest import (
 )
 from fluxway.transport.coherence import entry_coherence_action, entry_tensor_kind
 from fluxway.common.core import ensure_logging_configured
+from fluxway.monitoring.schema import WorkerTelemetryDigest
 from fluxway.common.core.logging import get_logger
 from fluxway.common.core.tree import tree_flatten, tree_unflatten
 from fluxway.diagnostics import register_system_signal_metadata
@@ -777,6 +780,13 @@ class SPMDWorker:
             profiler_config,
             process_name=profiler_process_name,
         )
+
+        monitor_config = self.config.monitor_config
+        self._monitor = WorkerMonitorRuntime.from_config(
+            monitor_config,
+            spmd_id=self.spmd_id,
+            rank=self.rank,
+        )
         self._mailbox = self._profiler_runtime.create_worker_mailbox()
         self._mailbox.set_ready_callback(self._on_step_ready)
         self._coherence_directory = CoherenceDirectory()
@@ -797,7 +807,9 @@ class SPMDWorker:
         )
         self._allocation_registry = AllocationRegistry()
         self._data_plane_executor = self._profiler_runtime.data_plane_backend_executor(
-            BatchingDataPlaneExecutor()
+            BatchingDataPlaneExecutor(
+                monitor_accumulator=self._monitor.hot_path_accumulator
+            )
         )
         self._worker_process_call_runtime = WorkerProcessCallRuntime(
             max_workers=self._worker_process_call_max_workers(),
@@ -1190,6 +1202,7 @@ class SPMDWorker:
                     self.op_manager.is_periodic_trigger(op)
                     or self._mailbox.is_periodic_op(op)
                 ),
+                monitor_accumulator=self._monitor.hot_path_accumulator,
             )
             self._mailbox.set_placement_coordinator(self._placement_coordinator)
             self._local_step_plan_cache = compile_operator_plans(self._graph_view)
@@ -1413,6 +1426,12 @@ class SPMDWorker:
                     sender_spmd_code=sender_spmd_code,
                     config=link_cfg,
                 )
+                monitor = getattr(self, "_monitor", None)
+                detailed_acc = (
+                    monitor.detailed_accumulator if monitor is not None else None
+                )
+                if detailed_acc is not None:
+                    connected_link.set_metrics_observer(detailed_acc)
             except asyncio.CancelledError:
                 peer_links.pop(link_key, None)
                 if not fut.done():
@@ -1878,13 +1897,24 @@ class SPMDWorker:
                 frames = await resolver.resolve(
                     frames, placement_provider=self._placement_coordinator
                 )
+            monitor = getattr(self, "_monitor", None)
+            accumulator = monitor.hot_path_accumulator if monitor is not None else None
+            receive = (
+                accumulator.record_transport_receive
+                if accumulator is not None
+                else None
+            )
             watermarks = [
-                await self._admit_transport_frame(frame, recorder) for frame in frames
+                await self._admit_transport_frame(frame, recorder, receive)
+                for frame in frames
             ]
             return tuple(watermarks)
 
     async def _admit_transport_frame(
-        self, envelope: TransportFrameEnvelope, profiler_recorder: Any | None
+        self,
+        envelope: TransportFrameEnvelope,
+        profiler_recorder: Any | None,
+        on_payload_bytes: Callable[[int], None] | None = None,
     ) -> int:
         header = envelope.header
         payload_iovs = materialize_deferred_segments(tuple(envelope.payload_segments))
@@ -1892,7 +1922,7 @@ class SPMDWorker:
             raise TypeError(
                 f"header must be TransportFrameHeader, got {type(header).__name__}."
             )
-        frame = header.to_frame(payload_iovs)
+        frame = header.to_frame(payload_iovs, on_payload_bytes=on_payload_bytes)
         sender_spmd_code = int(frame.frame_i32[FRAME_SENDER_SPMD_CODE])
         step = int(frame.frame_i32[FRAME_STEP])
         entry_count = int(frame.frame_i32[FRAME_ENTRY_COUNT])
@@ -3065,8 +3095,10 @@ class SPMDWorker:
                 self._record_failure(error, phase="SCHEDULER")
                 break
 
-    async def stop(self) -> None:
+    async def stop(self) -> WorkerTelemetryDigest | None:
         await self._execution_lifecycle.close(self._shutdown)
+        monitor = getattr(self, "_monitor", None)
+        return monitor.latest_digest if monitor is not None else None
 
     async def _shutdown(self) -> None:
         self._fence_state = ExecutionFenceState.CLOSING
@@ -3142,10 +3174,16 @@ class SPMDWorker:
         if hasattr(self, "_send_tasks"):
             self._send_tasks.clear()
         self._background_tasks.clear()
-        user_shutdown_results = await asyncio.gather(
+        shutdown_coros: list[Any] = [
             self._shutdown_checkpoint_coordinator(),
             self._shutdown_local_operator_instances(),
             self._local_step_plan_executor.user_callable_executor.shutdown(),
+        ]
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None and monitor.enabled:
+            shutdown_coros.append(monitor.stop(self._monitor_state))
+        user_shutdown_results = await asyncio.gather(
+            *shutdown_coros,
             return_exceptions=True,
         )
         shutdown_errors.extend(
@@ -3533,6 +3571,9 @@ class SPMDWorker:
                 f"Operator {op_name!r} has no installed local step plan."
             ) from exc
         context = LocalStepContext(op_name=op_name, step=step)
+        monitor = getattr(self, "_monitor", None)
+        mon_acc = monitor.hot_path_accumulator if monitor is not None else None
+        t0_ns = time.perf_counter_ns() if mon_acc is not None else 0
         try:
             result = await self._local_step_plan_executor.execute(
                 plan, self._local_node_registry, context
@@ -3540,6 +3581,8 @@ class SPMDWorker:
         except BaseException:
             self._record_execution_phase("local_plan.error", op_name=op_name, step=step)
             raise
+        if mon_acc is not None:
+            mon_acc.record_step_duration((time.perf_counter_ns() - t0_ns) / 1_000_000.0)
         self._record_execution_phase("local_plan.end", op_name=op_name, step=step)
         return result
 
@@ -3547,6 +3590,9 @@ class SPMDWorker:
         recorder = (
             self._profiler_runtime.recorder if self._profiler_runtime.enabled else None
         )
+        monitor = getattr(self, "_monitor", None)
+        mon_acc = monitor.hot_path_accumulator if monitor is not None else None
+        t0_ns = time.perf_counter_ns() if mon_acc is not None else 0
 
         def prepare_save():
             if self._should_prepare_inputs_on_ready(op_name):
@@ -3558,13 +3604,19 @@ class SPMDWorker:
             return self._execute_operator_prepare_input(op_name, step)
 
         if recorder is None:
-            return await prepare_save()
-        async with recorder.local_step_node(
-            spec=LOCAL_STEP_WAIT_INPUTS,
-            op_name=op_name,
-            step=step,
-        ):
-            return await prepare_save()
+            result = await prepare_save()
+        else:
+            async with recorder.local_step_node(
+                spec=LOCAL_STEP_WAIT_INPUTS,
+                op_name=op_name,
+                step=step,
+            ):
+                result = await prepare_save()
+        if mon_acc is not None:
+            mon_acc.record_wait_inputs_ms(
+                (time.perf_counter_ns() - t0_ns) / 1_000_000.0
+            )
+        return result
 
     async def _local_plan_call_user(
         self, op_name: str, step: int, input_data: Any
@@ -3584,6 +3636,9 @@ class SPMDWorker:
         recorder = (
             self._profiler_runtime.recorder if self._profiler_runtime.enabled else None
         )
+        monitor = getattr(self, "_monitor", None)
+        mon_acc = monitor.hot_path_accumulator if monitor is not None else None
+        t0_ns = time.perf_counter_ns() if mon_acc is not None else 0
         try:
             async with (
                 recorder.local_step_node(
@@ -3611,6 +3666,8 @@ class SPMDWorker:
                 "operator.invocation.error", op_name=op_name, step=step
             )
             raise
+        if mon_acc is not None:
+            mon_acc.record_call_user_ms((time.perf_counter_ns() - t0_ns) / 1_000_000.0)
         self._record_execution_phase(
             "operator.invocation.end", op_name=op_name, step=step
         )
@@ -4047,6 +4104,9 @@ class SPMDWorker:
         recorder = (
             self._profiler_runtime.recorder if self._profiler_runtime.enabled else None
         )
+        monitor = getattr(self, "_monitor", None)
+        mon_acc = monitor.hot_path_accumulator if monitor is not None else None
+        t0_ns = time.perf_counter_ns() if mon_acc is not None else 0
         step_transfer_cache = self._step_transfer_cache_from_prepared_input(
             op_name,
             step,
@@ -4063,23 +4123,27 @@ class SPMDWorker:
                 op_name, step, op_result, step_transfer_cache
             )
             self._commit_allocation_handoffs(handoffs, step)
-            return token
-        source_spmd_code = self._require_local_spmd_code()
-        async with recorder.local_step_node(
-            spec=LOCAL_STEP_SEND_OUTPUT,
-            op_name=op_name,
-            step=step,
-            source_spmd_code=source_spmd_code,
-            source_rank=self.rank,
-        ):
-            token = self._register_local_send(
-                op_name,
-                step,
-                op_result,
-                step_transfer_cache,
+        else:
+            source_spmd_code = self._require_local_spmd_code()
+            async with recorder.local_step_node(
+                spec=LOCAL_STEP_SEND_OUTPUT,
+                op_name=op_name,
+                step=step,
+                source_spmd_code=source_spmd_code,
+                source_rank=self.rank,
+            ):
+                token = self._register_local_send(
+                    op_name,
+                    step,
+                    op_result,
+                    step_transfer_cache,
+                )
+                self._commit_allocation_handoffs(handoffs, step)
+        if mon_acc is not None:
+            mon_acc.record_send_output_ms(
+                (time.perf_counter_ns() - t0_ns) / 1_000_000.0
             )
-            self._commit_allocation_handoffs(handoffs, step)
-            return token
+        return token
 
     def _register_coherence_alias_dependencies(
         self,
@@ -4411,18 +4475,25 @@ class SPMDWorker:
         recorder = (
             self._profiler_runtime.recorder if self._profiler_runtime.enabled else None
         )
+        monitor = getattr(self, "_monitor", None)
+        mon_acc = monitor.hot_path_accumulator if monitor is not None else None
+        t0_ns = time.perf_counter_ns() if mon_acc is not None else 0
         if recorder is None:
-            return await self._commit_local_plan_result(
+            result = await self._commit_local_plan_result(
                 op_name,
                 step,
                 send_token.result,
             )
-        async with recorder.local_step_node(
-            spec=LOCAL_STEP_COMMIT, op_name=op_name, step=step
-        ):
-            return await self._commit_local_plan_result(
-                op_name, step, send_token.result
-            )
+        else:
+            async with recorder.local_step_node(
+                spec=LOCAL_STEP_COMMIT, op_name=op_name, step=step
+            ):
+                result = await self._commit_local_plan_result(
+                    op_name, step, send_token.result
+                )
+        if mon_acc is not None:
+            mon_acc.record_commit_ms((time.perf_counter_ns() - t0_ns) / 1_000_000.0)
+        return result
 
     async def _local_plan_await_send(
         self, send_token: LocalSendToken
@@ -4430,20 +4501,25 @@ class SPMDWorker:
         recorder = (
             self._profiler_runtime.recorder if self._profiler_runtime.enabled else None
         )
+        monitor = getattr(self, "_monitor", None)
+        mon_acc = monitor.hot_path_accumulator if monitor is not None else None
+        t0_ns = time.perf_counter_ns() if mon_acc is not None else 0
         if recorder is None:
             await self._await_send_registration(send_token)
             self._observe_local_send_registration(send_token)
-            return send_token
-        source_spmd_code = self._require_local_spmd_code()
-        async with recorder.local_step_node(
-            spec=LOCAL_STEP_AWAIT_SEND,
-            op_name=send_token.op_name,
-            step=send_token.step,
-            source_spmd_code=source_spmd_code,
-            source_rank=self.rank,
-        ):
-            await self._await_send_registration(send_token)
-            self._observe_local_send_registration(send_token)
+        else:
+            source_spmd_code = self._require_local_spmd_code()
+            async with recorder.local_step_node(
+                spec=LOCAL_STEP_AWAIT_SEND,
+                op_name=send_token.op_name,
+                step=send_token.step,
+                source_spmd_code=source_spmd_code,
+                source_rank=self.rank,
+            ):
+                await self._await_send_registration(send_token)
+                self._observe_local_send_registration(send_token)
+        if mon_acc is not None:
+            mon_acc.record_await_send_ms((time.perf_counter_ns() - t0_ns) / 1_000_000.0)
         return send_token
 
     async def _await_send_registration(
@@ -4696,23 +4772,46 @@ class SPMDWorker:
         if source_work_items is not None:
             source_kwargs["source_work_items"] = source_work_items
 
+        monitor = getattr(self, "_monitor", None)
+        metrics_handle = (
+            monitor.user_handle(op_name, step) if monitor is not None else None
+        )
+
         def execute_regular_operator() -> Any:
-            return self.op_manager.execute(
-                op_name,
-                step,
-                *operator_args,
-                **source_kwargs,
-                **operator_kwargs,
-            )
+            if metrics_handle is None:
+                return self.op_manager.execute(
+                    op_name,
+                    step,
+                    *operator_args,
+                    **source_kwargs,
+                    **operator_kwargs,
+                )
+            with bind_user_metrics(metrics_handle):
+                return self.op_manager.execute(
+                    op_name,
+                    step,
+                    *operator_args,
+                    **source_kwargs,
+                    **operator_kwargs,
+                )
 
         async def execute_coroutine_operator() -> Any:
-            return await self.op_manager.execute_async(
-                op_name,
-                step,
-                *operator_args,
-                **source_kwargs,
-                **operator_kwargs,
-            )
+            if metrics_handle is None:
+                return await self.op_manager.execute_async(
+                    op_name,
+                    step,
+                    *operator_args,
+                    **source_kwargs,
+                    **operator_kwargs,
+                )
+            with bind_user_metrics(metrics_handle):
+                return await self.op_manager.execute_async(
+                    op_name,
+                    step,
+                    *operator_args,
+                    **source_kwargs,
+                    **operator_kwargs,
+                )
 
         return UserCallableSpec(
             callable_id=compiled_operator.key.op_id,
@@ -5169,6 +5268,7 @@ class SPMDWorker:
             if coordinator is not None
             else None
         )
+        monitor = getattr(self, "_monitor", None)
         return assemble_tensor_sync(
             op_name=op_name,
             transfer_code=transfer_code,
@@ -5180,6 +5280,9 @@ class SPMDWorker:
             op_manager=self.op_manager,
             profiler_recorder=self._active_profiler_recorder(),
             placement_sink=placement_sink,
+            monitor_accumulator=(
+                monitor.detailed_accumulator if monitor is not None else None
+            ),
         )
 
     def _compiled_assemble_plan(
@@ -5837,6 +5940,14 @@ class SPMDWorker:
         if self._heartbeat_running:
             return
 
+        monitor = getattr(self, "_monitor", None)
+        if monitor is not None and monitor.enabled:
+            monitor.start()
+            monitor.start_sampling(
+                self._heartbeat_interval,
+                self._monitor_state,
+                lambda error: self._record_failure(error, phase="MONITOR"),
+            )
         self._heartbeat_running = True
         self._heartbeat_task = asyncio.get_event_loop().create_task(
             self._heartbeat_loop()
@@ -6023,6 +6134,47 @@ class SPMDWorker:
             "stall_reason": stall_reason,
         }
 
+    def _monitor_state(self) -> WorkerSample:
+        gauges: dict[str, Any] = {}
+        if self._monitor.hot_path_accumulator is not None:
+            coordinator = self._placement_coordinator
+            gauges.update(
+                active_sinks=coordinator.active_sink_count
+                if coordinator is not None
+                else 0,
+                mailbox_active_barriers=self._mailbox.active_barrier_count,
+                mailbox_buffered_shards=self._mailbox.buffered_shard_count,
+                coherence_inflight_publications=self._coherence_batch_retire_runtime.inflight_publication_count,
+                coherence_active_leases=self._coherence_directory.active_lease_count,
+            )
+        if self._monitor.detailed_accumulator is not None:
+            caches = [
+                ctx.compiled_plan.frame_template_cache.drain_stats()
+                for ctx in self._operator_send_context_cache.values()
+            ]
+            if caches:
+                gauges["template_cache_delta"] = tuple(
+                    map(sum, zip(*caches, strict=True))
+                )
+        return WorkerSample(
+            completed_steps_total=sum(self._completed_step_count.values()),
+            execution_queue_depth=sum(
+                q.qsize() for q in self._execution_queues.values()
+            ),
+            pending_plan_tasks=len(self._plan_tasks),
+            pending_send_tasks=len(self._send_tasks),
+            pending_input_prepare_tasks=self._input_prepare_runtime.pending_count(),
+            pending_credit_steps=sum(map(len, self._pending_credit_steps.values())),
+            pending_phase_order_steps=sum(
+                map(len, self._pending_phase_order_steps.values())
+            ),
+            pending_async_lag_steps=sum(
+                map(len, self._pending_async_lag_steps.values())
+            ),
+            backend=get_backend(),
+            **gauges,
+        )
+
     async def _send_heartbeat(self) -> None:
         """Send heartbeat to driver."""
         if self._driver_handle is None:
@@ -6078,6 +6230,7 @@ class SPMDWorker:
         execution_phase_age_s = cast(float, diagnostics["execution_phase_age_s"])
         execution_activity_age_s = cast(float, diagnostics["execution_activity_age_s"])
         committed_progress_age_s = cast(float, diagnostics["committed_progress_age_s"])
+        monitor = getattr(self, "_monitor", None)
         heartbeat = WorkerHeartbeat(
             rank=self.rank,
             timestamp=time.time(),
@@ -6100,6 +6253,7 @@ class SPMDWorker:
             execution_wait_state=ExecutionWaitState(
                 diagnostics["execution_wait_state"]
             ),
+            monitor_digest=monitor.latest_digest if monitor is not None else None,
         )
 
         try:

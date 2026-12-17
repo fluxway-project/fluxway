@@ -20,6 +20,7 @@ from typing import Any
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 from fluxway.common.types import SPMDConfig
+from fluxway.monitoring.schema import SpmdTelemetryDetail
 from fluxway.common.core.logging import get_logger
 from fluxway.placement import SPMDWorkerGroup
 from fluxway.placement.worker_group import ray_actor_options
@@ -209,7 +210,7 @@ class SPMDManager:  # pyright: ignore[reportRedeclaration]
         spmd_id: str,
         save_checkpoint: bool = True,
         release_driver_handle: bool = True,
-    ) -> None:
+    ) -> SpmdTelemetryDetail | None:
         """
         Stop an SPMD instance.
 
@@ -232,7 +233,7 @@ class SPMDManager:  # pyright: ignore[reportRedeclaration]
 
         try:
             # Stop the driver and wait for its worker shutdown path.
-            await handle.call_driver("stop", save_checkpoint)
+            return await handle.call_driver("stop", save_checkpoint)
         finally:
             if release_driver_handle:
                 handle.set_driver_handle(None)

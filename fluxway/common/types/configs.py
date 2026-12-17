@@ -33,16 +33,6 @@ class SPMDState(FluxwayBaseSchema):
     # TODO: Add optimizer state reference
 
 
-class WorkerTelemetry(FluxwayBaseSchema):
-    """Telemetry data from a single worker."""
-
-    worker_id: str = ""
-    # TODO: Add GPU utilization
-    # TODO: Add memory usage
-    # TODO: Add network I/O statistics
-    # TODO: Add heartbeat timestamp
-
-
 # =============================================================================
 # Handle Types (Section 3.2.1, 6.1)
 # =============================================================================
@@ -286,6 +276,7 @@ class WorkerHeartbeat(_FailureHeartbeat[WorkerStatus]):
     execution_activity_age_s: float = 0.0
     committed_progress_age_s: float = 0.0
     execution_wait_state: ExecutionWaitState = ExecutionWaitState.IDLE
+    monitor_digest: Any = None
 
 
 class DriverHeartbeat(_FailureHeartbeat[DriverStatus]):
@@ -299,6 +290,7 @@ class DriverHeartbeat(_FailureHeartbeat[DriverStatus]):
     healthy_num_workers: int = 0
     workers_ready: bool = False  # All workers have reported heartbeat
     topology_ready: bool = False
+    monitor_summary: Any = None
 
 
 class FlowControlState(FluxwayBaseSchema):

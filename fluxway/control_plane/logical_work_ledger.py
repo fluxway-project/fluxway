@@ -176,6 +176,7 @@ class PreparedLogicalWorkPublication:
     epoch: LogicalWorkEpoch
     additions: tuple[tuple[tuple[int, CompiledSegment], SourceWorkItem], ...]
     generation: int
+    descriptor_bytes: int
 
 
 class LogicalWorkLedger:
@@ -185,6 +186,7 @@ class LogicalWorkLedger:
         self._epochs: dict[int, LogicalWorkEpoch] = {}
         self._bindings: dict[tuple[int, CompiledSegment], SourceWorkItem] = {}
         self._leased: set[tuple[int, CompiledSegment]] = set()
+        self._descriptor_bytes: dict[int, int] = {}
         self._leases: dict[str, SourceWorkLease] = {}
         self._acknowledged: dict[str, SourceWorkAcknowledgement] = {}
         self._remaining: dict[int, int] = {}
@@ -194,6 +196,14 @@ class LogicalWorkLedger:
         self._lock = asyncio.Lock()
         self._checkpoint_transactions = PreparedStateStore[dict[str, Any]]()
         self._publication_generation = 0
+
+    @property
+    def inflight_lease_count(self) -> int:
+        return len(self._leases) - len(self._acknowledged)
+
+    @property
+    def descriptor_bytes(self) -> int:
+        return sum(self._descriptor_bytes.values())
 
     @property
     def committed_cut(self) -> int:
@@ -209,7 +219,11 @@ class LogicalWorkLedger:
         changed.set()
 
     def _prepare_publication(
-        self, epoch: LogicalWorkEpoch, bindings: Sequence[WorkerLayoutDescriptor]
+        self,
+        epoch: LogicalWorkEpoch,
+        bindings: Sequence[WorkerLayoutDescriptor],
+        *,
+        descriptor_bytes: int | None = None,
     ) -> PreparedLogicalWorkPublication:
         if not isinstance(epoch, LogicalWorkEpoch):
             raise TypeError("logical work publication requires LogicalWorkEpoch")
@@ -220,6 +234,8 @@ class LogicalWorkLedger:
             raise TypeError("logical work publication requires worker layouts")
         if len({value.worker_id for value in values}) != len(values):
             raise ValueError("logical work publication has duplicate workers")
+        if descriptor_bytes is None:
+            descriptor_bytes = sum(len(value.encode().encoded) for value in values)
         assignments = {value.key: value for value in epoch.assignments}
         coverage: dict[SourceWorkKey, list[CompiledSegment]] = defaultdict(list)
         additions: dict[tuple[int, CompiledSegment], SourceWorkItem] = {}
@@ -294,7 +310,10 @@ class LogicalWorkLedger:
             if prior != epoch or existing != additions:
                 raise ValueError("logical epoch conflicts with prior publication")
             return PreparedLogicalWorkPublication(
-                epoch, tuple(additions.items()), self._publication_generation
+                epoch,
+                tuple(additions.items()),
+                self._publication_generation,
+                descriptor_bytes,
             )
         previous = self._epochs[max(self._epochs)] if self._epochs else None
         expected_epoch = 0 if previous is None else previous.epoch + 1
@@ -304,7 +323,10 @@ class LogicalWorkLedger:
         if previous is not None and previous.terminal:
             raise ValueError("cannot publish after a terminal epoch")
         return PreparedLogicalWorkPublication(
-            epoch, tuple(additions.items()), self._publication_generation
+            epoch,
+            tuple(additions.items()),
+            self._publication_generation,
+            descriptor_bytes,
         )
 
     def _apply_publication(self, prepared: PreparedLogicalWorkPublication) -> None:
@@ -314,6 +336,7 @@ class LogicalWorkLedger:
             return
         additions = dict(prepared.additions)
         self._epochs[prepared.epoch.epoch] = prepared.epoch
+        self._descriptor_bytes[prepared.epoch.epoch] = prepared.descriptor_bytes
         self._bindings.update(additions)
         for item in additions.values():
             self._remaining[item.key.step] = self._remaining.get(item.key.step, 0) + 1
@@ -321,10 +344,16 @@ class LogicalWorkLedger:
         self._notify_changed()
 
     def prepare_publication(
-        self, epoch: LogicalWorkEpoch, bindings: Sequence[WorkerLayoutDescriptor]
+        self,
+        epoch: LogicalWorkEpoch,
+        bindings: Sequence[WorkerLayoutDescriptor],
+        *,
+        descriptor_bytes: int | None = None,
     ) -> PreparedLogicalWorkPublication:
         """Validate a complete epoch without mutating ledger state."""
-        return self._prepare_publication(epoch, bindings)
+        return self._prepare_publication(
+            epoch, bindings, descriptor_bytes=descriptor_bytes
+        )
 
     def apply_publication(self, prepared: PreparedLogicalWorkPublication) -> None:
         if not isinstance(prepared, PreparedLogicalWorkPublication):
@@ -478,6 +507,7 @@ class LogicalWorkLedger:
             return
         for epoch_id in removable:
             self._epochs.pop(epoch_id)
+            self._descriptor_bytes.pop(epoch_id)
         removable_ids = set(removable)
         self._bindings = {
             key: value
@@ -533,6 +563,7 @@ class LogicalWorkLedger:
             raise ValueError("source checkpoint fields do not match")
         cut = _count(state["committed_cut"], "source restore cut")
         self._epochs.clear()
+        self._descriptor_bytes.clear()
         self._bindings.clear()
         self._remaining.clear()
         self._leases.clear()

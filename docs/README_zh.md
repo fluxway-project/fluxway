@@ -35,6 +35,7 @@ python -m pip install fluxway
 | 工作进程算子 | [worker_process_operators_zh.md](worker_process_operators_zh.md) | [worker_process_operators.md](worker_process_operators.md) |
 | 图可视化 | [graph_visualization_zh.md](graph_visualization_zh.md) | [graph_visualization.md](graph_visualization.md) |
 | 用户性能分析 | [user_profiler_zh.md](user_profiler_zh.md) | [user_profiler.md](user_profiler.md) |
+| 监控与可观测性 | [monitoring_zh.md](monitoring_zh.md) | [monitoring.md](monitoring.md) |
 | 版本发布 | [releasing_zh.md](releasing_zh.md) | [releasing.md](releasing.md) |
 
 如何启动、观察和停止计算图，见[执行生命周期](execution_lifecycle_zh.md)。添加恢复能力前先读[检查点与恢复](checkpoint_zh.md)。编写数据源适配器还需遵守[来源协调](source_coordination_zh.md)和[来源任务协议](source_spmd_formal_protocol_zh.md)。

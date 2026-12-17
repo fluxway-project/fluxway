@@ -45,6 +45,7 @@ class CoherenceDirectory:
 
     def __init__(self) -> None:
         self._entries: dict[CoherenceInstance, CoherenceEntryState] = {}
+        self._local_grants = 0
         self._next_grant_id = 1
         self._next_request_id = 1
         self._pending_requests: dict[int, _PendingRequest] = {}
@@ -84,6 +85,10 @@ class CoherenceDirectory:
             raise CoherenceStateTransitionError(
                 "pending event and grant factory mappings do not cover the same kinds."
             )
+
+    @property
+    def active_lease_count(self) -> int:
+        return self._local_grants + len(self._active_delivery_receipts)
 
     def _evaluate_transition(
         self,
@@ -603,6 +608,7 @@ class CoherenceDirectory:
         self._active_delivery_receipts.clear()
         self._parent_return_transactions.clear()
         self._entries.clear()
+        self._local_grants = 0
         self._signal_progress()
 
     def request_read(
@@ -850,6 +856,7 @@ class CoherenceDirectory:
         self.require_local_handoff(old, new, execution)
         new_entry = self.admit(new)
         old_entry = self._require_current(old.subject, old.epoch)
+        self._local_grants -= 1
         old_entry.local_writer = None
         old_entry.local_writer_grant_id = None
         old_entry.state = CoherenceState.INVALID
@@ -1016,6 +1023,7 @@ class CoherenceDirectory:
             raise CoherenceStateTransitionError(result.message)
 
         result.commit(entry, context)
+        self._local_grants -= 1
 
     def accept_parent_ownership(self, key: CoherenceSubject, epoch: int) -> None:
         entry = self._require_current(key, epoch)
@@ -1110,6 +1118,7 @@ class CoherenceDirectory:
                 entry.state = CoherenceState.EXCLUSIVE
         else:
             raise CoherenceStateTransitionError(f"unsupported grant kind={token.kind}.")
+        self._local_grants -= 1
         self._wake_pending(entry, token.key)
 
     def _pending(
@@ -1336,6 +1345,7 @@ class CoherenceDirectory:
         grant_id = self._next_grant_id
         self._next_grant_id += 1
         entry.local_read_grants.add(grant_id)
+        self._local_grants += 1
         entry.local_reader_count += 1
         return GrantToken(
             key,
@@ -1355,6 +1365,7 @@ class CoherenceDirectory:
         grant_id = self._next_grant_id
         self._next_grant_id += 1
         entry.local_writer = execution
+        self._local_grants += 1
         entry.local_writer_grant_id = grant_id
         entry.state = CoherenceState.MODIFIED
         return GrantToken(

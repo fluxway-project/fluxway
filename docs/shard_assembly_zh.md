@@ -3,12 +3,12 @@
 [英文版](shard_assembly.md)
 
 接收端装配层将同一 `(op_name, transfer_code, step)` 下的入站分片合并为可供算子执行的单一
-`TransportTensor`。零依赖 Layer-0 分片载荷原语（`TransportShardBase`、`unwrap_payload`、
-`slice_leading_valid`、`extract_origin_descriptor`）位于 `fluxway.spmd_runtime.worker.shard_primitives`，
-由 `WorkerMailbox` 与 `assembly/shard_ops.py` 共享且不产生反向依赖；分层包
-`fluxway.spmd_runtime.worker.assembly`（`buffer_domain.py`、`shard_ops.py`、`sinks.py`、
-`coordinator.py`、`strategies.py`）统一承担跨生产者元数据共识校验、基于 `dlpack.py`/`dtype.py`
-的可变暂存缓冲域（支持 `bfloat16`/`float8_*` 零拷贝与 JAX 后端）、多态 `PlacementSink` 直接落地及步进装配。
+`TransportTensor`。公共分片载荷工具（`TransportShardBase`、`unwrap_payload`、
+`slice_leading_valid`、`extract_origin_descriptor`）放在 `fluxway.spmd_runtime.worker.shard_primitives` 中，
+供 `WorkerMailbox` 与 `assembly/shard_ops.py` 共用；`fluxway.spmd_runtime.worker.assembly` 包
+（`buffer_domain.py`、`shard_ops.py`、`sinks.py`、`coordinator.py`、`strategies.py`）负责
+跨生产者元数据共识校验、基于 `dlpack.py`/`dtype.py` 的可变暂存缓冲（支持 `bfloat16`/`float8_*` 零拷贝与 JAX 后端）、
+`PlacementSink` 直接落地以及步进装配。
 发送端路由几何见[传输计划](transfer_planning_zh.md)，
 传输载体、邮箱准入与载荷生命周期见[数据面运行时](dataplane_runtime_zh.md)。
 
@@ -59,7 +59,7 @@ flowchart TD
     Assemble -->|动态布局| DynAsm["assemble_to_dynamic<br/>Eager 多分片: fused_sorted_gather_to_dynamic<br/>静态图 JAX: _jit_sort_fused"]
 ```
 
-| 装配路径 | 执行组件 | 搬运与峰值内存特征 | 关键护栏 |
+| 装配路径 | 执行组件 | 搬运与峰值内存特征 | 关键约束 |
 | --- | --- | --- | --- |
 | 静态 → 静态规范 `ChunkPartition`（M:N） | `ContiguousSliceSink` + `TargetPlacementCoordinator` | Axon RNDV / Ray RDT NIXL 预留目标切片后直接落盘（`0` 次装配拷贝）；多发送方缓存载体到包即直拷入目标切片并立即释放分片；无预留的单发送方保持 0-copy `wrap_shard_for_operator` | 仅限纯 dim-0 `ChunkPartition`、`source_layout.replica_size == 1`、非不规则张量、未置位 `LAYOUT_FLAG_NON_CANONICAL_PLACEMENT`；预留要求 `valid_count` 与 `payload_shape` 精确匹配切片；`finalize()` 校验写入总行数严格等于目标分片长度 |
 | 动态 → 静态槽位寻址散射 | `IndexedScatterSink` | 邮箱流式入队与同步 `assemble_dynamic_to_static` 共用唯一实现；逐片原地散射并立即释放分片，消除中间全量 `cat(values)` | 写前校验非路由维度、索引长度、`receipt` 实体数与 `dtype`；`PhysicalLayout.project_global_to_local` 强制校验全局域 `[0, dim_size)`；1 字节/槽位占用位图与分片内查重拒绝重复目标槽位 |
@@ -69,7 +69,7 @@ flowchart TD
 
 `TargetPlacementCoordinator` 实现 `TargetPlacementProvider`，按 `transfer_code` 编译并缓存落地规约：
 
-- **几何单点真相**：`PhysicalLayout.resolve_contiguous_target_slice()` 基于 `chunk_bounds` 计算纯 dim-0
+- **统一切片几何计算**：`PhysicalLayout.resolve_contiguous_target_slice()` 基于 `chunk_bounds` 计算纯 dim-0
   `ChunkPartition` 源/目标布局的交集 `[max(s_start, d_start), min(s_end, d_end))`（要求 `source_layout.replica_size == 1`），
   返回包含 `[local_start, local_end)`、`target_shape` 与 `slice_shape` 的 `ContiguousTargetSlice`。
 - **预接收零拷贝钩子**：
@@ -165,6 +165,6 @@ with use_backend("numba_cpu"):
 - 预接收预留要求 `valid_count == target_slice.length` 且 `payload_shape == target_slice.slice_shape`，
   防止容量分桶填充帧越界覆盖相邻切片。
 - 周期性触发算子同时跳过预接收预留与内联写入器提交，避免虚拟步号冲突；活跃写入器由 `WorkerMailbox.clear_step()` 与 `clear_all()` 回收。
-- `PlacementSink` 通过封闭多态 OCP 契约（`from_spec`、`absorb_frame_entry`、`reserve_slice`、`should_offload_payload`、`should_fallback_on_non_tensor`、`release_reservation`、`matches_plan` 与 `finalize_assembled`，无 `**kwargs` 且无枚举/绑定表中间层）直接解耦协调器、邮箱与装配分发；可变暂存缓冲分配（`allocate_mutable_buffer`、`normalize_backend_family`）下沉至 Layer-0 `fluxway.common.tensor.backend.base`，在装配层与 Axon RNDV 内存策略之间单一事实来源共享；`IndexedScatterSink` 将坐标投影、片内查重与互斥槽位散射移至短临界区外无锁并行执行；`assemble_tensor_sync` 遇到不匹配的写入器实例时立即抛出 `TypeError`（禁止静默丢弃）。
+- `PlacementSink` 定义了统一的写入器接口（`from_spec`、`absorb_frame_entry`、`reserve_slice`、`should_offload_payload`、`should_fallback_on_non_tensor`、`release_reservation`、`matches_plan` 与 `finalize_assembled`），由各具体子类各自负责校验、入槽与最终拼装；可变暂存缓冲分配工具（`allocate_mutable_buffer`、`normalize_backend_family`）放在 `fluxway.common.tensor.backend.base` 中，供装配层与 Axon RNDV 内存策略共用；`IndexedScatterSink` 只在占用位图标记的极短区间加锁，坐标投影、片内查重与互斥槽位写入并行执行；`assemble_tensor_sync` 遇到不匹配的写入器实例时直接抛出 `TypeError`。
 - 动态 `StepBarrier` 的预期计数绑定仅在卸载入槽成功后事务性提交。
 - 本地指针一致性校验仅确认接收端缓冲复用，不代表已测得跨节点 RDMA 吞吐、显存带宽或集群零拷贝性能。

@@ -141,6 +141,7 @@ class TargetPlacementCoordinator:
         "_spec_cache",
         "_sinks",
         "_fallback_keys",
+        "_monitor_accumulator",
     )
 
     def __init__(
@@ -153,6 +154,7 @@ class TargetPlacementCoordinator:
         spmd_id_by_code: Mapping[int, str] | Callable[[int], str | None],
         compile_plan_fn: Callable[[str, int], CompiledAssemblePlan],
         is_periodic_op_fn: Callable[[str], bool] | None = None,
+        monitor_accumulator: Any | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._worker_rank = worker_rank
@@ -171,11 +173,11 @@ class TargetPlacementCoordinator:
         self._spec_cache: dict[int, _CompiledTransferPlacementSpec] = {}
         self._sinks: dict[tuple[str, int, int], PlacementSink] = {}
         self._fallback_keys: set[tuple[str, int, int]] = set()
+        self._monitor_accumulator = monitor_accumulator
 
     @property
     def active_sink_count(self) -> int:
-        with self._lock:
-            return len(self._sinks)
+        return len(self._sinks)
 
     def _get_spec(self, transfer_code: int) -> _CompiledTransferPlacementSpec | None:
         with self._lock:
@@ -442,6 +444,10 @@ class TargetPlacementCoordinator:
                     and is_non_canonical_or_ragged(meta_state, global_shape)
                 ):
                     self._fallback_keys.add(sink_key)
+                    if self._monitor_accumulator is not None:
+                        self._monitor_accumulator.record_direct_placement_fallback(
+                            "non_canonical_or_ragged"
+                        )
                     return FrameIngestOutcome(handled=False)
                 sink = sink_cls.from_spec(
                     spec,
@@ -463,6 +469,11 @@ class TargetPlacementCoordinator:
             compact_params=compact_params,
         )
         if absorbed:
+            if self._monitor_accumulator is not None:
+                self._monitor_accumulator.record_direct_placement_hit(
+                    indexed=(sink_cls is IndexedScatterSink),
+                    absorbed_rows=valid_counts[0] if valid_counts else 0,
+                )
             return FrameIngestOutcome(
                 handled=True, absorbed_rows=valid_counts[0], sink=sink
             )
@@ -470,6 +481,10 @@ class TargetPlacementCoordinator:
         with self._lock:
             self._sinks.pop(sink_key, None)
             self._fallback_keys.add(sink_key)
+        if self._monitor_accumulator is not None:
+            self._monitor_accumulator.record_direct_placement_fallback(
+                "absorb_rejected"
+            )
         fallback_shards = sink.drain_to_shard_views()
         return FrameIngestOutcome(handled=False, fallback_shards=fallback_shards)
 
