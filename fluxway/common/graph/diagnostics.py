@@ -45,7 +45,7 @@ class GraphCompileDiagnostic:
     warning_cls: type[FluxwayGraphWarning]
 
 
-type GraphDiagnosticRule = Callable[[SPMDGraphView], tuple[GraphCompileDiagnostic, ...]]
+GraphDiagnosticRule = Callable[["SPMDGraphView"], tuple[GraphCompileDiagnostic, ...]]
 
 
 def _format_exclusive_lock_label(lock_key: str) -> str:

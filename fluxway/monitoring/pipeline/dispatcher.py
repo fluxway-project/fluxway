@@ -68,7 +68,7 @@ class AsyncBatchDispatcher[T]:
         self._reported_drops = 0
         self._inflight = 0
         self._export_errors = 0
-        self._fatal_error: BaseException | None = None
+        self._fatal_error: MonitorExportError | None = None
         self._last_error_log_ts = 0.0
 
     @property
@@ -114,8 +114,9 @@ class AsyncBatchDispatcher[T]:
         with self._guard:
             if not self._exporters or self._closed:
                 return False
-            if self._fatal_error is not None:
-                raise self._fatal_error
+            fatal_error = self._fatal_error
+            if fatal_error is not None:
+                raise fatal_error
             full = len(self._queue) == self._capacity
             if full:
                 self._dropped_records += 1
@@ -145,8 +146,9 @@ class AsyncBatchDispatcher[T]:
 
     async def _drain(self) -> None:
         async with self._flush_lock:
-            if self._fatal_error is not None:
-                raise self._fatal_error
+            fatal_error = self._fatal_error
+            if fatal_error is not None:
+                raise fatal_error
             if self._reported_drops != self._dropped_records:
                 self._reported_drops = self._dropped_records
                 self._log_throttled_error(
@@ -191,10 +193,11 @@ class AsyncBatchDispatcher[T]:
     def _record_error(self, exporter: BatchConsumer[T], exc: Exception) -> None:
         self._export_errors += 1
         if self._overflow_policy is OverflowPolicy.FAIL_FAST:
-            self._fatal_error = MonitorExportError(
+            fatal_error = MonitorExportError(
                 f"Batch exporter {exporter.name!r} failed on {self._source}: {exc}"
             )
-            raise self._fatal_error from exc
+            self._fatal_error = fatal_error
+            raise fatal_error from exc
         self._log_throttled_error(
             "Batch exporter %r failed on %s (export_errors=%d): %r",
             exporter.name,

@@ -1700,36 +1700,32 @@ class WorkerMailbox:
             expected_counts = self._expected_transfer_counts.get(op_name, {})
             barrier = self._get_barrier(op_name, step)
             state = self._states.get(op_name, {}).get(step)
-            transfer_codes = set(expected_counts)
-            if state:
-                transfer_codes |= set(state.transfer_slots)
+            if state is None:
+                return {}
+            transfer_codes = expected_counts.keys() | state.transfer_slots.keys()
             result: dict[
                 int, dict[tuple[str, int], list[TransportShardView | TransportTensor]]
             ] = {}
             for transfer_code in transfer_codes:
+                slotted = state.transfer_slots.get(transfer_code)
+                if not slotted:
+                    continue
                 target_count = (
                     barrier.transfer_expected_count(transfer_code)
                     if barrier is not None
                     and transfer_code in barrier._transfer_barriers
                     else expected_counts.get(transfer_code, 0)
                 )
-                slotted = state.transfer_slots.get(transfer_code) if state else None
-                absorbed_count = (
-                    state.sink_absorbed_counts.get(transfer_code, 0) if state else 0
+                arrived_count = len(slotted) + state.sink_absorbed_counts.get(
+                    transfer_code, 0
                 )
-                arrived_count = (len(slotted) if slotted else 0) + absorbed_count
-                if slotted and arrived_count >= target_count:
-                    result[transfer_code] = dict(slotted)
-                    continue
-
-                if slotted:
-                    if target_count > 0 and arrived_count < target_count:
-                        raise ValueError(
-                            f"[WorkerMailbox Error] Incomplete tensor shards for "
-                            f"op={op_name} transfer_code={transfer_code} step={step}: "
-                            f"arrived={arrived_count} expected={target_count}."
-                        )
-                    result[transfer_code] = dict(slotted)
+                if target_count > 0 and arrived_count < target_count:
+                    raise ValueError(
+                        f"[WorkerMailbox Error] Incomplete tensor shards for "
+                        f"op={op_name} transfer_code={transfer_code} step={step}: "
+                        f"arrived={arrived_count} expected={target_count}."
+                    )
+                result[transfer_code] = dict(slotted)
             return result
 
     def _get_barrier(self, op_name: str, step: int) -> StepBarrier | None:

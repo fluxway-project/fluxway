@@ -1558,9 +1558,11 @@ async def test_graph_execution_profile_window_and_recording_control(shift_ms):
     assert len((await execution.capture_profiler_trace()).slices) == 4
     await execution.stop_profiler_recording()
     with pytest.raises(ValueError, match="body"):
-        async with execution.profile():
-            raise ValueError("body")
-    assert not await execution.is_profiler_recording_enabled()
+        try:
+            async with execution.profile():
+                raise ValueError("body")
+        finally:
+            assert not await execution.is_profiler_recording_enabled()
 
 
 @pytest.mark.asyncio

@@ -148,9 +148,12 @@ async def test_nested_block_excludes_history_and_deferred_writes():
 
 
 def test_full_buffer_preserves_the_original_exception():
-    with pytest.raises(LookupError, match="business") as error:
+    def run_with_full_buffer() -> None:
         with profile_block(buffer_bytes=RECORD_BYTES):
             raise LookupError("business")
+
+    with pytest.raises(LookupError, match="business") as error:
+        run_with_full_buffer()
     assert any("ProfilerBufferExhausted" in note for note in error.value.__notes__)
 
     with pytest.raises(ProfilerBufferExhausted):

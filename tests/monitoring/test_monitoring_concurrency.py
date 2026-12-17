@@ -275,13 +275,15 @@ async def test_shutdown_timeout_keeps_inflight_sample_alive():
         await release.wait()
         completed.set()
 
-    bus.sample_periodically(60, sample, pytest.fail)
+    fail = Mock()
+    bus.sample_periodically(60, sample, fail)
     await asyncio.wait_for(entered.wait(), 2)
     with pytest.raises(MonitorExportError, match="timed out"):
         await bus.stop()
     release.set()
     await bus.stop()
     assert completed.is_set()
+    fail.assert_not_called()
 
 
 @pytest.mark.asyncio
