@@ -18,10 +18,11 @@ python -m pip install -e '.[jax,torch,profiler,visualization]' --group test --gr
 
 ## Local checks
 
-Run formatting checks and portable CPU tests from the repository root:
+Run formatting, type checks and portable CPU tests from the repository root:
 
 ```bash
 bash scripts/format.sh --check
+pyrefly check --min-severity warn
 JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config
 ```
 

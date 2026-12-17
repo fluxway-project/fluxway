@@ -18,10 +18,11 @@ python -m pip install -e '.[jax,torch,profiler,visualization]' --group test --gr
 
 ## 本地检查
 
-从仓库根目录运行格式检查和可移植 CPU 测试：
+从仓库根目录运行格式检查、类型检查和可移植 CPU 测试：
 
 ```bash
 bash scripts/format.sh --check
+pyrefly check --min-severity warn
 JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config
 ```
 
