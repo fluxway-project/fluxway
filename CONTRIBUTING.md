@@ -6,13 +6,14 @@ This guide covers development setup, local checks, and pull request requirements
 
 ## Development environment
 
-Use Linux and Python 3.12 or 3.13. Install dependencies in a dedicated environment:
+Use Linux and Python 3.12, 3.13 or 3.14. Install dependencies in a dedicated environment:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -e '.[jax,profiler,visualization]' --group test --group lint --group build
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+python -m pip install -e '.[jax,torch,profiler,visualization]' --group test --group lint --group build
 ```
 
 ## Local checks
@@ -21,14 +22,12 @@ Run formatting checks and portable CPU tests from the repository root:
 
 ```bash
 bash scripts/format.sh --check
-JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config \
-  --ignore=tests/checkpointer/test_retention.py \
-  --ignore=tests/example/test_sparse_checkpoint_e2e.py
+JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config
 ```
 
-Use `bash scripts/format.sh` to apply formatting fixes. The excluded files need
-the optional native `sparse_embedding` and Lance environment; changes to those
-features also need validation where those dependencies are available.
+Run `bash scripts/format.sh` to apply formatting fixes. TorchInductor requires
+a C++ compiler. Use the [CI image](docker/README.md#cpu-tests) to reproduce
+the test environment.
 
 Use a fresh temporary directory for package checks:
 
@@ -43,7 +42,7 @@ python -m pytest --confcutdir=tests/packaging tests/packaging
 
 See [releasing](docs/releasing.md) for isolated installation and full release
 validation. Passing locally on one Python version does not replace the CI
-Python 3.12/3.13 matrix.
+Python 3.12–3.14 matrix.
 
 ## Pull requests
 

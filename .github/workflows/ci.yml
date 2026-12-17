@@ -41,23 +41,17 @@ jobs:
       matrix:
         python-version: ['3.12', '3.13', '3.14']
     env:
-      JAX_PLATFORMS: cpu
-      OMP_NUM_THREADS: '2'
-      XLA_PYTHON_CLIENT_PREALLOCATE: 'false'
+      CPU_UPSTREAM_IMAGE: python:${{ matrix.python-version }}-slim
+      TAG: py${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install '.[jax,profiler,visualization]' --group test --group build
-      - run: python -m pip check
+      - name: Build CPU test image
+        run: docker buildx bake -f docker/docker-bake.hcl --load ci
       - name: Run portable CPU suite
         run: >-
+          docker run --rm --shm-size=1g -v "$PWD:/workspace" "fluxway:ci-$TAG"
           python -m pytest -ra --strict-markers --strict-config
           --junitxml=tmp/test-results.xml
       - name: Upload test results

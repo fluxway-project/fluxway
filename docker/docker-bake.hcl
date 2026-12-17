@@ -136,6 +136,14 @@ target "dev" {
   tags = ["${IMAGE_PREFIX}:dev-${TAG}"]
 }
 
+target "ci" {
+  inherits = ["dev"]
+  args = {
+    INSTALL_PERFETTO_CLI = "false"
+  }
+  tags = ["${IMAGE_PREFIX}:ci-${TAG}"]
+}
+
 target "jax" {
   inherits   = ["_oci-metadata"]
   context    = "."

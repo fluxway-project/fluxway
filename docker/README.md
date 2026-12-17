@@ -34,7 +34,8 @@ invalidates cached OS, Perfetto, Ray, JAX, PyTorch, or RAPIDS layers.
 | Target / File | Purpose | Key contents |
 | --- | --- | --- |
 | `Dockerfile.base` (`base`) | Minimal general-purpose Fluxway core image | Parameterized `BASE_IMAGE`, APT/pip mirror setup, common tools, helper scripts, Fluxway core wheel |
-| `Dockerfile.dev` (`dev`) | CPU development, testing, and CI | `foundation-cpu` + Perfetto `trace_processor_shell` + `fluxway[jax,profiler,visualization]` + `lint,test,build` groups |
+| `Dockerfile.dev` (`dev`) | CPU development and testing | `foundation-cpu` + `g++` + Perfetto `trace_processor_shell` + `fluxway[jax,torch,profiler,visualization]` + `lint,test,build` groups |
+| `ci` | Continuous integration | Inherits `dev` and skips the standalone Perfetto CLI download |
 | `Dockerfile.jax` (`jax`) | JAX GPU training and profiling | `foundation-jax` + Perfetto CLI + `chex`, `flax`, `grain`, `ray[all]`, `tyro` + `fluxway[jax,profiler,visualization,cuda*]` |
 | `Dockerfile.torch` (`torch`) | PyTorch GPU training and profiling | `foundation-torch` + Perfetto CLI + `ray[all]`, `tyro` + `fluxway[torch,profiler,visualization,cuda*]` |
 | `Dockerfile.recommendation` (`recommendation`) | Recommendation training, sparse embedding, data lake, and RAPIDS GPU ETL | `jax-deps` + `pylance`, `pyiceberg`, `boto3`, `minio`, `s3fs`, `vortex-data`, CUDA-matched `cudf`/`rmm` + `fluxway[jax,recommendation,profiler,visualization,cuda*]` (`sparse_embedding[pylance]`) |
@@ -74,6 +75,19 @@ docker buildx bake -f docker/docker-bake.hcl jax
 `fluxway-project/sparse_embedding` (`SPARSE_EMBEDDING_TAG=nightly` by default,
 matching the container's Python ABI and architecture). For air-gapped or
 internal mirrors, pass `SPARSE_EMBEDDING_WHEEL_URL` directly.
+
+## CPU tests
+
+CI, nightly builds and releases use the same test image for Python 3.12
+through 3.14. Run these commands from the repository root to reproduce the
+Python 3.12 job with CPU PyTorch and JAX.
+
+```bash
+export CPU_UPSTREAM_IMAGE=python:3.12-slim TAG=py3.12
+docker buildx bake -f docker/docker-bake.hcl --load ci
+docker run --rm --shm-size=1g -v "$PWD:/workspace" "fluxway:ci-$TAG" \
+  python -m pytest -ra --strict-markers --strict-config --junitxml=tmp/test-results.xml
+```
 
 ## Cloud-native & security design
 

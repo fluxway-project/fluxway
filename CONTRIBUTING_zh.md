@@ -6,13 +6,14 @@
 
 ## 开发环境
 
-使用 Linux 和 Python 3.12 或 3.13，在独立虚拟环境中安装依赖：
+使用 Linux 和 Python 3.12、3.13 或 3.14，在独立虚拟环境中安装依赖：
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install -e '.[jax,profiler,visualization]' --group test --group lint --group build
+python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+python -m pip install -e '.[jax,torch,profiler,visualization]' --group test --group lint --group build
 ```
 
 ## 本地检查
@@ -21,12 +22,11 @@ python -m pip install -e '.[jax,profiler,visualization]' --group test --group li
 
 ```bash
 bash scripts/format.sh --check
-JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config \
-  --ignore=tests/checkpointer/test_retention.py \
-  --ignore=tests/example/test_sparse_checkpoint_e2e.py
+JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config
 ```
 
-需要应用格式修复时运行 `bash scripts/format.sh`。排除的两个文件依赖可选的原生 `sparse_embedding` 和 Lance 环境；相关功能变更还需在具备依赖的环境中验证。
+运行 `bash scripts/format.sh` 可自动修复格式。TorchInductor 需要 C++ 编译器。
+使用 [CI 镜像](docker/README_zh.md#cpu-测试)可复现持续集成环境。
 
 打包检查使用新的临时目录，避免混入旧产物：
 
@@ -39,7 +39,7 @@ python scripts/distribution.py check "$package_check_dir/dist"
 python -m pytest --confcutdir=tests/packaging tests/packaging
 ```
 
-隔离安装和完整发布验证见[版本发布](docs/releasing_zh.md)。本地单个 Python 环境的成功不能代替持续集成的 Python 3.12/3.13 矩阵。
+隔离安装和完整发布验证见[版本发布](docs/releasing_zh.md)。本地单个 Python 环境的成功不能代替持续集成的 Python 3.12–3.14 矩阵。
 
 ## 拉取请求
 
