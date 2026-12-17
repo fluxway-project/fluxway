@@ -32,7 +32,7 @@ flowchart TD
 | --- | --- | --- |
 | `Dockerfile.base`（`base`） | 通用最小核心镜像 | 参数化 `BASE_IMAGE`、APT/pip 镜像配置、基础系统工具、共享安装脚本、Fluxway 核心 wheel |
 | `Dockerfile.dev`（`dev`） | CPU 开发与测试 | `foundation-cpu` + `g++` + Perfetto `trace_processor_shell` + `fluxway[jax,torch,profiler,visualization]` + `lint,test,build` 依赖组 |
-| `ci` | 持续集成 | 复用 `dev`，跳过独立的 Perfetto CLI 下载 |
+| `ci` | 持续集成 | 在 `dev` 上安装 `sparse_embedding[pylance]` 和 PyArrow，省略独立 Perfetto CLI |
 | `Dockerfile.jax`（`jax`） | JAX GPU 训练与性能分析 | `foundation-jax` + Perfetto CLI + `chex`、`flax`、`grain`、`ray[all]`、`tyro` + `fluxway[jax,profiler,visualization,cuda*]` |
 | `Dockerfile.torch`（`torch`） | PyTorch GPU 训练与性能分析 | `foundation-torch` + Perfetto CLI + `ray[all]`、`tyro` + `fluxway[torch,profiler,visualization,cuda*]` |
 | `Dockerfile.recommendation`（`recommendation`） | 推荐训练、Sparse Embedding、数据湖与 RAPIDS GPU ETL | `jax-deps` + `pylance`、`pyiceberg`、`boto3`、`minio`、`s3fs`、`vortex-data`、按 CUDA 版本匹配的 `cudf`/`rmm` + `fluxway[jax,recommendation,profiler,visualization,cuda*]`（包含 `sparse_embedding[pylance]`） |
@@ -83,6 +83,10 @@ docker buildx bake -f docker/docker-bake.hcl --load ci
 docker run --rm --shm-size=1g -v "$PWD:/workspace" "fluxway:ci-$TAG" \
   python -m pytest -ra --strict-markers --strict-config --junitxml=tmp/test-results.xml
 ```
+
+`ci` 需要与 Python 版本及 CPU 架构匹配的 `sparse_embedding` wheel。
+若发布包未覆盖目标架构，请在构建前设置 `SPARSE_EMBEDDING_WHEEL_URL`。
+本地 wheel 可放在构建上下文中，通过 `file:///tmp/fluxway-src/<文件名>.whl` 引用。
 
 ## 云原生与安全设计
 

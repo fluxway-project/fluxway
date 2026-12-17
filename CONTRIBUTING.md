@@ -26,8 +26,8 @@ JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config
 ```
 
 Run `bash scripts/format.sh` to apply formatting fixes. TorchInductor requires
-a C++ compiler. Use the [CI image](docker/README.md#cpu-tests) to reproduce
-the test environment.
+a C++ compiler. Use the [CI image](docker/README.md#cpu-tests) for the full CPU suite,
+including PyArrow and native sparse checkpoint tests.
 
 Use a fresh temporary directory for package checks:
 

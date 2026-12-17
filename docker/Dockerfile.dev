@@ -41,3 +41,21 @@ RUN --mount=type=bind,source=.,target=/tmp/fluxway-src,rw \
 RUN python3 -m pip check && python3 -I -c "import jax, torch"
 
 CMD ["/bin/bash"]
+
+FROM dev AS ci
+
+ARG SPARSE_EMBEDDING_TAG=nightly
+ARG SPARSE_EMBEDDING_WHEEL_URL=""
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libnuma1 && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN --mount=type=bind,source=.,target=/tmp/fluxway-src \
+    --mount=type=cache,target=/root/.cache/pip \
+    /usr/local/lib/fluxway-docker/install-sparse-embedding.sh \
+        --tag "${SPARSE_EMBEDDING_TAG}" \
+        --wheel-url "${SPARSE_EMBEDDING_WHEEL_URL}" \
+        --extras pylance && \
+    python3 -m pip check && python3 -I -c "import lance, pyarrow"

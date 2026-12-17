@@ -26,7 +26,7 @@ JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config
 ```
 
 运行 `bash scripts/format.sh` 可自动修复格式。TorchInductor 需要 C++ 编译器。
-使用 [CI 镜像](docker/README_zh.md#cpu-测试)可复现持续集成环境。
+使用 [CI 镜像](docker/README_zh.md#cpu-测试)运行完整 CPU 测试，包括 PyArrow 和原生稀疏检查点测试。
 
 打包检查使用新的临时目录，避免混入旧产物：
 

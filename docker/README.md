@@ -35,7 +35,7 @@ invalidates cached OS, Perfetto, Ray, JAX, PyTorch, or RAPIDS layers.
 | --- | --- | --- |
 | `Dockerfile.base` (`base`) | Minimal general-purpose Fluxway core image | Parameterized `BASE_IMAGE`, APT/pip mirror setup, common tools, helper scripts, Fluxway core wheel |
 | `Dockerfile.dev` (`dev`) | CPU development and testing | `foundation-cpu` + `g++` + Perfetto `trace_processor_shell` + `fluxway[jax,torch,profiler,visualization]` + `lint,test,build` groups |
-| `ci` | Continuous integration | Inherits `dev` and skips the standalone Perfetto CLI download |
+| `ci` | Continuous integration | Adds `sparse_embedding[pylance]` and PyArrow to `dev`, omitting the standalone Perfetto CLI |
 | `Dockerfile.jax` (`jax`) | JAX GPU training and profiling | `foundation-jax` + Perfetto CLI + `chex`, `flax`, `grain`, `ray[all]`, `tyro` + `fluxway[jax,profiler,visualization,cuda*]` |
 | `Dockerfile.torch` (`torch`) | PyTorch GPU training and profiling | `foundation-torch` + Perfetto CLI + `ray[all]`, `tyro` + `fluxway[torch,profiler,visualization,cuda*]` |
 | `Dockerfile.recommendation` (`recommendation`) | Recommendation training, sparse embedding, data lake, and RAPIDS GPU ETL | `jax-deps` + `pylance`, `pyiceberg`, `boto3`, `minio`, `s3fs`, `vortex-data`, CUDA-matched `cudf`/`rmm` + `fluxway[jax,recommendation,profiler,visualization,cuda*]` (`sparse_embedding[pylance]`) |
@@ -88,6 +88,11 @@ docker buildx bake -f docker/docker-bake.hcl --load ci
 docker run --rm --shm-size=1g -v "$PWD:/workspace" "fluxway:ci-$TAG" \
   python -m pytest -ra --strict-markers --strict-config --junitxml=tmp/test-results.xml
 ```
+
+The `ci` target requires a `sparse_embedding` wheel for the selected Python
+version and CPU architecture. If the release lacks that build, set
+`SPARSE_EMBEDDING_WHEEL_URL` before building. For a local wheel in the build
+context, use `file:///tmp/fluxway-src/<filename>.whl`.
 
 ## Cloud-native & security design
 
