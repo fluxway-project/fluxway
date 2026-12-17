@@ -28,7 +28,7 @@ def test_sigterm_releases_idle_priority_threads_before_interpreter_join() -> Non
         import time
 
         sys.path.insert(0, {str(fluxway_root)!r})
-        from fluxway.spmd.worker.runtime import _PriorityThreadExecutor
+        from fluxway.spmd_runtime.worker.runtime import _PriorityThreadExecutor
 
         worker_count = 4
         executor = _PriorityThreadExecutor(

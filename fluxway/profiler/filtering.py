@@ -1,9 +1,23 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 import threading
 import numpy as np
 
 from fluxway.profiler.record import TraceMetadata
+
+
+def normalize_steps(steps: Iterable[int], *, field: str) -> frozenset[int]:
+    if isinstance(steps, (str, bytes)) or not isinstance(steps, Iterable):
+        raise TypeError(f"{field} must be an iterable of non-negative ints.")
+    validated: set[int] = set()
+    for step in steps:
+        if type(step) is not int or step < 0:
+            raise ValueError(
+                f"{field} elements must be non-negative ints, got {step!r}."
+            )
+        validated.add(step)
+    return frozenset(validated)
 
 
 class StepFilter:
@@ -22,7 +36,7 @@ class StepFilter:
         *,
         skip_initial_steps: int = 0,
         step_interval: int = 1,
-        target_steps: frozenset[int] | None = None,
+        target_steps: Iterable[int] | None = None,
         max_steps: int | None = None,
     ) -> None:
         if (
@@ -37,14 +51,6 @@ class StepFilter:
             or step_interval <= 0
         ):
             raise ValueError("step_interval must be positive.")
-        if target_steps is not None:
-            if not isinstance(target_steps, frozenset):
-                raise TypeError("target_steps must be a frozenset of integers or None.")
-            if any(
-                isinstance(s, bool) or not isinstance(s, int) or s < 0
-                for s in target_steps
-            ):
-                raise ValueError("target_steps elements must be non-negative integers.")
         if max_steps is not None:
             if (
                 isinstance(max_steps, bool)
@@ -54,7 +60,11 @@ class StepFilter:
                 raise ValueError("max_steps must be positive.")
         self._skip_initial_steps = skip_initial_steps
         self._step_interval = step_interval
-        self._target_steps = target_steps
+        self._target_steps = (
+            None
+            if target_steps is None
+            else normalize_steps(target_steps, field="ProfilerConfig.target_steps")
+        )
         self._max_steps = max_steps
         self._collected_steps: set[int] = set()
         self._lock = threading.Lock()
@@ -64,6 +74,10 @@ class StepFilter:
             or target_steps is not None
             or max_steps is not None
         )
+
+    @property
+    def target_steps(self) -> frozenset[int] | None:
+        return self._target_steps
 
     @property
     def has_filter(self) -> bool:
@@ -92,7 +106,7 @@ class StepFilter:
         return True
 
 
-STEADY_STATE_EVENT_NAMES = frozenset(
+_EXCLUDED_STEADY_STATE_EVENTS = frozenset(
     {
         "controller.initialize",
         "controller.completion",
@@ -118,6 +132,6 @@ def filter_steady_state_records(
     for index, row in enumerate(records):
         track_name = metadata.name_for(int(row[3]))
         event_name = metadata.name_for(int(row[4]))
-        if "/lifecycle" in track_name or event_name in STEADY_STATE_EVENT_NAMES:
+        if "/lifecycle" in track_name or event_name in _EXCLUDED_STEADY_STATE_EVENTS:
             retention[index] = False
     return records[retention]

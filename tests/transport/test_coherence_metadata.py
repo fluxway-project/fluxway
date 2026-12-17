@@ -1,7 +1,7 @@
 import pytest
 
 from fluxway.common.coherence import CoherenceAction
-from fluxway.common.ragged import encode_ragged_level_count, ragged_level_count
+from fluxway.common.tensor.ragged import encode_ragged_level_count, ragged_level_count
 from fluxway.transport.coherence import (
     entry_coherence_action,
     entry_layout_state,

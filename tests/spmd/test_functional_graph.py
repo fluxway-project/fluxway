@@ -5,7 +5,7 @@ import os
 sys.path.append(os.getcwd())
 
 from fluxway.control_plane.graph.functional import FunctionalGraph
-from fluxway.common.decorators import spmd, operator, data_type
+from fluxway.common.graph.decorators import spmd, operator, data_type
 from fluxway.resources import ResourceProfile
 
 

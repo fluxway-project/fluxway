@@ -6,7 +6,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 import fluxway
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 
 
 def main() -> None:

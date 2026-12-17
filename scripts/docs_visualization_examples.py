@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 import fluxway as fw
-from fluxway.common.operator_policy import AsyncPolicy, SchedulePolicy
+from fluxway.common.graph.policy import AsyncPolicy, SchedulePolicy
 from fluxway.profiler.graph_symbols import GraphTraceSymbols
 from fluxway.profiler.perfetto_writer import PerfettoTraceWriter
 from fluxway.profiler.record import (

@@ -1,15 +1,18 @@
+import asyncio
+from typing import Any, cast
+
 import pytest
 
-from fluxway.common.decorators import (
+from fluxway.common.graph.context import (
+    OperatorInstanceContainer,
     _STATIC_CONTEXT_ATTR_NAMES,
     get_current_context,
-    operator,
     operator_context,
 )
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.mesh import DeviceMesh
-from fluxway.spmd.worker.operator_manager import OperatorManager
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.common.graph.decorators import operator
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.spmd_runtime.worker.operator_manager import OperatorManager
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.resources import ResourceProfile
 from tests.compiled_graph_fixtures import single_spmd_config
 
@@ -232,9 +235,8 @@ def test_operator_wrapper_resolves_local_classes():
         rank=5,
         world_size=8,
     ):
-        # Trigger __get__(None, LocalClass) on the descriptor.
-        # This will resolve self._cls = LocalClass and successfully inject properties
-        # without crashing due to '<locals>' in __qualname__.
+        # Trigger __get__(None, LocalClass) on the descriptor so bind() resolves
+        # LocalClass and injects context properties without importlib reflection.
         result = LocalClass.inspect_local()
 
     assert result == 5
@@ -266,12 +268,12 @@ def test_operator_wrapper_supports_slotted_owner():
         __slots__ = tuple(_STATIC_CONTEXT_ATTR_NAMES) + ("extra",)
 
         def __init__(self):
-            seen["rank"] = self.rank
-            seen["world_size"] = self.world_size
+            seen["rank"] = cast(Any, self).rank
+            seen["world_size"] = cast(Any, self).world_size
 
         @operator(name="slotted_op")
         def slotted_op(self):
-            return self.rank
+            return cast(Any, self).rank
 
     with operator_context(
         static_args={},
@@ -282,3 +284,223 @@ def test_operator_wrapper_supports_slotted_owner():
 
     assert result == 7
     assert seen == {"rank": 7, "world_size": 8}
+
+
+@pytest.mark.asyncio
+async def test_eager_state_conflicts_across_threads_and_cancelled_waiters():
+    from fluxway.common.graph.policy import AsyncPolicy, StatePolicy
+
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+
+    class Model:
+        @operator(
+            async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("model", "cache"))
+        )
+        async def update(self):
+            assert await self.read() == "read"
+            assert self.export() == "exported"
+            entered.set()
+            await finish.wait()
+
+        @operator(async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("cache")))
+        async def read(self):
+            return "read"
+
+        @operator(async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("model")))
+        def export(self):
+            return "exported"
+
+        @operator(async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("queue")))
+        async def prefetch(self):
+            return "ready"
+
+    async with asyncio.timeout(3):
+        with operator_context(static_args={}, rank=0, world_size=1):
+            owner = asyncio.create_task(Model.update())
+            await entered.wait()
+            try:
+                blocked = asyncio.create_task(Model.read())
+                waiting = asyncio.create_task(Model.read())
+                await asyncio.sleep(0)
+                assert not blocked.done() and not waiting.done()
+                blocked.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await blocked
+                assert await Model.prefetch() == "ready"
+                with pytest.raises(RuntimeError, match="to_thread"):
+                    Model.export()
+                export = asyncio.create_task(asyncio.to_thread(Model.export))
+                with operator_context(static_args={}, rank=0, world_size=1):
+                    assert await Model.read() == "read"
+                assert not waiting.done()
+            finally:
+                finish.set()
+                await owner
+            assert await waiting == "read"
+            assert await export == "exported"
+
+
+def test_eager_threads_spread_waits_across_busy_resources():
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    from fluxway.common.graph.context import _PendingWait
+
+    state = OperatorInstanceContainer().eager_state
+    keys = ("Model:a", "Model:b", "Model:c", "Model:d")
+    ready = threading.Barrier(8, timeout=5)
+
+    def reserve():
+        ready.wait()
+        caller = threading.current_thread()
+        named = state._reserve(keys, caller)
+        default = state._reserve(("Model",), caller)
+        assert isinstance(named, _PendingWait) and isinstance(default, _PendingWait)
+        assert named.scoped_key == default.scoped_key
+        return named, default
+
+    with state.acquire(keys), ThreadPoolExecutor(max_workers=8) as pool:
+        pending = [pool.submit(reserve) for _ in range(8)]
+        waits = [wait for job in pending for wait in job.result()]
+        assert {wait.scoped_key[1] for wait in waits} == set(keys)
+        assert all(not wait.waiter.done() for wait in waits)
+    assert all(wait.waiter.done() for wait in waits)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("default_first", [True, False])
+async def test_eager_instance_lock_conflicts_with_named_locks_in_both_orders(
+    default_first,
+):
+    from fluxway.common.graph.policy import AsyncPolicy, StatePolicy
+
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+
+    class Model:
+        @operator
+        async def checkpoint(self):
+            assert self.export() == "model"
+            entered.set()
+            await finish.wait()
+            return "checkpoint"
+
+        @operator(
+            async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("model", "cache"))
+        )
+        async def update(self):
+            entered.set()
+            await finish.wait()
+            return "update"
+
+        @operator(async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("model")))
+        def export(self):
+            return "model"
+
+        @operator(async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("queue")))
+        def fetch(self):
+            return "queue"
+
+        @operator(async_policy=AsyncPolicy.sync(state=StatePolicy.thread_safe()))
+        def stats(self):
+            return "stats"
+
+    async with asyncio.timeout(3):
+        with operator_context(static_args={}, rank=0, world_size=1):
+            first, second = Model.checkpoint, Model.update
+            if not default_first:
+                first, second = second, first
+            holder = asyncio.create_task(first())
+            await entered.wait()
+            waiter = asyncio.create_task(second())
+            try:
+                await asyncio.sleep(0)
+                assert not waiter.done()
+                assert Model.stats() == "stats"
+                if default_first:
+                    with pytest.raises(RuntimeError, match="to_thread"):
+                        Model.fetch()
+                else:
+                    assert Model.fetch() == "queue"
+            finally:
+                finish.set()
+            assert set(await asyncio.gather(holder, waiter)) == {"checkpoint", "update"}
+
+
+@pytest.mark.asyncio
+async def test_eager_state_nested_contention_partial_borrow_and_distinct_class_scopes():
+    from fluxway.common.graph.policy import AsyncPolicy, StatePolicy
+
+    init_calls = 0
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class Model:
+        def __init__(self):
+            nonlocal init_calls
+            init_calls += 1
+
+        @operator(async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("a")))
+        async def outer_partial(self):
+            return await self.inner_ab()
+
+        @operator(async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("a")))
+        async def upgrade(self):
+            return self.all_resources()
+
+        @operator
+        def all_resources(self):
+            return "all"
+
+        @operator(async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("a", "b")))
+        async def inner_ab(self):
+            return "ab"
+
+        @operator(async_policy=AsyncPolicy.sync(state=StatePolicy.exclusive("b")))
+        async def hold_b(self):
+            entered.set()
+            await release.wait()
+            return "b"
+
+    async with asyncio.timeout(3):
+        with operator_context(static_args={}, rank=0, world_size=1):
+            assert await Model.outer_partial() == "ab"
+            assert await Model.upgrade() == "all"
+            assert init_calls == 1
+
+            holder = asyncio.create_task(Model.hold_b())
+            await entered.wait()
+            try:
+                with pytest.raises(
+                    RuntimeError, match="Declare all contended nested resources"
+                ):
+                    await Model.outer_partial()
+                with pytest.raises(
+                    RuntimeError, match="Declare all contended nested resources"
+                ):
+                    await Model.upgrade()
+            finally:
+                release.set()
+                await holder
+
+    # Two distinct local classes with identical __qualname__ must not collide in _EagerState.
+    def make_cls(named: bool):
+        policy = (
+            AsyncPolicy.sync(state=StatePolicy.exclusive("r"))
+            if named
+            else AsyncPolicy.sync()
+        )
+
+        class SameName:
+            @operator(async_policy=policy)
+            def run(self):
+                return named
+
+        return SameName
+
+    cls_default = make_cls(False)
+    cls_named = make_cls(True)
+    with operator_context(static_args={}, rank=0, world_size=1):
+        assert cls_default.run() is False
+        assert cls_named.run() is True

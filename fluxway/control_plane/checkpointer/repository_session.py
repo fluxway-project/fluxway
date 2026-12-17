@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from fluxway.common.io_lane import IOLane
+from fluxway.common.runtime.io_lane import IOLane
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
 
 

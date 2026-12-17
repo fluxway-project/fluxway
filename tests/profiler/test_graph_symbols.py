@@ -5,10 +5,9 @@ import inspect
 from dataclasses import replace
 from typing import cast
 
-import numpy as np
 import pytest
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     GraphCompiler,
     OperatorKey,
@@ -16,16 +15,21 @@ from fluxway.common.compiled_graph import (
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.profiler.errors import GraphTraceSymbolConflict, MissingGraphTraceSymbol
 from fluxway.profiler.graph_symbols import GraphTraceSymbols
 from fluxway.profiler.perfetto_writer import (
     PerfettoTraceWriter,
     _GraphAnnotationResolver,
 )
-from fluxway.profiler.record import PAYLOAD_START_COLUMN, RECORD_WIDTH, TraceArena
+from fluxway.profiler.record import (
+    PAYLOAD_START_COLUMN,
+    RECORD_BYTES,
+    RECORD_WIDTH,
+    TraceArena,
+)
 from fluxway.profiler.recorder import TraceRecorder
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
@@ -212,7 +216,7 @@ async def test_perfetto_writer_adds_graph_symbols_without_widening_records(tmp_p
     symbols = GraphTraceSymbols.from_compiled_graph(graph)
     first, second = graph.dependencies[0].transfers
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=4 * RECORD_WIDTH * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=4 * RECORD_BYTES),
         run_id="run",
         process_name="worker/target/rank:0",
     )
@@ -289,7 +293,7 @@ async def test_graph_annotation_resolver_reuses_cold_path_projection(monkeypatch
     symbols = GraphTraceSymbols.from_compiled_graph(graph)
     transfer = graph.dependencies[0].transfers[0]
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=4 * RECORD_WIDTH * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=4 * RECORD_BYTES),
         run_id="run",
         process_name="worker/target/rank:0",
     )
@@ -380,7 +384,7 @@ async def test_perfetto_writer_rejects_missing_operator_symbol(tmp_path):
         pytest.skip("perfetto is not installed")
     symbols = GraphTraceSymbols.from_compiled_graph(_graph())
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=RECORD_WIDTH * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=RECORD_BYTES),
         run_id="run",
         process_name="worker/target/rank:0",
     )
@@ -406,7 +410,7 @@ async def test_perfetto_writer_allows_optional_execution_phase_operator_id(tmp_p
         pytest.skip("perfetto is not installed")
     symbols = GraphTraceSymbols.from_compiled_graph(_graph())
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=RECORD_WIDTH * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=RECORD_BYTES),
         run_id="run",
         process_name="worker/TrainMetrics/rank:0",
     )
@@ -435,7 +439,7 @@ async def test_perfetto_writer_uses_controller_execution_phase_track(tmp_path):
         pytest.skip("perfetto is not installed")
     symbols = GraphTraceSymbols.from_compiled_graph(_graph())
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=RECORD_WIDTH * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=RECORD_BYTES),
         run_id="run",
         process_name="controller",
     )
@@ -466,7 +470,7 @@ async def test_perfetto_writer_rejects_unknown_spmd_execution_phase_operator(
         pytest.skip("perfetto is not installed")
     symbols = GraphTraceSymbols.from_compiled_graph(_graph())
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=RECORD_WIDTH * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=RECORD_BYTES),
         run_id="run",
         process_name="worker/target/rank:0",
     )
@@ -494,7 +498,7 @@ async def test_graph_annotation_resolver_rejects_trace_graph_mismatch():
     symbols = GraphTraceSymbols.from_compiled_graph(graph)
     compiled_operator = graph.spmd("target").operator("consume")
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=RECORD_WIDTH * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=RECORD_BYTES),
         run_id="run",
         process_name="worker/target/rank:0",
     )
@@ -529,7 +533,7 @@ async def test_graph_annotation_resolver_rejects_track_spmd_mismatch():
     symbols = GraphTraceSymbols.from_compiled_graph(graph)
     compiled_operator = graph.spmd("source").operator("emit")
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=RECORD_WIDTH * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=RECORD_BYTES),
         run_id="run",
         process_name="worker/target/rank:0",
     )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import os
 import selectors
 import signal
@@ -18,14 +19,9 @@ from ray.core.generated.event_pb2 import Event
 
 
 _SIGNALS: tuple[int, ...] = tuple(
-    int(signal_number)
-    for signal_number in (
-        signal.SIGTERM,
-        signal.SIGINT,
-        signal.SIGHUP,
-        signal.SIGQUIT,
-    )
-    if hasattr(signal, signal.Signals(signal_number).name)
+    int(sig)
+    for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT")
+    if (sig := getattr(signal, name, None)) is not None
 )
 _RAY_HANDLER_PATCH_MARKER = "_fluxway_ray_signal_handler_patch"
 _DIRECT_HANDLER_MARKER = "_fluxway_system_signal_reporter_installed"
@@ -53,12 +49,14 @@ class _SignalEvent:
 
 class _SignalEventEmitter:
     def __init__(self) -> None:
-        self._events: deque[_SignalEvent] = deque(maxlen=_EVENT_QUEUE_CAPACITY)
+        self._events: deque[_SignalEvent] = deque()
         self._dropped_events = 0
         self._delivered_events = 0
-        self._in_flight = 0
-        self._queue_lock = threading.Lock()
-        self._read_fd, self._write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        self._failed_events = 0
+        self._closed = False
+        self._read_fd, self._write_fd = os.pipe()
+        os.set_blocking(self._read_fd, False)
+        os.set_blocking(self._write_fd, False)
         self._thread = threading.Thread(
             target=self._run,
             name="fluxway-system-signal-emitter",
@@ -74,40 +72,84 @@ class _SignalEventEmitter:
     def delivered_events(self) -> int:
         return self._delivered_events
 
+    @property
+    def failed_events(self) -> int:
+        return self._failed_events
+
     def publish(self, event: _SignalEvent) -> None:
-        with self._queue_lock:
-            if len(self._events) + self._in_flight >= _EVENT_QUEUE_CAPACITY:
-                self._dropped_events += 1
-                return
-            self._events.append(event)
+        # Signal-handler safe: never acquire a threading.Lock (which can self-deadlock
+        # if the signal interrupted a thread holding the lock).
+        if self._closed or len(self._events) >= _EVENT_QUEUE_CAPACITY:
+            self._dropped_events += 1
+            return
+        self._events.append(event)
+        write_fd = self._write_fd
+        if write_fd < 0:
+            return
         try:
-            os.write(self._write_fd, _EVENT_WAKE_BYTE)
-        except BlockingIOError:
+            os.write(write_fd, _EVENT_WAKE_BYTE)
+        except (BlockingIOError, OSError):
             pass
+
+    def close(self, *, timeout_s: float = 2.0) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        write_fd = self._write_fd
+        self._write_fd = -1
+        if write_fd >= 0:
+            try:
+                os.close(write_fd)
+            except OSError:
+                pass
+        if threading.current_thread() is not self._thread and self._thread.is_alive():
+            self._thread.join(timeout=timeout_s)
+
+    def _drain_events(self) -> None:
+        while True:
+            try:
+                event = self._events.popleft()
+            except IndexError:
+                break
+            try:
+                event.logger.error(
+                    "Fluxway worker received system signal", **event.fields
+                )
+                self._delivered_events += 1
+            except Exception:
+                self._failed_events += 1
 
     def _run(self) -> None:
         selector = selectors.DefaultSelector()
         selector.register(self._read_fd, selectors.EVENT_READ)
-        while True:
-            selector.select(timeout=1.0)
+        try:
             while True:
-                try:
-                    os.read(self._read_fd, 4096)
-                except BlockingIOError:
-                    break
-                with self._queue_lock:
-                    if not self._events:
+                selector.select(timeout=1.0)
+                eof = False
+                while True:
+                    try:
+                        data = os.read(self._read_fd, 4096)
+                        if not data:
+                            eof = True
+                            break
+                    except BlockingIOError:
                         break
-                    event = self._events.popleft()
-                    self._in_flight += 1
-                try:
-                    event.logger.error(
-                        "Fluxway worker received system signal", **event.fields
-                    )
-                    self._delivered_events += 1
-                finally:
-                    with self._queue_lock:
-                        self._in_flight -= 1
+                    except OSError:
+                        eof = True
+                        break
+                self._drain_events()
+                if eof:
+                    break
+        finally:
+            try:
+                selector.unregister(self._read_fd)
+            except Exception:
+                pass
+            selector.close()
+            try:
+                os.close(self._read_fd)
+            except OSError:
+                pass
 
 
 def _event_emitter() -> _SignalEventEmitter:
@@ -115,6 +157,7 @@ def _event_emitter() -> _SignalEventEmitter:
     if emitter is None:
         emitter = _SignalEventEmitter()
         setattr(global_worker, _EMITTER_MARKER, emitter)
+        atexit.register(emitter.close)
     return emitter
 
 
@@ -188,10 +231,21 @@ def _build_reporter(
     return report
 
 
-def _install_handlers(previous_handlers: Mapping[int, Any]) -> None:
+def _install_handlers(
+    previous_handlers: Mapping[int, Any],
+    *,
+    sigterm_installer: Callable[[Callable[[int, FrameType | None], None]], None]
+    | None = None,
+) -> None:
     logger, base_fields = _event_context()
     emitter = _event_emitter()
     reporter = _build_reporter(emitter, base_fields, previous_handlers, logger)
+    if sigterm_installer is not None:
+        sigterm_installer(reporter)
+        for signum in _SIGNALS:
+            if signum != int(signal.SIGTERM):
+                signal.signal(signum, reporter)
+        return
     for signum in _SIGNALS:
         signal.signal(signum, reporter)
 
@@ -216,26 +270,25 @@ def install_system_signal_bootstrap() -> None:
         return
 
     original_set_sigterm_handler = ray_utils.set_sigterm_handler
-    previous_non_ray_handlers: dict[int, Any] = {
-        signum: signal.getsignal(signum)
-        for signum in _SIGNALS
-        if signum != int(signal.SIGTERM)
-    }
+    installed = False
 
     def set_sigterm_handler(
         sigterm_handler: Callable[[int, FrameType | None], None],
     ) -> None:
+        nonlocal installed
+        if installed:
+            original_set_sigterm_handler(sigterm_handler)
+            return
         previous_handlers: dict[int, Any] = {
-            **previous_non_ray_handlers,
-            int(signal.SIGTERM): sigterm_handler,
+            signum: signal.getsignal(signum)
+            for signum in _SIGNALS
+            if signum != int(signal.SIGTERM)
         }
-        logger, base_fields = _event_context()
-        emitter = _event_emitter()
-        reporter = _build_reporter(emitter, base_fields, previous_handlers, logger)
-        original_set_sigterm_handler(reporter)
-        for signum in _SIGNALS:
-            if signum != int(signal.SIGTERM):
-                signal.signal(signum, reporter)
+        previous_handlers[int(signal.SIGTERM)] = sigterm_handler
+        installed = True
+        _install_handlers(
+            previous_handlers, sigterm_installer=original_set_sigterm_handler
+        )
 
     ray_utils.set_sigterm_handler = set_sigterm_handler
     setattr(ray_utils, _RAY_HANDLER_PATCH_MARKER, True)

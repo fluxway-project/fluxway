@@ -12,11 +12,11 @@ Fluxway 决定事务、进度切点、引用和保留策略；各组件负责编
 
 ```python
 import fluxway as fw
+from fluxway import spmd
 from fluxway.checkpoint import (
     register_checkpoint_component,
     state_checkpoint_component,
 )
-from fluxway.common.decorators import spmd
 
 
 def restore_counter(owner, state, session):
@@ -91,7 +91,7 @@ with TemporaryDirectory(dir="tmp", prefix="checkpoint-example-") as temporary:
 
 `clear()` 要求有效的所有权标记，因此会拒绝删除上面无标记的 `application` 目录。打开已有目录不会接管它，也不会迁移其中的文件。
 
-清单、事务、清理意图和引用通过 `msgpack_codec` 保存为二进制 MessagePack。来源封装和事务摘要使用 `fluxway.common.metadata`，用户二进制元数据保持二进制。当前 `CheckpointManifest` 数据类定义清单根字段，解码拒绝缺失或多余字段，不提供按发行版本迁移的兼容层。编码成功不能证明来源游标和已发布任务在同一切点提交。
+清单、事务、清理意图和引用通过 `fluxway.common.core.metadata` 保存为二进制 MessagePack。来源封装和事务摘要使用 `fluxway.common.core.metadata`，用户二进制元数据保持二进制。当前 `CheckpointManifest` 数据类定义清单根字段，解码拒绝缺失或多余字段，不提供按发行版本迁移的兼容层。编码成功不能证明来源游标和已发布任务在同一切点提交。
 
 ## 进度与检查点身份
 
@@ -507,8 +507,8 @@ def committed_object(
 在 `CheckpointConfig` 配置保留策略，不在单个对象描述符上配置：
 
 ```python
+from fluxway import CheckpointConfig
 from fluxway.checkpoint import CheckpointRetentionPolicy
-from fluxway.common.types import CheckpointConfig
 
 config = CheckpointConfig(
     repository_dir="checkpoints/training",
@@ -600,7 +600,7 @@ sequenceDiagram
 下面的本地配置选择已保存的 `training` 状态，并绑定到 `evaluation`。它本身不授权改变拓扑：
 
 ```python
-from fluxway.common.types import CheckpointConfig
+from fluxway import CheckpointConfig
 
 config = CheckpointConfig(
     repository_dir="checkpoints/training",
@@ -613,13 +613,11 @@ assert config.restore_spmd_bindings["training"] == "evaluation"
 
 组件专用恢复计划经 `restore_options` 传递，结构为 `SPMD 标识 -> 当前秩 -> 组件标识 -> 非空字节`。组件拥有者编码这些字节，Fluxway 校验映射结构并原样传递，不解码其格式。
 
-下面的接入函数要求编译图、已初始化的 Ray、放置配方，以及针对目标工作进程生成的恢复选项：
+下面的接入函数要求编译图、已初始化的 Ray、放置策略，以及针对目标工作进程生成的恢复选项：
 
 ```python
 import fluxway
-from fluxway.common.types import CheckpointConfig, Graph
-from fluxway.common.types.checkpoint import RestoreOptions
-from fluxway.placement import PlacementRecipe
+from fluxway import CheckpointConfig, Graph, PlacementRecipe, RestoreOptions
 
 
 async def resume_training(

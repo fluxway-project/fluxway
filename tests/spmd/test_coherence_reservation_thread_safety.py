@@ -11,11 +11,11 @@ from fluxway.common.coherence import (
     CoherenceStateTransitionError,
     CoherenceSubject,
 )
-from fluxway.spmd.worker.coherence_sequencer import (
+from fluxway.spmd_runtime.worker.coherence_sequencer import (
     CoherenceSequencer,
     ConsumerLeaseReservationRef,
 )
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 
 
 async def noop_retire(_instances, _payload):

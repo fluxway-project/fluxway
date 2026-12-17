@@ -4,10 +4,10 @@ import asyncio
 
 import pytest
 
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import CheckpointCut, DriverState
 from fluxway.control_plane.components import DriverComponentContext
-from fluxway.common.driver_control import (
+from fluxway.common.ingestion.driver_control import (
     DriverComponentCapabilities,
     IngestionLayoutActivationRequest,
 )

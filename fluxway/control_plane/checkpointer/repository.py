@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
-from fluxway.common import msgpack_codec
+from fluxway.common.core import metadata as msgpack_codec
 from fluxway.common.types.checkpoint import (
     CheckpointObjectRef,
     CheckpointComponentPublication,

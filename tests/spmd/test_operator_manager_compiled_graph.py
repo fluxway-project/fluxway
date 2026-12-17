@@ -2,18 +2,20 @@ from typing import Any
 
 import pytest
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
-from fluxway.spmd.worker.assembly import compile_assemble_plan
-from fluxway.spmd.worker.operator_manager.operator_manager import OperatorManager
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.graph.context import OperatorInstanceContainer
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
+from fluxway.spmd_runtime.worker.assembly import compile_assemble_plan
+from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
+    OperatorManager,
+)
 from tests.compiled_graph_fixtures import (
     compile_test_graph,
     spmd_config_from_graph,

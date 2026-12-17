@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from fluxway.common.allocation import (
+from fluxway.common.coherence.allocation import (
     AllocationRegistry,
     AllocationRelation,
     AllocationIdentity,
@@ -11,17 +11,14 @@ from fluxway.common.coherence import (
     CoherenceInstance,
     UnsupportedAllocationHandoffError,
 )
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.tensor_backend import HybridBackend
-from fluxway.common.types.tensor import (
+from fluxway.common.tensor.backend import HybridBackend
+from fluxway.common.tensor.transport_tensor import (
     runtime_allocation_descriptor,
     runtime_allocation_relation,
 )
 
 
-@pytest.fixture(autouse=True)
-def use_numpy_backend():
-    set_backend("numba_cpu")
+pytestmark = pytest.mark.usefixtures("numba_cpu_backend")
 
 
 def test_numpy_allocation_relation_distinguishes_exact_overlap_and_copy() -> None:
@@ -36,6 +33,11 @@ def test_numpy_allocation_relation_distinguishes_exact_overlap_and_copy() -> Non
         runtime_allocation_relation(values, values.copy())
         is AllocationRelation.DISJOINT
     )
+
+
+def test_allocation_relation_rejects_unsupported_objects():
+    with pytest.raises(UnsupportedAllocationHandoffError):
+        runtime_allocation_relation(object(), object())
 
 
 def test_handoff_atomically_moves_exact_binding() -> None:

@@ -7,7 +7,7 @@ import inspect
 from collections.abc import Mapping
 from typing import Any
 
-from fluxway.common.driver_control import IngestionLayoutActivationRequest
+from fluxway.common.ingestion.driver_control import IngestionLayoutActivationRequest
 from fluxway.common.ingestion.protocol import (
     IngestionLayoutActivation,
     SourceLayoutActivation,

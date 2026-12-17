@@ -1,7 +1,7 @@
 from typing import Any
 
 import fluxway as fw
-from fluxway.common.bind import bind_spmd
+from fluxway.common.graph.bind import bind_spmd
 
 
 _REP = {"type": "static", "axis": []}

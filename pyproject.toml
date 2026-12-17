@@ -27,19 +27,21 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 
 dependencies = [
     "pydantic",
+    "aiohttp>=3.9",
     "uvloop",
     "numpy>=1.22,<2.5",
     "ml_dtypes>=0.4.0",
     "ray>=2.59.0",
-    "ortools>=9.12",
+    "ortools>=9.15",
     "numba>=0.66.0",
-    "tbb",
+    "tbb; platform_machine == 'x86_64' or platform_machine == 'AMD64'",
     "msgpack>=1.0.0",
 ]
 
@@ -67,6 +69,7 @@ cuda13x = [
 ]
 profiler = [
     "perfetto",
+    "protobuf>=6.31.1",
 ]
 visualization = [
     "ai-edge-model-explorer>=0.1.34",
@@ -74,7 +77,16 @@ visualization = [
 recommendation = [
     "sparse_embedding[pylance]>=0.1.0",
 ]
+otel = [
+    "opentelemetry-proto>=1.25.0",
+]
+kafka = [
+    "confluent-kafka>=2.3.0",
+]
 
+
+[project.scripts]
+fluxway-profiler = "fluxway.profiler.__main__:main"
 
 [project.urls]
 Homepage = "https://github.com/fluxway-project/fluxway"
@@ -159,27 +171,59 @@ disallow_untyped_defs = false
 
 [tool.pyrefly]
 ignore-missing-imports = [
+    "aiohttp",
+    "axon",
+    "confluent_kafka",
+    "confluent_kafka.*",
     "cupy",
+    "cupy.*",
+    "cupyx",
+    "cupyx.*",
     "flax",
+    "flax.*",
+    "google",
+    "google.*",
     "grain",
-    "grain.python",
+    "grain.*",
     "jax",
-    "jax.numpy",
-    "jax.sharding",
-    "jax.tree_util",
+    "jax.*",
+    "lance",
+    "lance.*",
     "ml_dtypes",
+    "model_explorer",
+    "model_explorer.*",
+    "msgpack",
     "numba",
+    "numba.*",
     "numpy",
+    "numpy.*",
+    "opentelemetry",
+    "opentelemetry.*",
     "orbax",
-    "orbax.checkpoint",
+    "orbax.*",
+    "ortools",
+    "ortools.*",
+    "packaging",
+    "packaging.*",
+    "perfetto",
+    "perfetto.*",
+    "pyarrow",
+    "pyarrow.*",
     "pydantic",
+    "pydantic.*",
     "pytest",
+    "pytest_asyncio",
     "ray",
+    "ray.*",
     "safetensors",
-    "safetensors.numpy",
+    "safetensors.*",
     "setuptools",
-    "torch.utils.dlpack",
-    "perfetto.protos.perfetto.trace",
+    "sparse_embedding",
+    "sparse_embedding.*",
+    "torch",
+    "torch.*",
+    "uvloop",
+    "yaml",
 ]
 
 [tool.pyright]

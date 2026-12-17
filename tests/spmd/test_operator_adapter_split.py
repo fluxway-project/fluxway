@@ -2,16 +2,16 @@ import inspect
 
 import pytest
 
-from fluxway.common import asyncio_runtime
-from fluxway.common.compiled_graph import (
+from fluxway.common.runtime import asyncio_runtime
+from fluxway.common.graph import (
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import SPMDConfig
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
-from fluxway.spmd.worker.user_callable_executor import UserCallableExecutor
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.user_callable_executor import UserCallableExecutor
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 

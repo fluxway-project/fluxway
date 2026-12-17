@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
+import math
 import struct
 from typing import Any, cast
+from collections.abc import Callable
 
 import numpy as np
-import ml_dtypes
 
 from fluxway.common.coherence import CoherenceAction
-from fluxway.common.tensor_protocol import DLPackTensor, dlpack_tensor_shape
+from fluxway.common.tensor.dtype import DTypeRegistry
+from fluxway.common.tensor.protocol import DLPackTensor, dlpack_tensor_shape
 from fluxway.transport.coherence import (
     entry_coherence_action,
     entry_layout_state,
@@ -52,18 +54,6 @@ class PayloadRole(IntEnum):
     VALUES = 0
     RAGGED_LENGTHS = 1
     ORIGIN = 2
-
-
-class PayloadDType(IntEnum):
-    INT32 = 1
-    INT64 = 2
-    UINT32 = 3
-    UINT64 = 4
-    FLOAT16 = 5
-    FLOAT32 = 6
-    FLOAT64 = 7
-    BFLOAT16 = 8
-    BOOL = 9
 
 
 class SenderEmissionMode(IntEnum):
@@ -183,49 +173,11 @@ def _as_i64(value: int, field: str) -> int:
 
 
 def dtype_code(dtype: Any) -> int:
-    dt = np.dtype(dtype)
-    if dt == np.dtype(np.bool_):
-        return int(PayloadDType.BOOL)
-    if dt == np.dtype(np.int32):
-        return int(PayloadDType.INT32)
-    if dt == np.dtype(np.int64):
-        return int(PayloadDType.INT64)
-    if dt == np.dtype(np.uint32):
-        return int(PayloadDType.UINT32)
-    if dt == np.dtype(np.uint64):
-        return int(PayloadDType.UINT64)
-    if dt == np.dtype(np.float16):
-        return int(PayloadDType.FLOAT16)
-    if dt == np.dtype(np.float32):
-        return int(PayloadDType.FLOAT32)
-    if dt == np.dtype(np.float64):
-        return int(PayloadDType.FLOAT64)
-    if str(dt) == "bfloat16":
-        return int(PayloadDType.BFLOAT16)
-    raise TypeError(f"Unsupported transport payload dtype {dt}.")
+    return int(DTypeRegistry.resolve(dtype).wire_code)
 
 
 def dtype_from_code(code: int) -> np.dtype:
-    payload_dtype = PayloadDType(code)
-    if payload_dtype is PayloadDType.INT32:
-        return np.dtype(np.int32)
-    if payload_dtype is PayloadDType.INT64:
-        return np.dtype(np.int64)
-    if payload_dtype is PayloadDType.UINT32:
-        return np.dtype(np.uint32)
-    if payload_dtype is PayloadDType.UINT64:
-        return np.dtype(np.uint64)
-    if payload_dtype is PayloadDType.FLOAT16:
-        return np.dtype(np.float16)
-    if payload_dtype is PayloadDType.FLOAT32:
-        return np.dtype(np.float32)
-    if payload_dtype is PayloadDType.FLOAT64:
-        return np.dtype(np.float64)
-    if payload_dtype is PayloadDType.BFLOAT16:
-        return np.dtype(ml_dtypes.bfloat16)
-    if payload_dtype is PayloadDType.BOOL:
-        return np.dtype(np.bool_)
-    raise ValueError(f"Unsupported transport payload dtype code {code}.")
+    return DTypeRegistry.from_wire_code(code).numpy_dtype
 
 
 def _require_nonnegative_i32_table(name: str, table: np.ndarray) -> None:
@@ -498,11 +450,12 @@ class TransportFrameHeader:
                 int(entry[PAYLOAD_ROLE]),
                 f"payload entry {entry_index} role",
             )
-            _validate_enum(
-                PayloadDType,
-                int(entry[PAYLOAD_DTYPE]),
-                f"payload entry {entry_index} dtype",
-            )
+            try:
+                DTypeRegistry.from_wire_code(int(entry[PAYLOAD_DTYPE]))
+            except TypeError as exc:
+                raise ValueError(
+                    f"payload entry {entry_index} dtype has invalid value {int(entry[PAYLOAD_DTYPE])}."
+                ) from exc
             shape_begin = int(entry[PAYLOAD_SHAPE_BEGIN])
             shape_count = int(entry[PAYLOAD_SHAPE_COUNT])
             if shape_begin + shape_count > self.shape_i32.shape[0]:
@@ -511,7 +464,12 @@ class TransportFrameHeader:
                     f"{shape_begin + shape_count}) exceeds shape_i32 size={self.shape_i32.shape[0]}."
                 )
 
-    def to_frame(self, payload_segments: tuple[DLPackTensor, ...]) -> TransportFrame:
+    def to_frame(
+        self,
+        payload_segments: tuple[DLPackTensor, ...],
+        *,
+        on_payload_bytes: Callable[[int], None] | None = None,
+    ) -> TransportFrame:
         frame = TransportFrame(
             frame_i32=self.frame_i32,
             entry_i32=self.entry_i32,
@@ -521,7 +479,7 @@ class TransportFrameHeader:
             compact_i64=self.compact_i64,
             payload_segments=payload_segments,
         )
-        frame.validate()
+        frame.validate(on_payload_bytes=on_payload_bytes)
         return frame
 
 
@@ -546,8 +504,11 @@ class TransportFrame:
             compact_i64=self.compact_i64,
         )
 
-    def validate(self) -> None:
+    def validate(
+        self, *, on_payload_bytes: Callable[[int], None] | None = None
+    ) -> None:
         self.header.validate()
+        size = 0
         for entry_index, entry in enumerate(self.payload_i32):
             segment_idx = int(entry[PAYLOAD_SEGMENT_ARG_INDEX])
             if segment_idx >= len(self.payload_segments):
@@ -577,6 +538,13 @@ class TransportFrame:
                     f"payload entry {entry_index} shape={declared_shape} does not "
                     f"match segment shape={payload_shape}."
                 )
+            if on_payload_bytes is not None:
+                size += (
+                    math.prod(payload_shape)
+                    * dtype_from_code(actual_dtype_code).itemsize
+                )
+        if on_payload_bytes is not None:
+            on_payload_bytes(size)
 
 
 @dataclass(frozen=True, slots=True)

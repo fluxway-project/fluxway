@@ -6,18 +6,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fluxway.common.operator_policy import AsyncPolicy, SchedulePolicy
-from fluxway.common.schedule_semantics import compile_phase_schedule
+from fluxway.common.graph.policy import AsyncPolicy, SchedulePolicy
+from fluxway.common.graph.schedule_semantics import compile_phase_schedule
 from fluxway.common.types import DrainBoundary
 from fluxway import OperatorSpec
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
-from fluxway.spmd.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
     ExecutionStatus,
 )
-from fluxway.spmd.worker.admission import StepAdmissionState
-from fluxway.spmd.worker.source_maintenance import SourcePipelineMaintenance
-from fluxway.spmd.worker.worker import (
+from fluxway.spmd_runtime.worker.admission import AdmissionAction, StepAdmissionState
+from fluxway.spmd_runtime.worker.source_maintenance import SourcePipelineMaintenance
+from fluxway.spmd_runtime.worker.worker import (
     LocalInputPrepareRuntime,
     SPMDWorker,
     _PreparedOperatorInput,
@@ -27,12 +27,6 @@ from fluxway.spmd.worker.worker import (
 def _raw_worker_class():
     # pyrefly: ignore [missing-attribute]
     return SPMDWorker.__ray_actor_class__
-
-
-def _attach_schedule_key_methods(stub, raw_cls):
-    stub._uses_lane_aware_phase_priority = raw_cls._uses_lane_aware_phase_priority
-    stub._lane_priority = raw_cls._lane_priority
-    stub._phase_priority = raw_cls._phase_priority
 
 
 def _attach_execution_queue_methods(stub, raw_cls):
@@ -58,7 +52,6 @@ def _attach_execution_queue_methods(stub, raw_cls):
         stub,
     )
     stub._put_execution_item = types.MethodType(raw_cls._put_execution_item, stub)
-    _attach_schedule_key_methods(stub, raw_cls)
 
 
 def _attach_admission_state(stub) -> None:
@@ -403,6 +396,57 @@ def test_local_pipeline_depth_one_preserves_single_running_slot():
     assert not stub._can_start_local_plan("op")
 
 
+@pytest.mark.asyncio
+async def test_step_admission_state_synchronously_defers_and_releases_credit():
+    stub = _make_pipeline_stub(OperatorSpec(name="op"))
+    allowed = {"op": 0}
+    pending_credit: dict[str, list[int]] = {"op": []}
+    enqueued: list[tuple[str, int]] = []
+
+    async def enqueue(op_name: str, step: int) -> None:
+        enqueued.append((op_name, step))
+
+    admission = StepAdmissionState(
+        completed=stub._completed_step_count,
+        scheduled=stub._scheduled_step_count,
+        queue_membership=stub._in_op_step_queue,
+        pending_blocked=stub._pending_blocked,
+        pending_future=stub._pending_future_steps,
+        pending_credit=pending_credit,
+        pending_async_lag=stub._pending_async_lag_steps,
+        pending_phase_order=stub._pending_phase_order_steps,
+        ready_pipeline=stub._ready_pending_pipeline_steps,
+        mailbox_ready=stub._mailbox_ready_steps,
+        running=stub._running_plan_steps,
+        finished=stub._finished_plan_steps,
+        is_periodic=lambda _op: False,
+        is_runnable=lambda _op: True,
+        hold_prepare_token=lambda _op, _step: False,
+        credit_blocked=lambda op_name, step: step > allowed[op_name],
+        async_lag_blocked=lambda _op, _step: False,
+        phase_order_blocked=lambda _op, _step: False,
+        can_start=lambda _op: True,
+    )
+
+    assert admission.evaluate("op", 0).action is AdmissionAction.DISPATCH
+    stub._completed_step_count["op"] = 1
+    stub._scheduled_step_count["op"] = 1
+    decision = admission.evaluate("op", 1)
+    assert decision.action is AdmissionAction.DEFER
+    assert decision.reason == "credit"
+    assert pending_credit["op"] == [1]
+    assert 1 in admission.known_steps("op")
+
+    await admission.release_credit(enqueue)
+    assert enqueued == []
+    assert pending_credit["op"] == [1]
+
+    allowed["op"] = 1
+    await admission.release_credit(enqueue)
+    assert enqueued == [("op", 1)]
+    assert pending_credit["op"] == []
+
+
 def test_local_pipeline_depth_allows_multiple_running_steps():
     stub = _make_pipeline_stub(
         OperatorSpec(
@@ -458,7 +502,6 @@ def test_deadline_boost_schedule_prioritizes_stale_boundary_update():
         raw_cls._prepare_schedule_state, stub
     )
     stub._deadline_boost_active = types.MethodType(raw_cls._deadline_boost_active, stub)
-    _attach_schedule_key_methods(stub, raw_cls)
 
     assert stub._effective_schedule_key("update", 3) < stub._effective_schedule_key(
         "lookup",
@@ -584,7 +627,6 @@ def test_phase_order_schedule_places_forward_before_backward_same_micro_step():
         raw_cls._prepare_schedule_state, stub
     )
     stub._deadline_boost_active = types.MethodType(raw_cls._deadline_boost_active, stub)
-    _attach_schedule_key_methods(stub, raw_cls)
 
     assert stub._effective_schedule_key("forward", 4) < stub._effective_schedule_key(
         "backward",

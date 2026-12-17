@@ -10,8 +10,8 @@ These tests simulate real communication layer workloads:
 import numpy as np
 import pytest
 
-from fluxway.common.tensor_backend import HybridBackend
-from fluxway.common.tensor_components import (
+from fluxway.common.tensor.backend import HybridBackend
+from fluxway.common.tensor.components import (
     dense_path_strides,
     nested_global_positions_kernel,
 )
@@ -634,3 +634,149 @@ class TestHalfPrecisionSupport:
         np.testing.assert_array_equal(
             adopted.astype(np.float32), arr.astype(np.float32)
         )
+
+
+class TestExtendedDTypeOperations:
+    """Comprehensive tests for uint8/int8/uint16/int16/bool/complex/bf16/fp8 ops."""
+
+    @pytest.mark.parametrize("enable_jit", [True, False])
+    @pytest.mark.parametrize(
+        "dtype_name",
+        [
+            "uint8",
+            "int8",
+            "uint16",
+            "int16",
+            "bool",
+            "complex64",
+            "complex128",
+            "float16",
+            "bfloat16",
+            "float8_e4m3fn",
+            "float8_e5m2",
+        ],
+    )
+    def test_take_and_cumsum_across_all_extended_dtypes(self, enable_jit, dtype_name):
+        from fluxway.common.tensor.dlpack import DLPackCompatibleNDArray
+        from fluxway.common.tensor.dtype import DTypeRegistry
+
+        backend = HybridBackend(default_device="cpu", enable_numba_jit=enable_jit)
+        spec = DTypeRegistry.resolve(dtype_name)
+        dt = spec.numpy_dtype
+
+        if spec.is_bool:
+            src_1d = backend.tensor([True, False, True, True], dtype=dt)
+        elif spec.is_complex:
+            src_1d = backend.tensor(
+                [1.0 + 2.0j, -3.0 + 0.5j, 4.0 - 1.0j, 0.0 + 2.0j], dtype=dt
+            )
+        elif spec.is_unsigned_int:
+            src_1d = backend.tensor([200, 100, 50, 10], dtype=dt)
+        elif spec.is_signed_int:
+            src_1d = backend.tensor([100, 50, 40, -10], dtype=dt)
+        else:
+            src_1d = backend.tensor([1.0, 2.0, 4.0, 0.5], dtype=dt)
+
+        idx = backend.tensor([3, 0, 2, 1], dtype=np.int32)
+        taken_1d = backend.take(src_1d, idx)
+        assert taken_1d.dtype == dt
+        np.testing.assert_array_equal(
+            taken_1d.view(np.uint8), np.take(src_1d, idx).view(np.uint8)
+        )
+        if not spec.numpy_native_dlpack:
+            assert isinstance(taken_1d, DLPackCompatibleNDArray)
+            assert taken_1d.__dlpack__() is not None
+
+        src_2d = backend.reshape(src_1d, (2, 2))
+        taken_2d = backend.take(src_2d, backend.tensor([1, 0], dtype=np.int32))
+        assert taken_2d.shape == (2, 2)
+        assert taken_2d.dtype == dt
+        if not spec.numpy_native_dlpack:
+            assert isinstance(taken_2d, DLPackCompatibleNDArray)
+
+        cs = backend.cumsum(src_1d, dim=0)
+        expected_dtype = DTypeRegistry.cumsum_output_dtype(dt)
+        assert cs.dtype == expected_dtype
+        ref = np.cumsum(src_1d, axis=0, dtype=expected_dtype)
+        np.testing.assert_array_equal(cs.view(np.uint8), ref.view(np.uint8))
+
+    @pytest.mark.parametrize(
+        "dtype_name,values,expected_desc_indices",
+        [
+            ("uint8", [0, 255, 1, 255, 0], [1, 3, 2, 0, 4]),
+            ("uint16", [0, 65535, 10, 65535, 0], [1, 3, 2, 0, 4]),
+            ("uint32", [0, 5, 1, 5, 0], [1, 3, 2, 0, 4]),
+            ("uint64", [0, 9, 2, 9, 0], [1, 3, 2, 0, 4]),
+            ("bool", [False, True, False, True], [1, 3, 0, 2]),
+            ("int8", [-128, 127, 0, 127, -128], [1, 3, 2, 0, 4]),
+            ("complex64", [1 + 0j, 3 + 1j, 2 + 5j, 3 + 1j], [1, 3, 2, 0]),
+            ("bfloat16", [0.0, 4.0, 1.0, 4.0, -2.0], [1, 3, 2, 0, 4]),
+            ("float8_e4m3fn", [0.0, 4.0, 1.0, 4.0, -2.0], [1, 3, 2, 0, 4]),
+        ],
+    )
+    def test_argsort_and_sort_descending_stable_unsigned_bool_and_extended(
+        self, cpu_backend, dtype_name, values, expected_desc_indices
+    ):
+        arr = cpu_backend.tensor(values, dtype=dtype_name)
+        idx = cpu_backend.argsort(arr, dim=0, descending=True, stable=True)
+        assert idx.tolist() == expected_desc_indices
+        sorted_vals, sort_idx = cpu_backend.sort(
+            arr, dim=0, descending=True, stable=True
+        )
+        assert sort_idx.tolist() == expected_desc_indices
+        np.testing.assert_array_equal(
+            sorted_vals.view(np.uint8), arr[expected_desc_indices].view(np.uint8)
+        )
+
+    @pytest.mark.parametrize("enable_jit", [True, False])
+    def test_bincount_weighted_narrow_int_half_fp8_and_rejects_complex(
+        self, enable_jit
+    ):
+        backend = HybridBackend(default_device="cpu", enable_numba_jit=enable_jit)
+        bins = backend.tensor([0, 0, 1], dtype=np.int32)
+
+        # uint8 weights summing >255 must promote instead of overflowing 8 bits
+        w_u8 = backend.tensor([200, 100, 50], dtype=np.uint8)
+        out_u8 = backend.bincount(bins, weights=w_u8, minlength=2)
+        np.testing.assert_allclose(out_u8, [300.0, 50.0])
+
+        for dt_name in ("bool", "float16", "bfloat16", "float8_e4m3fn"):
+            w = backend.tensor(
+                [1, 1, 1] if dt_name == "bool" else [1.0, 2.0, 4.0], dtype=dt_name
+            )
+            out = backend.bincount(bins, weights=w, minlength=2)
+            expected = [2.0, 1.0] if dt_name == "bool" else [3.0, 4.0]
+            np.testing.assert_allclose(out, expected)
+
+        with pytest.raises(TypeError, match="complex"):
+            backend.bincount(
+                bins,
+                weights=backend.tensor([1 + 2j, 3 + 0j, 0 + 1j], dtype=np.complex64),
+                minlength=2,
+            )
+
+    @pytest.mark.parametrize("dtype_name", ["bfloat16", "float8_e4m3fn"])
+    def test_cpu_ops_preserve_dlpack_compatible_subclass(self, cpu_backend, dtype_name):
+        from fluxway.common.tensor.dlpack import DLPackCompatibleNDArray
+
+        z = cpu_backend.zeros((2, 2), dtype=dtype_name)
+        o = cpu_backend.ones((2, 2), dtype=dtype_name)
+        f = cpu_backend.full((2, 2), 2.0, dtype=dtype_name)
+        catted = cpu_backend.cat([z, o], dim=0)
+        stacked = cpu_backend.stack([z, f], dim=0)
+        selected = cpu_backend.where(
+            cpu_backend.tensor([[True, False], [False, True]], dtype=np.bool_), o, f
+        )
+        sliced = cpu_backend.dynamic_slice(catted, (1, 0), (2, 2))
+        casted = cpu_backend.cast(
+            cpu_backend.tensor([1.0, 2.0], dtype=np.float32), dtype_name
+        )
+        ro = cpu_backend.readonly_view(z)
+
+        for arr in (z, o, f, catted, stacked, selected, sliced, casted, ro):
+            assert isinstance(arr, DLPackCompatibleNDArray)
+        # Every mutable array must round-trip through DLPack.
+        for arr in (z, o, f, catted, stacked, selected, sliced, casted):
+            adopted = cpu_backend.from_dlpack(cpu_backend.to_dlpack(arr))
+            assert adopted.dtype == arr.dtype
+            np.testing.assert_array_equal(adopted.view(np.uint8), arr.view(np.uint8))

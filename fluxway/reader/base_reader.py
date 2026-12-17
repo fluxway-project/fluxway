@@ -5,10 +5,10 @@ from typing import Any
 
 import numpy as np
 
-from fluxway.common.decorators import operator, spmd
-from fluxway.common.index_descriptor import ContinuousIndex, IndexDescriptor
-from fluxway.common.tensor_backend import get_backend
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.graph.decorators import operator, spmd
+from fluxway.common.tensor.index_descriptor import ContinuousIndex, IndexDescriptor
+from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.common.ingestion import IngestionLayoutActivation
 
 
@@ -19,6 +19,7 @@ class BaseReader:
     rank: int
     world_size: int
     static_args: dict[str, Any]
+    ctx: Any
 
     def __init__(
         self,

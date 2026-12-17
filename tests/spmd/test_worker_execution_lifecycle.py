@@ -1,6 +1,7 @@
 import asyncio
 import time
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -14,17 +15,18 @@ from fluxway.common.types import (
     WorkerHeartbeat,
     WorkerStatus,
 )
-from fluxway.spmd.worker.checkpoint_activity import CheckpointActivity
-from fluxway.spmd.worker.lifecycle import WorkerExecutionLifecycle, WorkerPhase
-from fluxway.spmd.worker.source_scope import SourceExecutionScope
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.driver.executor.base import WorkerShutdownResult
+from fluxway.spmd_runtime.worker.checkpoint_activity import CheckpointActivity
+from fluxway.spmd_runtime.worker.lifecycle import WorkerExecutionLifecycle, WorkerPhase
+from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.control_plane.errors import ExecutionFailedError
 from tests.control_plane.test_execution_lifecycle import harness
 from tests.spmd.test_driver_failure_channel import _driver
 
 
 def fresh_worker():
-    worker = object.__new__(SPMDWorker.__ray_metadata__.modified_class)
+    worker = object.__new__(cast(Any, SPMDWorker).__ray_metadata__.modified_class)
     worker.spmd_id = "proof"
     worker.rank = 0
     worker._execution_lifecycle = WorkerExecutionLifecycle()
@@ -152,7 +154,8 @@ async def test_driver_activation_reserves_phase_without_locking_heartbeat():
     task = asyncio.create_task(driver.activate_execution())
     await asyncio.wait_for(entered.wait(), 1)
     try:
-        assert driver.state_machine.state is DriverState.ACTIVATING
+        state = driver.state_machine.state
+        assert state is DriverState.ACTIVATING
         assert not driver.state_machine.can_transition(
             DriverState.ACTIVATING, DriverEvent.RESTORE_REQUESTED
         )
@@ -252,7 +255,7 @@ async def test_driver_stop_excludes_late_activation_and_shares_shutdown():
 
     driver.executor = SimpleNamespace(
         activate_execution=activate,
-        stop_workers=AsyncMock(return_value=[]),
+        stop_workers=AsyncMock(return_value=WorkerShutdownResult()),
     )
     driver.heartbeat_manager.stop = AsyncMock()
     driver._wait_for_driver_component_notifications = AsyncMock()
@@ -308,7 +311,8 @@ async def test_terminal_notification_failure_cannot_publish_success():
         await controller.state_machine.wait_until_terminal(1) is ControllerState.FAILED
     )
     with pytest.raises(ExecutionFailedError, match="terminal observer failed"):
-        await controller.stop()
+        await controller.wait_for_completion()
+    await controller.stop()
 
 
 @pytest.mark.asyncio

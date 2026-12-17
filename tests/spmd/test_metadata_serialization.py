@@ -27,21 +27,21 @@ import pytest
 
 sys.path.append(os.getcwd())
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.types.configs import SPMDConfig
-from fluxway.common.operator_policy import ArgumentType
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.config import SPMDConfig
+from fluxway.common.graph.policy import ArgumentType
 from fluxway import OperatorSpec
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
-from fluxway.common.decorators import (
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
+from fluxway.common.graph.decorators import (
     operator,
     spmd,
 )
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.logical_partition_binding import LogicalPartitionBinding
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.common.graph.context import OperatorInstanceContainer
+from fluxway.common.graph.logical_partition_binding import LogicalPartitionBinding
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 
@@ -304,7 +304,7 @@ class TestOwnerClassTransport:
         config = _compiled_class_config(_InstantiableModel, "instantiable")
 
         container = OperatorInstanceContainer()
-        caplog.set_level("DEBUG", logger="fluxway.spmd.worker.worker")
+        caplog.set_level("DEBUG", logger="fluxway.spmd_runtime.worker.worker")
 
         SPMDWorker._pre_instantiate_operators(  # type: ignore
             config, rank=0, static_args={}, instance_container=container
@@ -342,7 +342,9 @@ class TestOwnerClassTransport:
             },
             instance_container=container,
         )
-        instance = container.get(config.operator_specs["run"].owner)
+        owner = config.operator_specs["run"].owner
+        assert owner is not None
+        instance = container.get(owner)
         assert instance is not None
         assert instance.payload == expected
 

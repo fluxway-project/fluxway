@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
 
-from fluxway.common import msgpack_codec
+from fluxway.common.core import metadata as msgpack_codec
 
 from fluxway.common.types.checkpoint import (
     CheckpointObjectRef,
@@ -382,7 +382,9 @@ class FilesystemCheckpointComponent(
         self._require_control()
         with self._lifecycle_lock():
             generation: int | None = None
-            grouped: dict[str, list[tuple[CheckpointObjectRef, dict[str, Any]]]] = {}
+            grouped: dict[
+                str | bytes, list[tuple[CheckpointObjectRef, dict[str, Any]]]
+            ] = {}
             for checkpoint_object in request.ordered_candidates:
                 if checkpoint_object.component_id != self.descriptor.component_id:
                     raise ValueError("cleanup candidate belongs to another component")

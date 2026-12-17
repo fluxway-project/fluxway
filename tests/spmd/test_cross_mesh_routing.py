@@ -17,46 +17,44 @@ Test scenarios
 from __future__ import annotations
 
 import unittest
-import jax
-import pytest
-from fluxway.common.tensor_backend import use_backend
 from types import SimpleNamespace
 
-import jax.numpy as jnp
 import numpy as np
+import pytest
 
-from fluxway.common.tensor_backend import get_backend
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.index_descriptor import ExplicitIndex
-from fluxway.common.compiled_graph import (
+from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.index_descriptor import ExplicitIndex
+from fluxway.common.graph import (
     CompiledLogicalTensor,
     CompiledTensorTransfer,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
 )
-from fluxway.common.types.sharding import AlgebraicRouting, ChunkPartition
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.tensor.sharding import AlgebraicRouting, ChunkPartition
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
 from fluxway.transport.manifest import (
     ENTRY_GLOBAL_SHAPE_BEGIN,
     ENTRY_GLOBAL_SHAPE_COUNT,
     ENTRY_AUX,
 )
-from fluxway.spmd.worker.worker import (
+from fluxway.spmd_runtime.worker.worker import (
     SPMDWorker as RaySPMDWorker,
-    _nonzero_1d_indices,
 )
-from fluxway.spmd.worker.assembly import CompiledAssemblePlan
+from fluxway.spmd_runtime.worker.assembly import (
+    CompiledAssemblePlan,
+    nonzero_1d_indices as _nonzero_1d_indices,
+)
+
+jnp = pytest.importorskip("jax.numpy")
 
 SPMDWorker = getattr(RaySPMDWorker, "__ray_actor_class__", RaySPMDWorker)  # type: ignore
 
 
-@pytest.fixture(autouse=True)
-def cpu_transport_backend():
-    with use_backend("hybrid"), jax.default_device(jax.devices("cpu")[0]):
-        yield
+pytestmark = pytest.mark.usefixtures("hybrid_cpu_backend")
 
 
 # ─── Helper: build a minimal TransportTensor ─────────────────────────────────
@@ -101,18 +99,6 @@ def _assembly_worker(rank: int):
     worker.rank = rank
     worker._profiler_runtime = SimpleNamespace(enabled=False)  # type: ignore[assignment]
     worker._op_manager = SimpleNamespace()  # type: ignore[assignment]
-    for name in (
-        "_flatten_shards",
-        "_filter_shards_by_routing",
-        "_get_values",
-        "_get_routing_indices",
-        "_normalize_and_cat_shards",
-        "_maybe_merge_receipts",
-        "_routing_entity_count",
-        "_merge_index_descriptors",
-        "_describe_shard_flow_for_error",
-    ):
-        setattr(worker, name, getattr(SPMDWorker, name).__get__(worker, SPMDWorker))
     return worker
 
 
@@ -175,50 +161,58 @@ def _assemble_dynamic_to_static(worker, plan, input_layout, shards):
                 source_step=shard.source_step,
             )
         shard_map[(plan.source_spmd_id, rank)] = [shard]
-    return SPMDWorker._assemble_dynamic_to_static_tensor(
-        worker,
-        plan.op_name,
-        plan.transfer_code,
-        0,
-        shard_map,
-        input_layout,
+    from fluxway.spmd_runtime.worker.assembly import assemble_dynamic_to_static
+
+    return assemble_dynamic_to_static(
+        op_name=plan.op_name,
+        transfer_code=plan.transfer_code,
+        step=0,
+        worker_rank=worker.rank,
+        shards=shard_map,
+        arrivals=None,
+        input_layout=input_layout,
         assemble_plan=plan,
+        op_manager=worker.op_manager,
+        profiler_recorder=None,
     )
 
 
 class TestSymmetryReceiptHelpers(unittest.TestCase):
-    """Unit tests for _maybe_merge_receipts."""
-
-    def setUp(self):
-        self.w = _assembly_worker(rank=0)
+    """Unit tests for maybe_merge_receipts."""
 
     def test_no_mirror_returns_none(self):
+        from fluxway.spmd_runtime.worker.assembly import maybe_merge_receipts
+
         shards = [
             make_tt([[1.0, 2.0]], receipt=make_receipt([0], [0])),
             make_tt([[3.0, 4.0]], receipt=make_receipt([1], [1])),
         ]
-        result = self.w._maybe_merge_receipts(shards)
+        result = maybe_merge_receipts(shards)
         self.assertIsNotNone(result)
 
     def test_mirror_merges_receipts(self):
+        from fluxway.spmd_runtime.worker.assembly import maybe_merge_receipts
+
         r0 = make_receipt([0, 0], [10, 11])
         r1 = make_receipt([1, 1], [20, 21])
         shards = [
             make_tt([[1.0], [2.0]], receipt=r0),
             make_tt([[3.0], [4.0]], receipt=r1),
         ]
-        result = self.w._maybe_merge_receipts(shards)
+        result = maybe_merge_receipts(shards)
         self.assertIsNotNone(result)
         assert result is not None
         np.testing.assert_array_equal(result.sender_rank_tags, [0, 0, 1, 1])
 
     def test_partial_receipts_returns_none_even_with_mirror_flag(self):
         """If one shard has no receipt, result must be None (no partial provenance)."""
+        from fluxway.spmd_runtime.worker.assembly import maybe_merge_receipts
+
         shards = [
             make_tt([[1.0]], receipt=make_receipt([0], [0])),
             make_tt([[2.0]], receipt=None),
         ]
-        result = self.w._maybe_merge_receipts(shards)
+        result = maybe_merge_receipts(shards)
         self.assertIsNone(result)
 
 
@@ -235,7 +229,7 @@ class TestDynamicToStaticAssembly(unittest.TestCase):
         world_size: int,
         has_mirror: bool,
     ):
-        from fluxway.common.types.sharding import (
+        from fluxway.common.tensor.sharding import (
             AlgebraicRouting,
             ShardingSpec,
             PartitionSpec,
@@ -248,8 +242,10 @@ class TestDynamicToStaticAssembly(unittest.TestCase):
         spec = ShardingSpec(
             routing=AlgebraicRouting(strategy=strategy, partition=PartitionSpec("dp"))
         ).bind(mesh)
+        from fluxway.spmd_runtime.worker.assembly import get_shard_values
+
         w = _assembly_worker(rank=rank)
-        valid = [s for s in shards if get_backend().shape(w._get_values(s))[0] > 0]
+        valid = [s for s in shards if get_backend().shape(get_shard_values(s))[0] > 0]
         if not valid:
             raise ValueError(
                 "Dynamic-to-static assembly requires at least one non-empty shard."
@@ -329,30 +325,29 @@ class TestDynamicToStaticAssembly(unittest.TestCase):
         )
 
     def test_hybrid_routing_dim_one_dynamic_to_static_uses_unpadded_nonzero(self):
-        with use_backend("hybrid"):
-            backend = get_backend()
-            mask = backend.tensor([True, True, False, False])
-            indices_to_take = _nonzero_1d_indices(backend, mask)
-            all_values = backend.tensor(
-                [
-                    [10, 11, 12, 13],
-                    [20, 21, 22, 23],
-                ],
-                dtype=backend.float32(),
-            )
+        backend = get_backend()
+        mask = backend.tensor([True, True, False, False])
+        indices_to_take = _nonzero_1d_indices(backend, mask)
+        all_values = backend.tensor(
+            [
+                [10, 11, 12, 13],
+                [20, 21, 22, 23],
+            ],
+            dtype=backend.float32(),
+        )
 
-            idx_tuple = [slice(None), indices_to_take]
-            local_values = all_values[tuple(idx_tuple)]
-            assembled_data = backend.zeros((2, 2), dtype=all_values.dtype)
-            assembled_data = backend.index_update(
-                assembled_data,
-                (slice(None), backend.tensor([0, 1], dtype=backend.int32())),
-                local_values,
-            )
+        idx_tuple = [slice(None), indices_to_take]
+        local_values = all_values[tuple(idx_tuple)]
+        assembled_data = backend.zeros((2, 2), dtype=all_values.dtype)
+        assembled_data = backend.index_update(
+            assembled_data,
+            (slice(None), backend.tensor([0, 1], dtype=backend.int32())),
+            local_values,
+        )
 
-            data = np.asarray(assembled_data)
-            self.assertEqual(data.shape, (2, 2))
-            np.testing.assert_array_equal(data, [[10, 11], [20, 21]])
+        data = np.asarray(assembled_data)
+        self.assertEqual(data.shape, (2, 2))
+        np.testing.assert_array_equal(data, [[10, 11], [20, 21]])
 
     def test_unequal_shard_sizes(self):
         """
@@ -377,7 +372,7 @@ class TestDynamicToStaticAssembly(unittest.TestCase):
         total = 0
         for rank in range(4):
             result = self._run_rank(rank, all_shards, world_size=4, has_mirror=False)
-            n = int(np.array(result.flat_values).shape[0])
+            n = np.array(result.flat_values).shape[0]
             total += n
         # All 12 items should be distributed without loss
         self.assertEqual(total, 12)
@@ -462,7 +457,7 @@ class TestEmbeddingToDenseFullCommunication(unittest.TestCase):
 
     def test_e2e_embedding_to_dense_communication(self):
         from fluxway.transport.communication import AsyncDataDistributor
-        from fluxway.common.types.sharding import (
+        from fluxway.common.tensor.sharding import (
             AlgebraicRouting,
             ShardingSpec,
             PartitionSpec,
@@ -578,14 +573,19 @@ class TestEmbeddingToDenseFullCommunication(unittest.TestCase):
                 input_layout=target_spec,
                 predecessor_spmd_id="Sparse",
             )
-            assembled = SPMDWorker._assemble_dynamic_to_static_tensor(
-                worker,
-                "step",
-                1,
-                1,
-                shards,
-                target_spec,
+            from fluxway.spmd_runtime.worker.assembly import assemble_dynamic_to_static
+
+            assembled = assemble_dynamic_to_static(
+                op_name="step",
+                transfer_code=1,
+                step=1,
+                worker_rank=worker.rank,
+                shards=shards,
+                arrivals=None,
+                input_layout=target_spec,
                 assemble_plan=assemble_plan,
+                op_manager=worker.op_manager,
+                profiler_recorder=None,
             )
             final_results.append(assembled)
 
@@ -608,8 +608,8 @@ class TestScalarAndComplexObjectRouting(unittest.TestCase):
     """Verifies that scalars and complex objects don't trigger index errors during sharding inference."""
 
     def test_scalar_sharding_inference(self):
-        from fluxway.common.mesh import DeviceMesh
-        from fluxway.common.types.sharding import (
+        from fluxway.common.tensor.mesh import DeviceMesh
+        from fluxway.common.tensor.sharding import (
             AlgebraicRouting,
             ShardingSpec,
             ChunkPartition,
@@ -635,14 +635,14 @@ class TestScalarAndComplexObjectRouting(unittest.TestCase):
 
     def test_extracted_sharding_safety(self):
         # Mocks the _send_output logic in worker.py
-        from fluxway.common.types.tensor import TransportTensor
-        from fluxway.common.types.sharding import (
+        from fluxway.common.tensor.transport_tensor import TransportTensor
+        from fluxway.common.tensor.sharding import (
             AlgebraicRouting,
             ShardingSpec,
             ChunkPartition,
             PartitionSpec,
         )
-        from fluxway.common.mesh import DeviceMesh
+        from fluxway.common.tensor.mesh import DeviceMesh
 
         mesh = DeviceMesh(device_shape=(2,), axis_names=("dp",))
         spec = ShardingSpec(
@@ -672,7 +672,7 @@ class TestStaticToStaticCoverageValidation(unittest.TestCase):
     """
 
     def _make_specs(self, total_items: int, dp: int):
-        from fluxway.common.types.sharding import (
+        from fluxway.common.tensor.sharding import (
             AlgebraicRouting,
             ShardingSpec,
             ChunkPartition,

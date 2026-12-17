@@ -1,12 +1,15 @@
 import pytest
 
-from fluxway.common.decorators import _inject_context_properties, operator_context
+from fluxway.common.graph.context import (
+    OperatorContext,
+    _inject_context_properties,
+    operator_context,
+)
 from fluxway.common.ingestion import (
     SourceScanBudget,
     SourceWorkAssignment,
     SourceWorkItem,
 )
-from fluxway.common.types.configs import OperatorContext
 from fluxway.example.recommendation.reader import RecommendationReader
 from fluxway.example.recommendation.source_adapter import RecommendationSourceAdapter
 

@@ -4,10 +4,9 @@ import threading
 from typing import Any
 import pytest
 
-from fluxway.common.decorators import operator_context
-from fluxway.common.types.configs import OperatorContext
+from fluxway.common.graph.context import OperatorContext, operator_context
 from fluxway.reader.base_reader import BaseReader
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
 
 
 @pytest.mark.asyncio
@@ -21,7 +20,6 @@ async def test_run_in_lane_managed_thread():
         return await runtime.submit(
             target,
             callable_id="test_lane_op",
-            resource_id=0,
             execution_lane=lane,
         )
 
@@ -93,7 +91,6 @@ async def test_run_in_lane_exception_propagation():
         return await runtime.submit(
             target,
             callable_id="test_err_op",
-            resource_id=0,
             execution_lane=lane,
         )
 

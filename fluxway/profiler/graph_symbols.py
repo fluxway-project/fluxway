@@ -3,9 +3,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from fluxway.common.compiled_graph import CompiledGraph, CompiledOperator, OperatorKey
-from fluxway.common.frozen_mapping import freeze_mapping
-from fluxway.common.operator_policy import ArgumentType
+from fluxway.common.graph import CompiledGraph, CompiledOperator, OperatorKey
+from fluxway.common.core.frozen_mapping import freeze_mapping
+from fluxway.common.graph.policy import ArgumentType
 from fluxway.profiler.errors import (
     GraphTraceSymbolConflict,
     MissingGraphTraceSymbol,

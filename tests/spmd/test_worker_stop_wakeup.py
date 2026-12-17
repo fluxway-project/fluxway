@@ -11,24 +11,28 @@ Uses lightweight stubs (no Ray actors) matching the pattern in test_drain_barrie
 
 import asyncio
 import types
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
 
-from fluxway.common.allocation import AllocationRegistry
+from fluxway.common.coherence.allocation import AllocationRegistry
 from fluxway.common.coherence import (
     CoherenceDirectory,
     CoherenceInstance,
     CoherenceSubject,
     ExecutionFenceState,
 )
-from fluxway.common.types.tensor import TransportTensor
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
-from fluxway.spmd.worker.lifecycle import WorkerExecutionLifecycle
-from fluxway.spmd.worker.source_scope import SourceExecutionScope
-from fluxway.spmd.worker.worker import LocalInputPrepareRuntime, SPMDWorker as _ActorCls
+from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway.common.graph.context import OperatorInstanceContainer
+from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
+from fluxway.spmd_runtime.worker.lifecycle import WorkerExecutionLifecycle
+from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
+from fluxway.spmd_runtime.worker.worker import (
+    LocalInputPrepareRuntime,
+    SPMDWorker as _ActorCls,
+)
 
 
 async def _async_admit(directory: CoherenceDirectory, instance) -> None:
@@ -41,7 +45,7 @@ def _make_worker_stub():
     stub = types.SimpleNamespace(
         _execution_lifecycle=WorkerExecutionLifecycle(),
         _driver_handle=None,
-        _drain_step_count=5,
+        _drain_step_count=cast(int | None, 5),
         _drain_cond=asyncio.Condition(),
         _execution_queue=asyncio.PriorityQueue(),
         _execution_queues={},
@@ -69,6 +73,9 @@ def _make_worker_stub():
         _allocation_registry=AllocationRegistry(),
         _checkpoint_coordinator=None,
         _checkpoint_repository_root=None,
+        _predecessor_handlers={},
+        _successor_handlers={},
+        _data_plane_endpoints={},
         _source_scope=SourceExecutionScope(
             acquire=AsyncMock(),
             spawn=asyncio.create_task,
@@ -100,6 +107,9 @@ def _make_worker_stub():
     stub._shutdown_checkpoint_coordinator = types.MethodType(
         raw_cls._shutdown_checkpoint_coordinator, stub
     )
+    stub._shutdown_data_plane_runtime = types.MethodType(
+        raw_cls._shutdown_data_plane_runtime, stub
+    )
     stub.stop = types.MethodType(raw_cls.stop, stub)
     stub._shutdown = types.MethodType(raw_cls._shutdown, stub)
     return stub
@@ -111,7 +121,8 @@ class TestStopWakesDrainCondition:
     @pytest.mark.asyncio
     async def test_drain_cond_woken_by_stop(self):
         stub = _make_worker_stub()
-        assert stub._drain_step_count == 5
+        initial_drain = stub._drain_step_count
+        assert initial_drain == 5
 
         woke_up = asyncio.Event()
 
@@ -378,3 +389,39 @@ class TestStopCancelsRunTask:
 
         await stub.stop()
         assert stub._execution_lifecycle.active is False
+
+    @pytest.mark.asyncio
+    async def test_stop_shuts_down_data_plane_runtime_after_tensor_release(self):
+        stub = _make_worker_stub()
+        events: list[str] = []
+
+        class _TrackingTensor:
+            def _invalidate_runtime_access(self):
+                events.append("tensor_invalidate")
+
+            def _release_runtime_payload(self):
+                events.append("tensor_release")
+
+        class _TrackingSender:
+            async def close(self):
+                events.append("sender_close")
+
+        class _TrackingEndpoint:
+            async def stop(self):
+                events.append("endpoint_stop")
+
+        sender = _TrackingSender()
+        stub._coherence_input_tensors = {("op", 0): [_TrackingTensor()]}
+        stub._predecessor_handlers = {"pred": {0: sender}}
+        stub._successor_handlers = {"succ": {0: sender}}
+        stub._data_plane_endpoints = {"axon": _TrackingEndpoint()}
+
+        await stub.stop()
+
+        assert events == [
+            "tensor_invalidate",
+            "tensor_release",
+            "sender_close",
+            "endpoint_stop",
+        ]
+        assert stub._data_plane_endpoints == {}

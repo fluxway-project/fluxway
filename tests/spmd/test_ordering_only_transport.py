@@ -3,28 +3,28 @@ from types import SimpleNamespace
 import pytest
 
 import fluxway as fw
-from fluxway.common.decorators import operator, spmd
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph.decorators import operator, spmd
+from fluxway.common.graph import (
     CompiledDependency,
     DependencySpec,
     OperatorKey,
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.coherence import ExecutionFenceState
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.spmd.worker.data_plane import (
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.graph.context import OperatorInstanceContainer
+from fluxway.spmd_runtime.worker.data_plane import (
     CompiledSendPlan,
     SuccessorRouteContext,
     build_completed_without_tensor_step_frame_groups,
     build_step_frame_groups,
     compile_send_plan,
 )
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.spmd.worker.operator_manager import OperatorManager
-from fluxway.spmd.worker.worker import SPMDWorker
-from fluxway.rpc.protocol import TransportFrameEnvelope
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.operator_manager import OperatorManager
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
+from fluxway.rpc import TransportFrameEnvelope
 from fluxway.transport.manifest import (
     ENTRY_EXPECTED_COUNT,
     ENTRY_ROUTE_CODE,

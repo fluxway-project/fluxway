@@ -207,8 +207,9 @@ def send_target_frame(
     sender_compute_rounds: int,
 ) -> dict[str, Any]:
     compute_checksum = 0.0
-    for _ in range(sender_compute_rounds):
-        compute_checksum += native_sender_compute(tokens_per_dp, dim)
+    if ps_rank == 0:
+        for _ in range(sender_compute_rounds):
+            compute_checksum += native_sender_compute(tokens_per_dp, dim)
     checksum, token_rows, payloads = frame_payloads(
         dp_rank, step, ps_rank, tokens_per_dp, ps_count, table_count, dim
     )

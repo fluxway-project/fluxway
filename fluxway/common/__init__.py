@@ -1,10 +1,7 @@
-"""Common utilities and types for Fluxway framework."""
+"""Common utilities and layered domain packages for Fluxway framework."""
 
-# Ensure INFO logs are visible even when importing subpackages directly.
-from .utils.logging import ensure_logging_configured
+from fluxway.common.core.logging import ensure_logging_configured
 
-from .logical_partition_binding import LogicalPartitionBinding
-
-__all__ = ["ensure_logging_configured", "LogicalPartitionBinding"]
+__all__ = ["ensure_logging_configured"]
 
 ensure_logging_configured()

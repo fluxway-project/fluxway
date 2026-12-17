@@ -5,7 +5,7 @@ from collections.abc import Callable, Awaitable
 import logging
 import ray
 
-from fluxway.common import asyncio_runtime
+from fluxway.common.runtime import asyncio_runtime
 
 logger = logging.getLogger(__name__)
 

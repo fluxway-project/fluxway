@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
-from fluxway.profiler.config import ProfilerConfig, ProfilerDiagnostic
 from fluxway.profiler.clock import ClockCalibration
+from fluxway.profiler.config import ProfilerConfig, ProfilerDiagnostic
 from fluxway.profiler.diagnostics import HeartbeatProfilerObserver
-from fluxway.profiler.record import ProfilerSnapshot, TraceArena
+from fluxway.profiler.record import ProfilerSnapshot, RecordingChange, TraceArena
 from fluxway.profiler.recorder import TraceRecorder
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
 from fluxway.profiler.wrappers import (
     TracingDataPlaneBackendExecutor,
     TracingDataPlaneCallable,
@@ -15,6 +14,7 @@ from fluxway.profiler.wrappers import (
     TracingUserCallableExecutor,
     TracingWorkerMailbox,
 )
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 
 
 class ProfilerRuntimeFactory:
@@ -22,7 +22,10 @@ class ProfilerRuntimeFactory:
         self,
         recorder: TraceRecorder | None = None,
         diagnostics: frozenset[ProfilerDiagnostic] = frozenset(),
+        *,
+        process_name: str = "controller",
     ) -> None:
+        self._process_name = process_name
         self._recorder = recorder
         self._diagnostics = diagnostics
 
@@ -33,24 +36,40 @@ class ProfilerRuntimeFactory:
         *,
         process_name: str,
     ) -> ProfilerRuntimeFactory:
-        if config is None:
-            return cls()
+        runtime = cls(process_name=process_name)
+        if config is not None:
+            runtime._configure(config)
+        return runtime
+
+    def _configure(self, config: ProfilerConfig) -> None:
         arena = TraceArena(config.buffer_bytes_per_process)
-        recorder = TraceRecorder(
+        self._recorder = TraceRecorder(
             arena,
             run_id=config.run_id,
-            process_name=process_name,
+            process_name=self._process_name,
             clock_calibration=ClockCalibration.measure(
                 rounds=config.clock_sync_rounds,
                 max_uncertainty_ns=config.max_clock_uncertainty_ns,
             ),
             step_filter=config.create_step_filter(),
             level=config.level,
+            recording_enabled=config.record_on_start,
         )
-        return cls(
-            recorder,
-            diagnostics=cast(frozenset[ProfilerDiagnostic], config.diagnostics),
-        )
+        self._diagnostics = config.diagnostics
+
+    def attach(self) -> None:
+        """Install instrumentation on demand without enabling automatic file export."""
+        if self._recorder is None:
+            self._configure(
+                ProfilerConfig(trace_dir=".", run_id="live", record_on_start=False)
+            )
+
+    def transition(self, change: RecordingChange) -> ProfilerSnapshot | None:
+        if change.enabled:
+            self.attach()
+        if self._recorder is None:
+            return None
+        return self._recorder.transition(change)
 
     @property
     def enabled(self) -> bool:

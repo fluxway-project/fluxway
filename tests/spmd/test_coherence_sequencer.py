@@ -10,7 +10,7 @@ from fluxway.common.coherence import (
     CoherenceStateTransitionError,
     CoherenceInstance,
 )
-from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
+from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
 
 
 def _instance(subject: CoherenceSubject, epoch: int) -> CoherenceInstance:
@@ -428,7 +428,7 @@ async def test_ambiguous_tickets_without_ticket_id_raises_error():
 
 
 def test_fsm_state_setter_enforces_transition_rules():
-    from fluxway.spmd.worker.coherence_sequencer import _Ticket, _TicketPhase
+    from fluxway.spmd_runtime.worker.coherence_sequencer import _Ticket, _TicketPhase
 
     subject = CoherenceSubject(1, 0, 99)
     inst = CoherenceInstance(subject, 0)
@@ -446,7 +446,7 @@ def test_fsm_state_setter_enforces_transition_rules():
 
 @pytest.mark.asyncio
 async def test_transport_tensor_ticket_id_lease_propagation():
-    from fluxway.common.types.tensor import TransportTensor
+    from fluxway.common.tensor.transport_tensor import TransportTensor
     import numpy as np
 
     deliver_gate = asyncio.Event()

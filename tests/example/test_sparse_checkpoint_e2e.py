@@ -4,22 +4,12 @@ import inspect
 from dataclasses import replace
 from typing import Any
 
-from fluxway.common.decorators import data_type, operator, spmd
-from fluxway.control_plane.graph.functional import FunctionalGraph
-from fluxway.resources import ResourceProfile
-
-import lance
 import numpy as np
 import pytest
-import sparse_embedding as se
-from sparse_embedding.checkpoint import (
-    CheckpointSaveMode,
-    PartitionSpec,
-    RestorePlan,
-)
-from sparse_embedding.checkpoint.base import CheckpointConflictError
-from sparse_embedding.checkpoint.schema import SNAPSHOT_MANIFEST_DATASET
 
+from fluxway.common.graph.decorators import data_type, operator, spmd
+from fluxway.control_plane.graph.functional import FunctionalGraph
+from fluxway.resources import ResourceProfile
 from fluxway.common.types.checkpoint import (
     CheckpointComponentCapability,
     CheckpointCommitPermit,
@@ -38,12 +28,23 @@ from fluxway.control_plane.checkpointer.component import CheckpointComponentRegi
 from fluxway.control_plane.checkpointer.checkpoint import FluxwayCheckpointer
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
 from fluxway.common.types.checkpoint import CheckpointRetentionPolicy
-from fluxway.integrations.sparse_embedding.checkpoint import (
+from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
+
+se = pytest.importorskip("sparse_embedding")
+lance = pytest.importorskip("lance")
+
+from sparse_embedding.checkpoint import (  # noqa: E402
+    CheckpointSaveMode,
+    PartitionSpec,
+    RestorePlan,
+)
+from sparse_embedding.checkpoint.base import CheckpointConflictError  # noqa: E402
+from sparse_embedding.checkpoint.schema import SNAPSHOT_MANIFEST_DATASET  # noqa: E402
+from fluxway.integrations.sparse_embedding.checkpoint import (  # noqa: E402
     LocalLanceStorageFactory,
     SparseEmbeddingCheckpointComponent,
     compact_sparse_checkpoints,
 )
-from fluxway.spmd.worker.checkpoint import WorkerCheckpointCoordinator
 
 
 def _config() -> se.EmbeddingConfig:

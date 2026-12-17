@@ -1,0 +1,38 @@
+# syntax=docker/dockerfile:1
+
+ARG FLUXWAY_BASE_IMAGE=fluxway-base
+
+FROM ${FLUXWAY_BASE_IMAGE} AS dev
+
+LABEL org.opencontainers.image.title="fluxway-dev" \
+      org.opencontainers.image.description="Fluxway CPU development, testing, and CI image"
+
+ENV JAX_PLATFORMS=cpu \
+    OMP_NUM_THREADS=2 \
+    XLA_PYTHON_CLIENT_PREALLOCATE=false
+
+ARG INSTALL_PERFETTO_CLI=true
+ARG FLUXWAY_EXTRAS=jax,profiler,visualization
+ARG FLUXWAY_PIP_GROUPS=lint,test,build
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends vim && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN if [ "${INSTALL_PERFETTO_CLI}" = "true" ]; then \
+        /usr/local/lib/fluxway-docker/install-perfetto.sh; \
+    elif [ "${INSTALL_PERFETTO_CLI}" != "false" ]; then \
+        echo "ERROR: INSTALL_PERFETTO_CLI must be 'true' or 'false' (got '${INSTALL_PERFETTO_CLI}')." >&2; \
+        exit 1; \
+    fi
+
+RUN --mount=type=bind,source=.,target=/tmp/fluxway-src \
+    --mount=type=cache,target=/root/.cache/pip \
+    /usr/local/lib/fluxway-docker/install-fluxway.sh \
+        --src /tmp/fluxway-src \
+        --extras "${FLUXWAY_EXTRAS}" \
+        --groups "${FLUXWAY_PIP_GROUPS}" \
+        --auto-cuda false
+
+CMD ["/bin/bash"]

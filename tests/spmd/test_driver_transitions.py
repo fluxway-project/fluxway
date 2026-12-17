@@ -1,5 +1,5 @@
 from fluxway.common.types import DriverEvent, DriverState
-from fluxway.spmd.driver.state_machine.driver_transitions import (
+from fluxway.spmd_runtime.driver.state_machine.driver_transitions import (
     DriverEffect,
     plan_driver_transition,
 )

@@ -16,7 +16,7 @@ from fluxway.common.types import (
     DriverState,
     HeartbeatConfig,
 )
-from fluxway.spmd.driver.heartbeat import HeartbeatManager
+from fluxway.spmd_runtime.driver.heartbeat import HeartbeatManager
 
 
 @pytest.mark.asyncio

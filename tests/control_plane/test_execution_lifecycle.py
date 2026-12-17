@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,13 +18,13 @@ from fluxway.control_plane.controller import ControllerActor
 from fluxway.control_plane.lifecycle import ExecutionLifecycle
 from fluxway.control_plane.state_machine import ControllerStateMachine
 from fluxway.control_plane.spmd_manager.manager import SPMDHandle, SPMDManager
-from fluxway.spmd.driver.driver import SPMDDriver
-from fluxway.spmd.driver.snapshot.orchestrator import SnapshotOrchestrator
-from fluxway.spmd.driver.state_machine import DriverStateMachine
-from fluxway.spmd.driver.synchronizer import SPMDSynchronizer
+from fluxway.spmd_runtime.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.driver.snapshot.orchestrator import SnapshotOrchestrator
+from fluxway.spmd_runtime.driver.state_machine import DriverStateMachine
+from fluxway.spmd_runtime.driver.synchronizer import SPMDSynchronizer
 
-Controller = ControllerActor.__ray_metadata__.modified_class
-Driver = SPMDDriver.__ray_metadata__.modified_class
+Controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
+Driver = cast(Any, SPMDDriver).__ray_metadata__.modified_class
 
 
 def harness(count=2):
@@ -50,7 +51,7 @@ def harness(count=2):
     controller._finalize_runtime = AsyncMock()
     controller._state_machine = machine
     controller._execution_lifecycle = ExecutionLifecycle(controller)
-    calls = []
+    calls: list[tuple[Any, ...]] = []
     receivers = {}
     handles = {}
     for index in range(count):
@@ -82,8 +83,8 @@ def harness(count=2):
             sync,
             None,
             fsm,
-            SimpleNamespace(enabled=False),
-            None,
+            cast(Any, SimpleNamespace(enabled=False)),
+            cast(Any, None),
             AsyncMock(),
         )
         receivers[name] = receiver
@@ -376,7 +377,9 @@ async def test_resume_defers_terminal_until_every_driver_resumed():
     await controller.start()
     for receiver in receivers.values():
         receiver.synchronizer.report_worker_op_completed(0, "read", 10)
-        await receiver._drained_component_notification
+        notification = receiver._drained_component_notification
+        assert notification is not None
+        await notification
     await controller._reduce_drain_event(DrainEvent(DrainEventKind.DRAIN_COMPLETE, 10))
     await controller._reduce_drain_event(DrainEvent(DrainEventKind.SNAPSHOT_BEGIN, 10))
     await controller._reduce_drain_event(
@@ -448,7 +451,9 @@ async def test_drained_save_commit_resume_or_complete(terminal):
     await controller.start()
     receiver = receivers["driver0"]
     receiver.synchronizer.report_worker_op_completed(0, "read", 10)
-    await receiver._drained_component_notification
+    notification = receiver._drained_component_notification
+    assert notification is not None
+    await notification
     await controller.report_driver_drained("driver0", controller._admission)
     await asyncio.wait_for(controller._checkpoint_task, 2)
     assert controller._drain_boundary.committed_cut == 10
@@ -478,7 +483,9 @@ async def test_failed_save_is_visible_and_never_resumes():
     await controller.start()
     receiver = receivers["driver0"]
     receiver.synchronizer.report_worker_op_completed(0, "read", 10)
-    await receiver._drained_component_notification
+    notification = receiver._drained_component_notification
+    assert notification is not None
+    await notification
     await controller.report_driver_drained("driver0", controller._admission)
     with pytest.raises(RuntimeError, match="save failed"):
         await asyncio.wait_for(controller._checkpoint_task, 2)
@@ -583,3 +590,210 @@ async def test_terminal_shortening_progresses_while_old_driver_rpc_waits():
         ("driver0", "admit", 10),
         ("driver0", "admit", 2),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("export_on_failure", [False, True])
+async def test_failure_and_cancellation_respect_export_on_failure(
+    tmp_path, export_on_failure
+):
+    from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
+
+    # 1. Failure path
+    fail_cfg = ProfilerConfig(
+        trace_dir=str(tmp_path),
+        run_id="fail-test",
+        export_on_failure=export_on_failure,
+    )
+    controller, handles, _, _ = harness(1)
+    controller._profiler_config = fail_cfg
+    controller._profiler_runtime = ProfilerRuntimeFactory.from_config(
+        fail_cfg, process_name="controller"
+    )
+    await controller.start()
+    handles["driver0"].request_drain.remote = AsyncMock(
+        side_effect=RuntimeError("boom")
+    )
+    with pytest.raises(RuntimeError, match="boom"):
+        await controller._reduce_drain_event(
+            DrainEvent(DrainEventKind.TERMINAL_OBSERVATION, 2)
+        )
+    assert (
+        await controller.state_machine.wait_until_terminal(2) is ControllerState.FAILED
+    )
+    if export_on_failure:
+        controller._finalize_runtime.assert_awaited_once_with(
+            export_profiler_trace=True,
+            best_effort_profiler_export=True,
+        )
+    else:
+        controller._finalize_runtime.assert_awaited_once_with(
+            export_profiler_trace=False
+        )
+
+    # 2. Cancellation path
+    cancel_cfg = ProfilerConfig(
+        trace_dir=str(tmp_path),
+        run_id="cancel-test",
+        export_on_failure=export_on_failure,
+    )
+    controller_cancel, _, _, _ = harness(1)
+    controller_cancel._profiler_config = cancel_cfg
+    controller_cancel._profiler_runtime = ProfilerRuntimeFactory.from_config(
+        cancel_cfg, process_name="controller"
+    )
+    await controller_cancel.start()
+    await controller_cancel._execution_lifecycle.cancel()
+    assert (
+        await controller_cancel.state_machine.wait_until_terminal(2)
+        is ControllerState.CANCELLED
+    )
+    if export_on_failure:
+        controller_cancel._finalize_runtime.assert_awaited_once_with(
+            export_profiler_trace=True,
+            best_effort_profiler_export=True,
+        )
+    else:
+        controller_cancel._finalize_runtime.assert_awaited_once_with(
+            export_profiler_trace=False
+        )
+
+
+@pytest.mark.asyncio
+async def test_cancel_preserves_failure_and_reuses_terminal_cleanup():
+    from fluxway.control_plane.errors import ExecutionFailedError
+
+    controller, *_ = harness(1)
+    lifecycle = controller._execution_lifecycle
+    await lifecycle.fail(ValueError("producer failed"), "EXECUTE")
+    assert (
+        await controller.state_machine.wait_until_terminal(2) is ControllerState.FAILED
+    )
+    with pytest.raises(ExecutionFailedError) as error:
+        try:
+            await controller.wait_for_completion()
+        finally:
+            await lifecycle.cancel()
+    assert error.value.__context__ is None
+    await lifecycle.cancel()
+    controller._finalize_runtime.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_first_cancel_reports_cleanup_failure_only_once():
+    from fluxway.control_plane.errors import ExecutionFailedError
+
+    controller, *_ = harness(1)
+    controller._finalize_runtime.side_effect = ValueError("cleanup failed")
+    with pytest.raises(ExecutionFailedError, match="cleanup failed"):
+        await controller.stop()
+    await controller.stop()
+    controller._finalize_runtime.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [None, 10.0])
+async def test_waiter_cancellation_is_isolated(timeout):
+    from fluxway.control_plane.execution import GraphExecution
+
+    result = asyncio.get_running_loop().create_future()
+    handle = SimpleNamespace(
+        wait_for_completion=SimpleNamespace(remote=lambda _: result)
+    )
+    execution = GraphExecution(handle, None, None)
+    first, second = [asyncio.create_task(execution.wait(timeout)) for _ in range(2)]
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    result.set_result(True)
+    await second
+    await execution.wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled"])
+async def test_stop_response_does_not_overwrite_pending_completion(outcome):
+    from fluxway.control_plane.execution import GraphExecution
+
+    result = asyncio.get_running_loop().create_future()
+    waiting = asyncio.Event()
+
+    async def completion(_):
+        waiting.set()
+        return await result
+
+    handle = SimpleNamespace(
+        wait_for_completion=SimpleNamespace(remote=completion),
+        stop=SimpleNamespace(remote=AsyncMock()),
+    )
+    execution = GraphExecution(handle, None, None)
+    pending = asyncio.create_task(execution.wait())
+    await waiting.wait()
+    await execution.cancel()
+    assert not result.done()
+    if outcome == "completed":
+        result.set_result(True)
+        await pending
+        await execution.wait()
+        return
+    if outcome == "failed":
+        result.set_exception(ValueError("producer failed"))
+        expected = ValueError
+    else:
+        result.cancel()
+        expected = asyncio.CancelledError
+    with pytest.raises(expected):
+        await pending
+    with pytest.raises(expected):
+        await execution.wait()
+
+
+@pytest.mark.asyncio
+async def test_report_spmd_completed_waits_for_all_spmds():
+    controller, _, _, _ = harness(2)
+    controller.state_machine._state = ControllerState.RUNNING
+    controller._heartbeat_manager = SimpleNamespace(
+        get_driver_heartbeat=AsyncMock(return_value=object())
+    )
+
+    await controller.report_spmd_completed("driver0")
+    assert controller.state_machine.state is ControllerState.RUNNING
+
+    with pytest.raises(ValueError, match="Unknown SPMD"):
+        await controller.report_spmd_completed("nonexistent")
+
+    await controller.report_spmd_completed("driver1")
+    assert controller.state_machine.state in (
+        ControllerState.COMPLETING,
+        ControllerState.COMPLETED,
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancel_racing_concurrent_failing_transition_does_not_raise():
+    controller, *_ = harness(1)
+    controller.state_machine._state = ControllerState.RUNNING
+    cleanup_gate = asyncio.Event()
+    original_finalize = controller._finalize_runtime
+
+    async def slow_finalize(*args, **kwargs):
+        await cleanup_gate.wait()
+        return await original_finalize(*args, **kwargs)
+
+    controller._finalize_runtime = AsyncMock(side_effect=slow_finalize)
+    orig_trigger = controller.state_machine.trigger_event
+
+    async def racing_trigger(event, **kwargs):
+        if event.name == "CANCEL":
+            await controller._execution_lifecycle.fail(ValueError("boom"), "RUNTIME")
+            return False
+        return await orig_trigger(event, **kwargs)
+
+    controller.state_machine.trigger_event = racing_trigger  # type: ignore[method-assign]
+
+    cancel_task = asyncio.create_task(controller._execution_lifecycle.cancel())
+    await asyncio.sleep(0)
+    cleanup_gate.set()
+    await cancel_task
+    assert controller.state_machine.state is ControllerState.FAILED

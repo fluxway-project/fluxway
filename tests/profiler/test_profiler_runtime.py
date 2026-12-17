@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import importlib.util
 import inspect
@@ -12,11 +13,11 @@ import numpy as np
 import pytest
 
 import fluxway as fw
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.profiler import (
     CausalClockViolation,
     MissingAxonNativeHlc,
@@ -36,7 +37,7 @@ from fluxway.profiler.graph_symbols import GraphTraceSymbols
 from fluxway.profiler.perfetto_writer import PerfettoTraceWriter
 from fluxway.profiler.record import (
     PAYLOAD_START_COLUMN,
-    RECORD_WIDTH,
+    RECORD_BYTES,
     ProfilerSnapshot,
     TraceArena,
     TraceCarrier,
@@ -60,13 +61,13 @@ from fluxway.profiler.snapshots import merge_profiler_snapshots
 from fluxway.profiler.filtering import filter_steady_state_records
 from fluxway.profiler.filtering import StepFilter
 from fluxway.control_plane.controller import ControllerActor
-from fluxway.rpc.protocol import DataPlaneCallable, ReceiverIngressCompletion
-from fluxway.rpc.protocol import TransportFrameEnvelope
+from fluxway.rpc import DataPlaneCallable, ReceiverIngressCompletion
+from fluxway.rpc import TransportFrameEnvelope
 from tests.compiled_graph_fixtures import compiled_spmd_spec
-from fluxway.spmd.worker.mailbox import WorkerMailbox
-from fluxway.spmd.worker.local_plan import LocalStepContext, LocalStepPlan
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
-from fluxway.spmd.worker.user_callable_executor import (
+from fluxway.spmd_runtime.worker.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.local_plan import LocalStepContext, LocalStepPlan
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.user_callable_executor import (
     USER_CALLABLE_DEFAULT_OPERATOR_LANE,
     SPMDObjectScope,
     UserCallableExecutor,
@@ -255,7 +256,6 @@ async def test_user_callable_execute_records_compiled_operator_identity(tmp_path
         UserCallableSpec(
             callable_id="lookup",
             fn=fn,
-            resource_id=1,
             operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
             operator_is_coroutine_function=True,
             operator_step=9,
@@ -307,7 +307,6 @@ async def test_user_callable_execute_requires_compiled_graph_identity(tmp_path):
             UserCallableSpec(
                 callable_id="lookup",
                 fn=fn,
-                resource_id=1,
                 operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
                 operator_is_coroutine_function=True,
                 operator_step=9,
@@ -344,12 +343,27 @@ def test_profiler_config_defaults_to_standard_level(tmp_path):
     config = ProfilerConfig(trace_dir=str(tmp_path), run_id="run")
 
     assert config.level is ProfilerLevel.STANDARD
+    assert config.export_on_failure is False
+    assert config.failure_export_timeout_s == 10.0
+
+    with pytest.raises(TypeError, match="export_on_failure"):
+        ProfilerConfig(
+            trace_dir=str(tmp_path),
+            run_id="bad",
+            export_on_failure=cast(Any, "yes"),
+        )
+    with pytest.raises(ValueError, match="failure_export_timeout_s"):
+        ProfilerConfig(
+            trace_dir=str(tmp_path),
+            run_id="bad",
+            failure_export_timeout_s=0.0,
+        )
 
 
 @pytest.mark.asyncio
 async def test_profiler_level_filters_internal_scheduler_events():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=16 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=16 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
         level=ProfilerLevel.STANDARD,
@@ -378,7 +392,7 @@ async def test_profiler_level_filters_internal_scheduler_events():
 @pytest.mark.asyncio
 async def test_trace_recorder_skips_step_level_records_below_threshold():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=8 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=8 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
         step_filter=StepFilter(skip_initial_steps=2),
@@ -407,7 +421,7 @@ async def test_trace_recorder_skips_step_level_records_below_threshold():
 
 def test_scheduler_loop_uses_responsibility_track():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=2 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=2 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
     )
@@ -423,7 +437,7 @@ def test_scheduler_loop_uses_responsibility_track():
 @pytest.mark.asyncio
 async def test_checkpoint_storage_uses_responsibility_track():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=4 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=4 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
     )
@@ -440,7 +454,7 @@ async def test_checkpoint_storage_uses_responsibility_track():
 @pytest.mark.asyncio
 async def test_tracing_local_step_plan_requires_step_context():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=4 * RECORD_WIDTH * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=4 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
     )
@@ -453,7 +467,7 @@ async def test_tracing_local_step_plan_requires_step_context():
 @pytest.mark.asyncio
 async def test_skipped_trace_span_preserves_wrapped_exception():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=8 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=8 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
         step_filter=StepFilter(skip_initial_steps=1),
@@ -479,7 +493,7 @@ def test_user_profiler_disabled_is_noop_without_attr_validation():
 
 def test_user_profiler_scope_event_record_readable_payload():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=8 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=8 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
     )
@@ -516,7 +530,7 @@ def test_user_profiler_scope_event_record_readable_payload():
 
 def test_user_profiler_enabled_rejects_invalid_inputs():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=8 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=8 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
     )
@@ -537,7 +551,7 @@ def test_user_profiler_enabled_rejects_invalid_inputs():
 
 def test_user_profiler_skip_initial_steps_applies_to_custom_records():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=8 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=8 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
         step_filter=StepFilter(skip_initial_steps=2),
@@ -561,7 +575,7 @@ def test_user_profiler_skip_initial_steps_applies_to_custom_records():
 @pytest.mark.asyncio
 async def test_steady_state_filter_removes_lifecycle_records():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=8 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=8 * RECORD_BYTES),
         run_id="run",
         process_name="driver/spmd/driver",
     )
@@ -632,7 +646,7 @@ async def test_controller_export_includes_control_plane_snapshot(
 
 
 def test_trace_arena_fixed_capacity_exhaustion():
-    arena = TraceArena(buffer_bytes=16 * np.dtype(np.int64).itemsize)
+    arena = TraceArena(buffer_bytes=RECORD_BYTES)
     arena.append(
         kind=TraceEventKind.INSTANT,
         ts_ns=1,
@@ -652,7 +666,7 @@ def test_trace_arena_fixed_capacity_exhaustion():
 
 
 def test_profiler_buffer_exhausted_carries_structured_context():
-    arena = TraceArena(buffer_bytes=16 * np.dtype(np.int64).itemsize)
+    arena = TraceArena(buffer_bytes=RECORD_BYTES)
     arena.append(
         kind=TraceEventKind.INSTANT,
         ts_ns=1,
@@ -753,7 +767,7 @@ async def test_tracing_data_plane_callable_delegates_and_records(tmp_path):
 
 def test_recorder_metadata_contains_semantic_payload_schema():
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=4 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=4 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
     )
@@ -824,7 +838,7 @@ def test_trace_hierarchy_models_fluxway_abstractions():
 
 def test_perfetto_writer_dependency_contract(tmp_path):
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=4 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=4 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
     )
@@ -835,7 +849,7 @@ def test_perfetto_writer_dependency_contract(tmp_path):
         clock_source=1,
     )
     if importlib.util.find_spec("perfetto") is None:
-        with pytest.raises(ImportError, match="perfetto==0.57.1"):
+        with pytest.raises(ImportError, match="optional dependency.*perfetto"):
             PerfettoTraceWriter()
         return
 
@@ -854,11 +868,10 @@ def test_perfetto_writer_dependency_contract(tmp_path):
 async def test_perfetto_writer_decodes_interned_debug_annotations(tmp_path):
     if importlib.util.find_spec("perfetto") is None:
         pytest.skip("perfetto is not installed")
-    # pyrefly: ignore [missing-import]
     from perfetto.protos.perfetto.trace import perfetto_trace_pb2 as proto
 
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=8 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=8 * RECORD_BYTES),
         run_id="run",
         process_name="worker/embedding/rank:0",
     )
@@ -891,7 +904,7 @@ async def test_perfetto_writer_decodes_interned_debug_annotations(tmp_path):
 
     trace = proto.Trace()
     trace.ParseFromString(path.read_bytes())
-    annotations = {}
+    annotations: dict[str, Any] = {}
     for packet in trace.packet:
         event = packet.track_event
         if event.name != "user_callable.execute":
@@ -900,7 +913,7 @@ async def test_perfetto_writer_decodes_interned_debug_annotations(tmp_path):
             if annotation.HasField("string_value"):
                 annotations[annotation.name] = annotation.string_value
             elif annotation.HasField("int_value"):
-                annotations[annotation.name] = int(annotation.int_value)
+                annotations[annotation.name] = annotation.int_value
         break
 
     assert annotations["graph_id"] == _TRACE_PLAN.graph_id
@@ -914,7 +927,7 @@ async def test_perfetto_writer_decodes_interned_debug_annotations(tmp_path):
     assert "input_signature_id" not in annotations
     assert "output_signature_id" not in annotations
 
-    local_step_annotations = {}
+    local_step_annotations: dict[str, Any] = {}
     for packet in trace.packet:
         event = packet.track_event
         if event.name != "local_step_plan.execute":
@@ -923,7 +936,7 @@ async def test_perfetto_writer_decodes_interned_debug_annotations(tmp_path):
             if annotation.HasField("string_value"):
                 local_step_annotations[annotation.name] = annotation.string_value
             elif annotation.HasField("int_value"):
-                local_step_annotations[annotation.name] = int(annotation.int_value)
+                local_step_annotations[annotation.name] = annotation.int_value
         break
 
     assert local_step_annotations["op_id"] == "lookup"
@@ -940,11 +953,10 @@ async def test_perfetto_writer_assigns_overlapping_slices_to_lanes(
 ):
     if importlib.util.find_spec("perfetto") is None:
         pytest.skip("perfetto is not installed")
-    # pyrefly: ignore [missing-import]
     from perfetto.protos.perfetto.trace import perfetto_trace_pb2 as proto
 
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=8 * RECORD_WIDTH * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=8 * RECORD_BYTES),
         run_id="run",
         process_name="worker/embedding/rank:3",
     )
@@ -983,19 +995,19 @@ async def test_perfetto_writer_assigns_overlapping_slices_to_lanes(
             if event.name != "local_step_plan.execute":
                 continue
             step = next(
-                int(annotation.int_value)
+                annotation.int_value
                 for annotation in event.debug_annotations
                 if annotation.name == "step"
             )
-            active_by_track[int(event.track_uuid)] = step
+            active_by_track[event.track_uuid] = step
         elif event.type == proto.TrackEvent.TYPE_SLICE_END:
             assert event.name == ""
             assert not event.debug_annotations
-            step = active_by_track.pop(int(event.track_uuid))
+            step = active_by_track.pop(event.track_uuid)
         else:
             continue
         events_by_step[step].append(
-            (int(event.type), int(packet.timestamp), int(event.track_uuid))
+            (int(event.type), packet.timestamp, event.track_uuid)
         )
     assert not active_by_track
 
@@ -1019,11 +1031,10 @@ async def test_perfetto_writer_assigns_overlapping_slices_to_lanes(
 def test_perfetto_writer_expands_user_profiler_attrs(tmp_path):
     if importlib.util.find_spec("perfetto") is None:
         pytest.skip("perfetto is not installed")
-    # pyrefly: ignore [missing-import]
     from perfetto.protos.perfetto.trace import perfetto_trace_pb2 as proto
 
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=8 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=8 * RECORD_BYTES),
         run_id="run",
         process_name="worker/embedding/rank:0",
     )
@@ -1054,7 +1065,7 @@ def test_perfetto_writer_expands_user_profiler_attrs(tmp_path):
 
     trace = proto.Trace()
     trace.ParseFromString(path.read_bytes())
-    annotations = {}
+    annotations: dict[str, Any] = {}
     for packet in trace.packet:
         event = packet.track_event
         if event.name != "user.embedding_lookup":
@@ -1063,9 +1074,9 @@ def test_perfetto_writer_expands_user_profiler_attrs(tmp_path):
             if annotation.HasField("string_value"):
                 annotations[annotation.name] = annotation.string_value
             elif annotation.HasField("int_value"):
-                annotations[annotation.name] = int(annotation.int_value)
+                annotations[annotation.name] = annotation.int_value
             elif annotation.HasField("bool_value"):
-                annotations[annotation.name] = bool(annotation.bool_value)
+                annotations[annotation.name] = annotation.bool_value
             elif annotation.HasField("double_value"):
                 annotations[annotation.name] = float(annotation.double_value)
         break
@@ -1084,12 +1095,12 @@ def test_perfetto_writer_expands_user_profiler_attrs(tmp_path):
 
 def test_merge_profiler_snapshots_applies_offsets_and_rejects_metadata_conflicts():
     first = TraceRecorder(
-        TraceArena(buffer_bytes=4 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=4 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
     )
     second = TraceRecorder(
-        TraceArena(buffer_bytes=4 * 16 * np.dtype(np.int64).itemsize),
+        TraceArena(buffer_bytes=4 * RECORD_BYTES),
         run_id="run",
         process_name="worker/spmd/rank:0",
     )
@@ -1184,3 +1195,433 @@ async def test_driver_checkpoint_spans_record_canonical_checkpoint_id():
         == "chk_restore_test"
     )
     assert int(restore_row[PAYLOAD_START_COLUMN + 1]) == 3
+
+
+@pytest.mark.asyncio
+async def test_best_effort_preserves_live_peer_when_worker_times_out():
+    from types import SimpleNamespace as NS
+    from fluxway.control_plane.controller import ControllerActor
+    from fluxway.spmd_runtime.driver.executor.ray_executor import RayWorkerExecutor
+
+    def worker(delay):
+        return NS(
+            export_profiler_snapshot=NS(
+                remote=lambda **kwargs: asyncio.sleep(delay, result="live")
+            )
+        )
+
+    executor = NS(spmd_id="test", _worker_handles={0: worker(0), 1: worker(10)})
+
+    async def capture(**kwargs):
+        return await RayWorkerExecutor.export_profiler_snapshots(
+            cast(Any, executor), **kwargs
+        )
+
+    driver = NS(export_profiler_snapshots=NS(remote=capture))
+    mgr = NS(get_all_spmd_ids=lambda: ["test"], get_driver_handle=lambda _: driver)
+    ctrl = NS(_spmd_manager=mgr, spmd_manager=mgr)
+    result = await cast(
+        Any, ControllerActor
+    ).__ray_metadata__.modified_class.capture_profiler_snapshots(
+        ctrl, timeout_s=0.05, best_effort=True
+    )
+    assert result == {"test": {0: "live"}}
+
+
+def test_trace_arena_clear_and_recorder_pause_resume(tmp_path):
+    arena = TraceArena(buffer_bytes=4096)
+    gen0, idx0 = arena.open_duration_record(ts_ns=100, track_id=1, name_id=2)
+    assert gen0 == 0
+    assert arena.size == 1
+
+    gen1 = arena.clear()
+    assert gen1 == 1
+    assert arena.size == 0
+
+    # Completing a pre-clear duration record must safely no-op without mutating gen1.
+    arena.complete_duration_record(idx0, 50, expected_generation=gen0)
+    assert arena.size == 0
+
+    _, idx1 = arena.open_duration_record(ts_ns=200, track_id=1, name_id=2)
+    arena.complete_duration_record(idx1, 25, expected_generation=gen1)
+    snap = arena.snapshot()
+    assert len(snap) == 1
+    assert int(snap[0, 0]) == int(TraceEventKind.SLICE_BEGIN)
+    assert int(snap[0, 2]) == 25
+
+    deferred_cfg = ProfilerConfig(
+        trace_dir=str(tmp_path),
+        run_id="deferred_run",
+        record_on_start=False,
+    )
+    factory = ProfilerRuntimeFactory.from_config(
+        deferred_cfg, process_name="worker/s/rank:0"
+    )
+    assert factory.enabled
+    assert not factory.recorder.recording_enabled
+    assert not factory.recorder.is_step_profiled(0)
+    with factory.recorder.user_callable_function_run(
+        op_name="op", step=0, rank=0, execution_mode="worker_process"
+    ):
+        pass
+    assert factory.recorder.arena.size == 0
+
+    factory.recorder.set_recording_enabled(True)
+    assert factory.recorder.is_step_profiled(0)
+    with factory.recorder.user_callable_function_run(
+        op_name="op", step=0, rank=0, execution_mode="worker_process"
+    ):
+        pass
+    assert factory.recorder.arena.size == 1
+
+    with pytest.raises(TypeError, match="record_on_start"):
+        ProfilerConfig(trace_dir=str(tmp_path), run_id="bad", record_on_start="yes")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_profile_block_sync_async_and_nested():
+    from fluxway.profiler import profile_block
+
+    with profile_block("sync_block", phase="eval") as prof:
+        assert fw.profiler.enabled()
+        with pytest.raises(RuntimeError, match="after the profiling block exits"):
+            _ = prof.report
+        with fw.profiler.scope("inner_work", batch=4):
+            pass
+        fw.profiler.event("checkpoint_mark", ok=True)
+
+    assert not fw.profiler.enabled()
+    assert len(prof.report.operators) == 1
+    assert prof.report.operators[0].op_id == "sync_block"
+    assert any(sl.name == "user.sync_block" for sl in prof.trace.slices)
+    assert any(sl.name == "user.inner_work" for sl in prof.trace.slices)
+    assert any(ev.name == "user.checkpoint_mark" for ev in prof.trace.instants)
+    assert "sync_block" in prof.summary()
+    assert prof.to_dict()["operators"][0]["op_id"] == "sync_block"
+
+    async with profile_block("async_block") as async_prof:
+        async with fw.profiler.async_scope("async_inner"):
+            await asyncio.sleep(0.001)
+
+    assert len(async_prof.report.operators) == 1
+    assert async_prof.report.operators[0].op_id == "async_block"
+
+    # Nested inside an active worker operator recorder: scopes analysis strictly to inner block
+    outer_recorder = TraceRecorder(
+        TraceArena(buffer_bytes=64 * 1024),
+        run_id="outer",
+        process_name="worker/node/rank:0",
+    )
+    with outer_recorder.user_callable_function_run(
+        op_name="train", step=0, rank=0, execution_mode="worker_process"
+    ):
+        with activate_user_profiler(
+            recorder=outer_recorder,
+            op_name="train",
+            step=0,
+            rank=0,
+            execution_mode="worker_process",
+        ):
+            with fw.profiler.scope("outside"):
+                pass
+            with profile_block("target_block") as nested_prof:
+                with fw.profiler.scope("inside"):
+                    pass
+            with pytest.raises(RuntimeError, match="standalone profile_block"):
+                with profile_block("bad_out", output_path="/tmp/bad.pftrace"):
+                    pass
+
+    assert any(sl.name == "user.inside" for sl in nested_prof.trace.slices)
+    assert nested_prof.report.total_slices >= 1
+    assert any(sl.name == "user.target_block" for sl in nested_prof.trace.slices)
+
+
+def test_load_trace_from_snapshots_and_analysis_filter_validation():
+    from fluxway.profiler import (
+        TraceAnalysisFilter,
+        analyze_trace,
+        load_trace_from_snapshots,
+    )
+
+    recorder = TraceRecorder(
+        TraceArena(buffer_bytes=64 * 1024),
+        run_id="mem_seg",
+        process_name="worker/node/rank:0",
+    )
+    track_op = recorder.intern("worker/node/rank:0/operator/step_op")
+    track_step = recorder.intern("worker/node/rank:0/local_step/execute")
+    name_exec = recorder.intern("user_callable.execute")
+    name_scope = recorder.intern("user.steady")
+    recorder._payload_fields_by_name_id[name_exec] = ("op_id", "step")
+    recorder._payload_fields_by_name_id[name_scope] = (
+        "op_id",
+        "step",
+        "rank",
+        "execution_mode",
+        "attrs_id",
+    )
+    op_id = recorder.intern("step_op")
+    mode_id = recorder.intern("worker_process")
+    attrs_id = recorder.intern('{"tag":"v1"}')
+    ms = 1_000_000
+
+    for step_idx, start_ms in ((0, 10), (1, 30), (2, 50)):
+        recorder.arena.append(
+            kind=TraceEventKind.SLICE_BEGIN,
+            ts_ns=start_ms * ms,
+            dur_ns=10 * ms,
+            track_id=track_op,
+            name_id=name_exec,
+            payload=(op_id, step_idx),
+        )
+    # Scope covering step 1 only [28ms, 42ms]
+    recorder.arena.append(
+        kind=TraceEventKind.SLICE_BEGIN,
+        ts_ns=28 * ms,
+        dur_ns=14 * ms,
+        track_id=track_step,
+        name_id=name_scope,
+        payload=(op_id, 1, 0, mode_id, attrs_id),
+    )
+
+    trace = load_trace_from_snapshots(recorder)
+    assert trace.min_ts_ns == 10 * ms
+    assert trace.max_ts_ns == 60 * ms
+
+    r_step = analyze_trace(trace, start_step=1, end_step=2)
+    assert [s.step for s in r_step.steps] == [1, 2]
+    assert r_step.operators[0].stats.count == 2
+
+    r_set = analyze_trace(trace, steps=[0, 2])
+    assert [s.step for s in r_set.steps] == [0, 2]
+
+    r_time = analyze_trace(trace, start_ms=15.0, end_ms=35.0)
+    assert [s.step for s in r_time.steps] == [1]
+
+    r_scope = analyze_trace(trace, scope="steady")
+    assert [s.step for s in r_scope.steps] == [1]
+
+    r_missing_scope = analyze_trace(trace, scope="nonexistent")
+    assert r_missing_scope.total_slices == 0
+    assert r_missing_scope.operators == ()
+
+    with pytest.raises(ValueError, match="start_ns or start_ms"):
+        TraceAnalysisFilter(start_ns=0, start_ms=0.0)
+    with pytest.raises(ValueError, match="start_step"):
+        TraceAnalysisFilter(start_step=3, end_step=1)
+    with pytest.raises(ValueError, match="scope"):
+        TraceAnalysisFilter(scope="   ")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shift_ms", [-30, 0, 30])
+async def test_graph_execution_profile_window_and_recording_control(shift_ms):
+    from dataclasses import replace
+    from types import SimpleNamespace as NS
+
+    from fluxway.common.graph import compile_graph
+    from fluxway.common.graph.spec import OperatorSpec
+    from fluxway.common.tensor.mesh import DeviceMesh
+    from fluxway.control_plane.controller import ControllerActor
+    from fluxway.control_plane.execution import GraphExecution
+    from fluxway.profiler import profile_execution
+    from tests.compiled_graph_fixtures import compiled_spmd_spec
+
+    compiled = compile_graph(
+        name="live-segment",
+        spmds=(
+            compiled_spmd_spec(
+                spmd_id="node",
+                mesh=DeviceMesh(("data",), (1,)),
+                operators={
+                    "op": OperatorSpec(
+                        name="op",
+                        method_name="tests.Node.op",
+                        is_source=True,
+                        output_arguments={"data": ("x",)},
+                    )
+                },
+            ),
+        ),
+        dependencies=(),
+    )
+
+    from fluxway.profiler.clock import ClockCalibration
+
+    calibration = ClockCalibration.measure(rounds=4, max_uncertainty_ns=5_000_000)
+    worker_recorder = TraceRecorder(
+        TraceArena(buffer_bytes=64 * 1024),
+        run_id="live",
+        process_name="worker/node/rank:0",
+        clock_calibration=replace(
+            calibration,
+            monotonic_to_epoch_offset_ns=calibration.monotonic_to_epoch_offset_ns
+            + shift_ms * 1_000_000,
+        ),
+        recording_enabled=False,
+    )
+    ctrl_recorder = TraceRecorder(
+        TraceArena(buffer_bytes=16 * 1024),
+        run_id="live",
+        process_name="controller/control_plane",
+        clock_calibration=calibration,
+        recording_enabled=False,
+    )
+
+    class _Remote:
+        def __init__(self, fn):
+            self._fn = fn
+
+        def remote(self, *args, **kwargs):
+            async def _run():
+                res = self._fn(*args, **kwargs)
+                if asyncio.iscoroutine(res):
+                    return await res
+                return res
+
+            return _run()
+
+    def set_worker_rec(change):
+        snapshot = worker_recorder.transition(change)
+        return {0: snapshot} if snapshot else None
+
+    driver = NS(
+        set_profiler_recording=_Remote(set_worker_rec),
+        export_profiler_snapshots=_Remote(
+            lambda **kwargs: {0: worker_recorder.snapshot()}
+        ),
+    )
+    mgr = NS(get_all_spmd_ids=lambda: ["node"], get_driver_handle=lambda _: driver)
+    raw_ctrl_cls = cast(Any, ControllerActor).__ray_actor_class__
+    ctrl = raw_ctrl_cls.__new__(raw_ctrl_cls)
+    ctrl._profiler_config = None
+    ctrl._profiler_runtime = ProfilerRuntimeFactory(ctrl_recorder)
+    ctrl._spmd_manager = mgr
+    ctrl._graph = NS(require_compiled_graph=lambda: compiled)
+    ctrl._profiler_lock = asyncio.Lock()
+    ctrl._recording_before_window = None
+    ctrl_handle = NS(
+        is_profiler_recording_enabled=_Remote(ctrl.is_profiler_recording_enabled),
+        set_profiler_recording=_Remote(ctrl.set_profiler_recording),
+        finish_profiler_window=_Remote(ctrl.finish_profiler_window),
+        capture_parsed_profiler_trace=_Remote(ctrl.capture_parsed_profiler_trace),
+    )
+
+    execution = GraphExecution(ctrl_handle, allocation={}, restored_step=None)
+    assert not await execution.is_profiler_recording_enabled()
+
+    # Pre-window event while paused must not be recorded
+    async with worker_recorder.user_callable_execute(
+        graph_id=compiled.graph_id,
+        compiled_operator=compiled.spmd("node").operator("op"),
+        step=0,
+        execution_mode="worker_process",
+    ):
+        pass
+    assert worker_recorder.arena.size == 0
+
+    async with profile_execution(execution, clear_buffer=True) as session:
+        assert await execution.is_profiler_recording_enabled()
+        async with worker_recorder.user_callable_execute(
+            graph_id=compiled.graph_id,
+            compiled_operator=compiled.spmd("node").operator("op"),
+            step=1,
+            execution_mode="worker_process",
+        ):
+            await asyncio.sleep(0.002)
+
+    assert not await execution.is_profiler_recording_enabled()
+    assert len(session.report.operators) == 1
+    assert session.report.operators[0].op_id == "op"
+    assert session.report.operators[0].operator_function == "tests.Node.op"
+    assert [s.step for s in session.report.steps] == [1]
+
+    direct_report = await execution.analyze_profiler_trace(steps=[1])
+    assert direct_report.operators[0].stats.count == 1
+
+    await execution.start_profiler_recording()
+    filters: list[dict[str, Any]] = [{}, {"start_ms": 0}, {"end_ns": 2**63 - 1}]
+    for step, bounds in enumerate(filters, start=2):
+        async with execution.profile(**bounds) as window:
+            with pytest.raises(RuntimeError, match="already active"):
+                await execution.stop_profiler_recording()
+            async with worker_recorder.user_callable_execute(
+                graph_id=compiled.graph_id,
+                compiled_operator=compiled.spmd("node").operator("op"),
+                step=step,
+                execution_mode="worker_process",
+            ):
+                pass
+        assert [x.step for x in window.report.steps] == [step]
+        assert [x.step for x in window.trace.slices] == [step]
+        assert await execution.is_profiler_recording_enabled()
+    assert len((await execution.capture_profiler_trace()).slices) == 4
+    await execution.stop_profiler_recording()
+    with pytest.raises(ValueError, match="body"):
+        try:
+            async with execution.profile():
+                raise ValueError("body")
+        finally:
+            assert not await execution.is_profiler_recording_enabled()
+
+
+@pytest.mark.asyncio
+async def test_attach_to_running_worker_preserves_pending_work():
+    from fluxway.profiler.record import RecordingChange
+    from tests.spmd.test_spmd_worker import _worker_cls, _make_config
+
+    worker = _worker_cls()(
+        config=_make_config(DeviceMesh(("dp",), (1,)), "compute"),
+        rank=0,
+        spmd_id="embedding",
+        driver_handle=object(),
+    )
+    assert not worker._profiler_runtime.enabled
+    mailbox = worker._mailbox
+    plan = worker._local_step_plan_executor
+    lock = asyncio.Lock()
+    plan._resource_locks["state"] = lock
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def compute():
+        entered.set()
+        await resume.wait()
+        with fw.profiler.scope("compute"):
+            return 42
+
+    spec = UserCallableSpec(
+        callable_id="lookup",
+        fn=compute,
+        operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
+        operator_is_coroutine_function=True,
+        operator_step=1,
+        object_scope=SPMDObjectScope("embedding", 0),
+        graph_id=_TRACE_PLAN.graph_id,
+        compiled_operator=_TRACE_COMPILED_OPERATOR,
+    )
+    pending = asyncio.create_task(plan.user_callable_executor.execute(spec))
+    await entered.wait()
+    worker.set_profiler_recording(RecordingChange(True, window="begin"))
+    resume.set()
+    assert await pending == 42
+    assert worker._mailbox is mailbox
+    assert plan._resource_locks["state"] is lock
+    for _ in range(2):
+        assert (
+            await worker._local_step_plan_executor.user_callable_executor.execute(spec)
+            == 42
+        )
+        snapshot = worker.set_profiler_recording(
+            RecordingChange(False, window="capture")
+        )
+        assert snapshot is not None
+        trace = fw.profiler.load_trace_from_snapshots(snapshot)
+        assert [sl.name for sl in trace.slices] == [
+            "user_callable.execute",
+            "user.compute",
+        ]
+        assert not worker._profiler_runtime.recorder.recording_enabled
+        worker.set_profiler_recording(RecordingChange(True, window="begin"))
+    await worker._worker_process_call_runtime.drain()
+    worker._worker_process_call_runtime.close()

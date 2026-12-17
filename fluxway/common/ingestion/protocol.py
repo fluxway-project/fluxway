@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from fluxway.common.ingestion.segment import CompiledSegment
-from fluxway.common.metadata import metadata_digest, pack_metadata, unpack_metadata
+from fluxway.common.core.metadata import metadata_digest, pack_metadata, unpack_metadata
 
 
 def _canonical_id(value: str, name: str) -> str:

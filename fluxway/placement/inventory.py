@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from fluxway.common.compiled_graph import CompiledGraph, CompiledSPMDDeclaration
+from fluxway.common.graph import CompiledGraph, CompiledSPMDDeclaration
 
 from .mathematics import SPMDClassRef
 

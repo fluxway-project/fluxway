@@ -28,14 +28,13 @@ import logging
 
 import numpy as np
 
-from fluxway.common.tensor_backend import get_backend
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.dtype import DTypeRegistry
+from fluxway.common.tensor.sharding import (
     ConstantIndices,
-    IdentityIndices,
     IndicesSpec,
-    LiteralIndices,
-    RangeIndices,
     RoutingDomain,
+    RoutingParadigm,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,21 +86,6 @@ class TransportPlan:
     replication_factor: int = 1
     invalid_destination_count: Any | None = None
 
-    @property
-    def is_replicated(self) -> bool:
-        return self.replication_factor > 1
-
-    @property
-    def send_offsets(self) -> Any:
-        backend = get_backend()
-        counts = backend.to_numpy(self.send_counts)
-        cs = np.cumsum(counts)
-        return np.concatenate([[0], cs[:-1]]).astype(np.int32)
-
-    @property
-    def send_counts_tensor(self) -> Any:
-        return self.send_counts
-
     def iter_device_slices(self):
         """Iterate by device: yield (device_id, offset, count)."""
         backend = get_backend()
@@ -146,9 +130,14 @@ class TransportPlanner:
             A `TransportPlan` whose `sort_indices` length equals
             `domain.domain_size`.
         """
-        sort_indices, dest_devices, send_counts, target_num_workers, replica_size = (
-            TransportPlanner._compute_plan_internal(domain, src_local_rank)
-        )
+        (
+            sort_indices,
+            dest_devices,
+            send_counts,
+            target_num_workers,
+            replica_size,
+            invalid_destination_count,
+        ) = TransportPlanner._compute_plan_internal(domain, src_local_rank)
 
         return TransportPlan(
             sort_indices=sort_indices,
@@ -156,6 +145,7 @@ class TransportPlanner:
             send_counts=send_counts,
             target_num_workers=target_num_workers,
             replication_factor=replica_size,
+            invalid_destination_count=invalid_destination_count,
         )
 
     @staticmethod
@@ -165,6 +155,8 @@ class TransportPlanner:
         ranks = assignment.ranks
         entity_count = assignment.entity_count
         target_rank_count = assignment.target_rank_count
+        if isinstance(ranks, bool):
+            raise TypeError("Destination assignment ranks cannot be bool.")
         if isinstance(ranks, int | np.integer):
             target_rank = int(ranks)
             if not 0 <= target_rank < target_rank_count:
@@ -185,13 +177,18 @@ class TransportPlanner:
             return _compute_numpy_destination_assignment(assignment)
 
         backend = get_backend()
+        if not DTypeRegistry.resolve(backend.dtype(ranks)).is_integer:
+            raise TypeError(
+                f"Destination assignment ranks require an integer dtype, got {backend.dtype(ranks)}."
+            )
+        rank_device = backend.staging_device(ranks) or backend.device_of(ranks)
         shape = backend.shape(ranks)
         if len(shape) == 0:
             rank_axis = backend.arange(
                 0,
                 target_rank_count,
                 dtype=backend.int32(),
-                device="cpu",
+                device=rank_device,
             )
             is_target = (ranks >= 0) * (ranks < target_rank_count)
             send_counts = (
@@ -215,7 +212,7 @@ class TransportPlanner:
             raise ValueError(
                 f"Destination assignment must be scalar or 1D, got shape={shape}."
             )
-        capacity = int(shape[0])
+        capacity = shape[0]
         if entity_count > capacity:
             raise ValueError(
                 f"Destination assignment entity_count={entity_count} exceeds "
@@ -225,7 +222,7 @@ class TransportPlanner:
             0,
             capacity,
             dtype=backend.int32(),
-            device="cpu",
+            device=rank_device,
         )
         is_entity = positions < entity_count
         is_target = (ranks >= 0) * (ranks < target_rank_count)
@@ -238,13 +235,13 @@ class TransportPlanner:
         invalid_destination_count = backend.sum(
             backend.cast(is_protocol_value == 0, backend.int32())
         )
-        safe_ranks = backend.where(is_target, ranks, target_rank_count)
+        is_valid_target = is_entity & is_target
+        safe_ranks = backend.where(is_valid_target, ranks, target_rank_count)
         sort_indices = backend.argsort(safe_ranks, dim=0, stable=True)
-        count_indices = backend.where(is_target, ranks, 0)
-        send_counts = _bincount(
-            backend,
+        count_indices = backend.where(is_valid_target, ranks, 0)
+        send_counts = backend.bincount(
             count_indices,
-            weights=backend.cast(is_target, backend.float32()),
+            weights=backend.cast(is_valid_target, backend.int32()),
             minlength=target_rank_count,
         )
         return TransportPlan(
@@ -259,7 +256,7 @@ class TransportPlanner:
     def _compute_plan_internal(
         domain: RoutingDomain,
         src_local_rank: int,
-    ) -> tuple[Any, Any, Any, int, int]:
+    ) -> tuple[Any, Any, Any, int, int, Any | None]:
         """JIT-friendly core. See `compute_plan` for the contract.
 
         The body never touches tensor data shape: every working tensor has
@@ -281,18 +278,20 @@ class TransportPlanner:
                 "replication should be handled before reaching the planner)"
             )
 
-        logger.debug(
-            "[Planner] src_local_rank=%d domain_size=%d num_axes=%d "
-            "replica_size=%d mesh_shape=%s",
-            src_local_rank,
-            domain.domain_size,
-            num_axes,
-            domain.replica_size,
-            mesh.shape,
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "[Planner] src_local_rank=%d domain_size=%d num_axes=%d "
+                "replica_size=%d mesh_shape=%s",
+                src_local_rank,
+                domain.domain_size,
+                num_axes,
+                domain.replica_size,
+                mesh.shape,
+            )
 
         mesh_coords: list[Any | None] = [None] * len(mesh.shape)
         valid_axis_tensors: list[Any] = []
+        invalid_coordinate_count: Any | None = None
         # Effective length per axis (== sort_indices length contribution).
         # Equals `axis.indices.length`, which is decoupled from `axis.size`
         # (the strategy `dim_size` — routing-domain GLOBAL extent).
@@ -343,7 +342,10 @@ class TransportPlanner:
             # array.  Cartesian mode falls through to the slow path so the
             # axis still inflates ``primary_dest`` correctly.
             if is_constant and zip_mode:
-                assert isinstance(spec, ConstantIndices)
+                if not isinstance(spec, ConstantIndices):
+                    raise TypeError(
+                        f"Expected ConstantIndices, got {type(spec).__name__}."
+                    )
                 if eff_len == 0:
                     ranks_axis = backend.zeros(
                         (0,), dtype=backend.int32(), device="cpu"
@@ -352,32 +354,66 @@ class TransportPlanner:
                         (0,), dtype=backend.int32(), device="cpu"
                     )
                 else:
-                    safe = backend.tensor(
-                        [int(spec.value)], dtype=backend.int32(), device="cpu"
+                    if isinstance(spec.value, bool) or not isinstance(
+                        spec.value, int | np.integer
+                    ):
+                        raise TypeError(
+                            f"ConstantIndices.value must be an integer, got {type(spec.value).__name__}."
+                        )
+                    const_val = spec.value
+                    i64_info = np.iinfo(np.int64)
+                    if const_val < i64_info.min or const_val > i64_info.max:
+                        raise OverflowError(
+                            f"ConstantIndices.value={const_val} exceeds 64-bit signed integer range."
+                        )
+                    needs_i64 = abs(const_val) > 0x7FFF_FFFF or axis.size > 0x7FFF_FFFF
+                    const_dtype = (
+                        backend.resolve_dtype("int64") if needs_i64 else backend.int32()
                     )
+                    safe = backend.tensor([const_val], dtype=const_dtype, device="cpu")
+                    if spec.valid_length is not None and spec.valid_length == 0:
+                        valid_axis = backend.zeros(
+                            (1,), dtype=backend.int32(), device="cpu"
+                        )
+                    else:
+                        valid_axis = backend.ones(
+                            (1,), dtype=backend.int32(), device="cpu"
+                        )
+                    if axis.strategy.routing_paradigm is RoutingParadigm.STATIC:
+                        in_bounds = (safe >= 0) & (safe < axis.size)
+                        is_valid = valid_axis > 0
+                        axis_invalid = backend.sum(
+                            backend.cast(is_valid & (~in_bounds), backend.int32())
+                        )
+                        invalid_coordinate_count = (
+                            axis_invalid
+                            if invalid_coordinate_count is None
+                            else invalid_coordinate_count + axis_invalid
+                        )
+                        safe = backend.where(is_valid & in_bounds, safe, 0)
                     ranks_axis = axis.strategy(
                         safe,
                         dim_size=axis.size,
                         num_workers=axis.num_workers,
                         index_desc=axis.index_descriptor,
                     )
-                    if spec.valid_length is not None and spec.valid_length == 0:
-                        valid_axis = backend.zeros(
-                            (1,), dtype=backend.int32(), device="cpu"
-                        )
-                    else:
-                        valid_axis = backend.cast(safe >= 0, backend.int32())
             elif eff_len == 0:
                 # Empty axis — short-circuit to avoid arange(0) edge cases.
                 ranks_axis = backend.zeros((0,), dtype=backend.int32(), device="cpu")
                 valid_axis = backend.zeros((0,), dtype=backend.int32(), device="cpu")
             else:
-                ranks_axis, valid_axis = axis.strategy.ranks_for_indices_spec(
+                ranks_axis, valid_axis, axis_invalid = axis.strategy.plan_indices_spec(
                     spec,
                     dim_size=axis.size,
                     num_workers=axis.num_workers,
                     index_desc=axis.index_descriptor,
                 )
+                if axis_invalid is not None:
+                    invalid_coordinate_count = (
+                        axis_invalid
+                        if invalid_coordinate_count is None
+                        else invalid_coordinate_count + axis_invalid
+                    )
 
             # Combine semantics:
             #   - cartesian: reshape this axis's rank/valid tensors into
@@ -425,35 +461,45 @@ class TransportPlanner:
         for v in valid_axis_tensors[1:]:
             combined_valid = combined_valid * v
 
+        # Infer coordinate device from already-computed routed coordinates so
+        # GPU LiteralIndices never mix with CPU placeholders.
+        coord_device = "cpu"
+        for coord_tensor in mesh_coords:
+            if coord_tensor is not None:
+                dev = backend.device_of(coord_tensor)
+                if dev != "cpu":
+                    coord_device = dev
+                    break
+
         # Fill mesh axes that are neither routed nor replica-bound with 0.
         # Replica axes (if any) get rewritten by the replication step below.
         replica_axes = tuple(domain.replica.axes) if domain.replica is not None else ()
-        for i, name in enumerate(mesh_names):
-            if mesh_coords[i] is None:
-                mesh_coords[i] = backend.zeros(
-                    (1,), dtype=backend.int32(), device="cpu"
-                )
-            # Replica axes are filled below; leaving placeholder zero is fine
-            # because they get overwritten by the replication broadcast.
-            del name
-
-        # primary_dest carries the broadcast-product shape over all routing
-        # axes. coordinate_to_device evaluates the broadcast and returns a
-        # device-id tensor of the same broadcast shape.
-        primary_dest = mesh.coordinate_to_device(tuple(mesh_coords))
+        filled_coords: list[Any] = [
+            c
+            if c is not None
+            else backend.zeros((1,), dtype=backend.int32(), device=coord_device)
+            for c in mesh_coords
+        ]
 
         # ---------- replication: Cartesian product with replica axes ----------
         num_replicas = domain.replica_size
 
         if replica_axes:
-            primary_coords = mesh.unravel_index(primary_dest)
+            logical_flat = filled_coords[0]
+            for dim_idx in range(1, len(filled_coords)):
+                logical_flat = (
+                    logical_flat * mesh.shape[dim_idx] + filled_coords[dim_idx]
+                )
+            primary_coords = backend.unravel_index(logical_flat, mesh.shape)
+            if not isinstance(primary_coords, tuple):
+                primary_coords = (primary_coords,)
             expanded_coords = [backend.reshape(c, (-1, 1)) for c in primary_coords]
 
-            rep_axis_idx = [mesh_names.index(ax) for ax in replica_axes]
+            rep_axis_idx = [mesh.axis_map[ax] for ax in replica_axes]
             rep_shape = [mesh.shape[idx] for idx in rep_axis_idx]
 
             rep_flat_indices = backend.arange(
-                0, num_replicas, dtype=backend.int32(), device="cpu"
+                0, num_replicas, dtype=backend.int32(), device=coord_device
             )
 
             if len(replica_axes) == 1:
@@ -471,6 +517,7 @@ class TransportPlanner:
 
             dest_devices = mesh.coordinate_to_device(tuple(expanded_coords))
         else:
+            primary_dest = mesh.coordinate_to_device(tuple(filled_coords))
             dest_devices = backend.reshape(primary_dest, (-1, 1))
 
         # ---------- sort by destination device ----------
@@ -492,10 +539,9 @@ class TransportPlanner:
 
         # ---------- send counts (sentinels excluded via weights) ----------
         safe_primary_dest = backend.where(valid_mask_flat > 0, primary_dest_flat, 0)
-        send_counts = _bincount(
-            backend,
+        send_counts = backend.bincount(
             safe_primary_dest,
-            weights=backend.cast(valid_mask_flat, backend.float32()),
+            weights=backend.cast(valid_mask_flat, backend.int32()),
             minlength=dst_num_workers,
         )
         send_counts = backend.cast(send_counts, backend.int32())
@@ -506,6 +552,7 @@ class TransportPlanner:
             send_counts,
             dst_num_workers,
             num_replicas,
+            invalid_coordinate_count,
         )
 
 
@@ -568,47 +615,3 @@ def _compute_numpy_destination_assignment(
         target_num_workers=target_rank_count,
         invalid_destination_count=np.int32(0),
     )
-
-
-def _bincount(
-    backend, tensor: Any, weights: Any | None = None, minlength: int = 0
-) -> Any:
-    """Cross-backend bincount."""
-    return backend.bincount(tensor, weights=weights, minlength=minlength)
-
-
-def _materialize(spec: IndicesSpec, backend: Any) -> Any:
-    """Visitor: materialise an `IndicesSpec` into a 1-D index tensor.
-
-    All type dispatch on `IndicesSpec` is concentrated here so call sites
-    never need `isinstance` branches.  Sentinel tail (when
-    `spec.valid_length is not None`) is left in-place; the planner masks
-    it out via the dedicated `valid_axis` channel.
-
-    - `IdentityIndices(length)`        -> `arange(0, length)`
-    - `RangeIndices(start, length, s)` -> `start + arange(length) * s`
-    - `LiteralIndices(values, length)` -> `values` (passthrough)
-    """
-    if isinstance(spec, LiteralIndices):
-        return spec.values
-    if isinstance(spec, IdentityIndices):
-        return backend.arange(0, spec.length, dtype=backend.int32(), device="cpu")
-    if isinstance(spec, RangeIndices):
-        if spec.length == 0:
-            return backend.zeros((0,), dtype=backend.int32(), device="cpu")
-        if spec.stride == 1 and spec.start == 0:
-            return backend.arange(0, spec.length, dtype=backend.int32(), device="cpu")
-        iota = backend.arange(0, spec.length, dtype=backend.int32(), device="cpu")
-        return spec.start + iota * spec.stride
-    if isinstance(spec, ConstantIndices):
-        # Slow-path materialisation — only used when a non-planner caller
-        # explicitly invokes ``_materialize``.  The planner avoids this
-        # path entirely (see ConstantIndices fast path).
-        if spec.length <= 0:
-            return backend.zeros((0,), dtype=backend.int32(), device="cpu")
-        return backend.tensor(
-            [spec.value] * spec.length,
-            dtype=backend.int32(),
-            device="cpu",
-        )
-    raise TypeError(f"_materialize: unknown IndicesSpec subclass {type(spec).__name__}")

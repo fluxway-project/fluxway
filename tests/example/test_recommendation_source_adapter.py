@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 from fluxway.common.ingestion import (
+    OpaqueSourceCursor,
     SourceScanBudget,
+    SourceScanResult,
     SourceScanStatus,
     SourceWorkAcknowledgement,
     WorkerLayoutDescriptor,
 )
+from fluxway.common.graph.config import SPMDConfig
 from fluxway.control_plane.ingestion import (
     AlgebraicLayoutCompiler,
     AssignmentPolicy,
@@ -136,12 +140,14 @@ def test_recommendation_descriptor_builds_binding_with_cursor_owned_boundary():
     binding = RecommendationSourceDescriptor().build_source_scan_binding(
         spmd_id="train",
         operator_name="read",
-        config=config,
+        config=cast(SPMDConfig, config),
     )
 
     assert binding.identity.source_identity == "recommendation"
     assert binding.identity.mode_identity == "finite"
     initial_cursor = binding.initial_cursor_factory()
+    assert isinstance(initial_cursor, OpaqueSourceCursor)
     result = binding.adapter.scan_next(initial_cursor, SourceScanBudget(16, 1))
+    assert isinstance(result, SourceScanResult)
     assert result.records == 6
     assert result.status is SourceScanStatus.TERMINAL

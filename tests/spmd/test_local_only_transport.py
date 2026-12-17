@@ -5,33 +5,36 @@ from typing import Any
 import numpy as np
 import pytest
 
-from fluxway.common.decorators import operator, spmd
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.graph.decorators import operator, spmd
+from fluxway.common.graph.context import OperatorInstanceContainer
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.control_plane.graph.builder import Builder
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
-from fluxway.rpc.protocol import LocalWorkerDataPlane, RayActorDataPlane
+from fluxway.rpc import LocalWorkerDataPlane, RayActorDataPlane
 from fluxway.resources import ResourceProfile
-from fluxway.spmd.worker.data_plane import (
+from fluxway.spmd_runtime.worker.data_plane import (
     CompiledDependencyCondition,
     CompiledDependencyDecisionRoute,
     CompiledSendPlan,
     CompiledSuccessorRoute,
 )
-from fluxway.spmd.worker.mailbox import WorkerMailbox
-from fluxway.spmd.worker.data_plane_executor import _validate_local_only_batch
-from fluxway.spmd.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.data_plane_executor import _validate_local_only_batch
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
     ExecutionStatus,
 )
-from fluxway.spmd.worker.operator_manager import OperatorManager
-from fluxway.spmd.worker.worker import SPMDWorker, _compile_transport_send_context
+from fluxway.spmd_runtime.worker.operator_manager import OperatorManager
+from fluxway.spmd_runtime.worker.worker import (
+    SPMDWorker,
+    _compile_transport_send_context,
+)
 from fluxway.common.coherence import (
     CoherenceDirectory,
     CoherenceSubject,
     CoherenceInstance,
 )
-from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
+from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
 from fluxway.transport.communication import TransportFrameBatch
 from fluxway.transport.manifest import DependencyDecision
 

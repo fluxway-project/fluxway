@@ -2,9 +2,9 @@ import unittest
 from dataclasses import dataclass
 import numpy as np
 
-from fluxway.common.utils.tree import tree_flatten, tree_unflatten
-from fluxway.common.decorators import data_type
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.core.tree import tree_flatten, tree_unflatten
+from fluxway.common.graph.decorators import data_type
+from fluxway.common.tensor.transport_tensor import TransportTensor
 
 
 @data_type()

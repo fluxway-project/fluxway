@@ -1,7 +1,4 @@
-import jax
-import jax.numpy as jnp
 import numpy as np
-import orbax.checkpoint as ocp
 import pytest
 
 from fluxway.common.types.checkpoint import (
@@ -15,6 +12,10 @@ from fluxway.common.types.checkpoint import (
     TopologySnapshot,
 )
 from fluxway.control_plane.checkpointer.orbax_component import OrbaxCheckpointComponent
+
+jax = pytest.importorskip("jax")
+jnp = pytest.importorskip("jax.numpy")
+ocp = pytest.importorskip("orbax.checkpoint")
 
 
 @pytest.mark.asyncio

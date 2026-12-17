@@ -628,16 +628,13 @@ class PlacementPlanner:
             plan.resource_fragmentation_score,
             plan.resource_fragmentation_scale,
         )
-        return cast(
-            ResolvedPlacementPlan,
-            plan.model_copy(
-                update={
-                    "assignments": assignments,
-                    "constraint_results": constraint_results,
-                    "occupancy": occupancy,
-                    "support": support,
-                }
-            ),
+        return plan.model_copy(
+            update={
+                "assignments": assignments,
+                "constraint_results": constraint_results,
+                "occupancy": occupancy,
+                "support": support,
+            }
         )
 
     def _expand_workers(self, inventory: PlacementInventory) -> tuple[_Worker, ...]:
@@ -879,8 +876,8 @@ class PlacementPlanner:
         }
         model.add_decision_strategy(
             [assignments[key] for key in sorted(assignments)],
-            cp_model.CHOOSE_FIRST,
-            cp_model.SELECT_MAX_VALUE,
+            cast(Any, cp_model.CHOOSE_FIRST),
+            cast(Any, cp_model.SELECT_MAX_VALUE),
         )
         for unit in units:
             model.add(
@@ -1502,7 +1499,7 @@ class PlacementPlanner:
         else:
             compiled.model.minimize(expression)
         self._solve(compiled, solver, recipe, objective_index, deadline)
-        optimum = int(round(solver.objective_value))
+        optimum = round(solver.objective_value)
         compiled.model.add(expression == optimum)
         compiled.model.clear_objective()
         return optimum

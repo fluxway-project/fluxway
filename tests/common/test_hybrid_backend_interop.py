@@ -1,7 +1,9 @@
+from typing import Any, cast
+
 import numpy as np
 import pytest
 
-from fluxway.common.tensor_backend import HybridBackend
+from fluxway.common.tensor.backend import HybridBackend
 
 
 def test_unavailable_cuda_request_never_returns_cpu_array():
@@ -12,7 +14,7 @@ def test_unavailable_cuda_request_never_returns_cpu_array():
 
 
 def test_cpu_jax_export_preserves_allocation_and_values():
-    import jax
+    jax = pytest.importorskip("jax")
 
     backend = HybridBackend(default_device="cpu", enable_numba_jit=False)
     source = jax.device_put(np.arange(8, dtype=np.float32), jax.devices("cpu")[0])
@@ -51,7 +53,8 @@ def test_export_error_is_propagated_without_conversion_fallback():
 
 
 def test_dense_export_uses_cpu_jax_platform_and_preserves_values():
-    import jax
+    jax = pytest.importorskip("jax")
+    pytest.importorskip("flax")
     from fluxway.example.recommendation.dense_spmd import _local_jax_to_native
 
     source = jax.device_put(np.arange(8, dtype=np.float32), jax.devices("cpu")[0])
@@ -62,7 +65,9 @@ def test_dense_export_uses_cpu_jax_platform_and_preserves_values():
 
 
 def test_dense_export_rejects_non_jax_payload():
+    pytest.importorskip("jax")
+    pytest.importorskip("flax")
     from fluxway.example.recommendation.dense_spmd import _local_jax_to_native
 
     with pytest.raises(TypeError, match="JAX"):
-        _local_jax_to_native(np.arange(3))
+        _local_jax_to_native(cast(Any, np.arange(3)))

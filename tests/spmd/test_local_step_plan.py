@@ -2,14 +2,14 @@ import asyncio
 
 import pytest
 
-from fluxway.spmd.worker.local_plan import (
+from fluxway.spmd_runtime.worker.local_plan import (
     LocalStepNodeKind,
     LocalStepPlan,
     LocalStepPlanExecutor,
     MappingCallableRegistry,
 )
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
-from fluxway.spmd.worker.user_callable_executor import UserCallableExecutor
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.user_callable_executor import UserCallableExecutor
 
 
 def _make_executor() -> LocalStepPlanExecutor:
@@ -25,7 +25,7 @@ def test_plan_rejects_invalid_metadata_at_construction():
         LocalStepPlan(
             node_kinds=(int(LocalStepNodeKind.CALL),),
             callable_ids=("op",),
-            resource_ids=(-1,),
+            lock_keys=((),),
             dependency_offsets=(0,),
             dependencies=(),
             result_node=0,
@@ -38,7 +38,7 @@ def test_plan_freezes_sequence_inputs_before_caching_derived_state():
     plan = LocalStepPlan(
         node_kinds=node_kinds,
         callable_ids=callable_ids,
-        resource_ids=[-1],
+        lock_keys=[()],
         dependency_offsets=[0, 0],
         dependencies=[],
         result_node=0,
@@ -103,7 +103,7 @@ async def test_same_resource_nodes_are_serialized():
     plan = LocalStepPlan(
         node_kinds=(int(LocalStepNodeKind.CALL), int(LocalStepNodeKind.CALL)),
         callable_ids=("first", "second"),
-        resource_ids=(3, 3),
+        lock_keys=(("shared",), ("shared",)),
         dependency_offsets=(0, 0, 0),
         dependencies=(),
         result_node=1,
@@ -140,7 +140,7 @@ async def test_different_resources_can_overlap():
     plan = LocalStepPlan(
         node_kinds=(int(LocalStepNodeKind.CALL), int(LocalStepNodeKind.CALL)),
         callable_ids=("first", "second"),
-        resource_ids=(1, 2),
+        lock_keys=(("a",), ("b",)),
         dependency_offsets=(0, 0, 0),
         dependencies=(),
         result_node=1,
@@ -152,12 +152,75 @@ async def test_different_resources_can_overlap():
 
 
 @pytest.mark.asyncio
+async def test_compiled_instance_lock_waits_for_all_named_resources():
+    from fluxway.common.graph.policy import AsyncPolicy, StatePolicy
+    from fluxway.common.graph.spec import OperatorSpec
+    from fluxway.common.tensor.mesh import DeviceMesh
+    from fluxway.spmd_runtime.worker.operator_plan import compile_operator_plans
+    from tests.compiled_graph_fixtures import compile_test_graph
+
+    class Model:
+        pass
+
+    specs = {
+        name: OperatorSpec(
+            name=name, owner=Model, async_policy=AsyncPolicy.sync(state=state)
+        )
+        for name, state in {
+            "checkpoint": StatePolicy.exclusive(),
+            "update": StatePolicy.exclusive("model"),
+            "fetch": StatePolicy.exclusive("queue"),
+        }.items()
+    }
+    graph = compile_test_graph(
+        name="mixed", spmds={"worker": (DeviceMesh(("dp",), (1,)), specs)}
+    )
+    plans = compile_operator_plans(graph.spmd("worker"))
+    executor = _make_executor()
+    entered = {name: asyncio.Event() for name in plans}
+    release = {name: asyncio.Event() for name in plans}
+
+    async def run(name):
+        async def call(_):
+            entered[name].set()
+            await release[name].wait()
+
+        registry = MappingCallableRegistry(
+            {
+                "WAIT": lambda: None,
+                "CALL": call,
+                "SEND": lambda *_: None,
+                "AWAIT_SEND": lambda _: None,
+                "BARRIER": lambda _: None,
+            }
+        )
+        await executor.execute(plans[name], registry)
+
+    try:
+        async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+            update = group.create_task(run("update"))
+            fetch = group.create_task(run("fetch"))
+            await entered["update"].wait()
+            await entered["fetch"].wait()
+            group.create_task(run("checkpoint"))
+            release["update"].set()
+            await update
+            assert not entered["checkpoint"].is_set()
+            release["fetch"].set()
+            await fetch
+            await entered["checkpoint"].wait()
+            release["checkpoint"].set()
+    finally:
+        await executor.user_callable_executor.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_missing_runtime_callable_raises():
     executor = _make_executor()
     plan = LocalStepPlan(
         node_kinds=(int(LocalStepNodeKind.SEND),),
         callable_ids=("",),
-        resource_ids=(-1,),
+        lock_keys=((),),
         dependency_offsets=(0, 0),
         dependencies=(),
         result_node=0,
@@ -201,7 +264,7 @@ async def test_wait_call_send_barrier_dependency_chain():
             int(LocalStepNodeKind.BARRIER),
         ),
         callable_ids=("wait", "call", "send", "commit"),
-        resource_ids=(-1, -1, -1, -1),
+        lock_keys=((),) * 4,
         dependency_offsets=(0, 0, 1, 2, 3),
         dependencies=(0, 1, 2),
         result_node=3,
@@ -239,7 +302,7 @@ async def test_same_resource_is_serialized_across_plans():
         running -= 1
         return "done"
 
-    plan = LocalStepPlan.single_call("op", resource_id=42)
+    plan = LocalStepPlan.single_call("op", lock_keys=("shared",))
     registry = MappingCallableRegistry({"op": shared_resource_call})
 
     first = asyncio.create_task(executor.execute(plan, registry))
@@ -273,7 +336,7 @@ async def test_barrier_observes_send_future_exception():
     plan = LocalStepPlan(
         node_kinds=(int(LocalStepNodeKind.SEND), int(LocalStepNodeKind.BARRIER)),
         callable_ids=("send", "commit"),
-        resource_ids=(-1, -1),
+        lock_keys=((), ()),
         dependency_offsets=(0, 0, 1),
         dependencies=(0,),
         result_node=1,
@@ -345,7 +408,7 @@ async def test_transitive_dependency_chain_uses_serial_execution():
             int(LocalStepNodeKind.BARRIER),
         ),
         callable_ids=("wait", "call", "send", "commit"),
-        resource_ids=(-1, -1, -1, -1),
+        lock_keys=((),) * 4,
         dependency_offsets=(0, 0, 1, 3, 4),
         dependencies=(0, 0, 1, 2),
         result_node=3,
@@ -365,3 +428,72 @@ async def test_transitive_dependency_chain_uses_serial_execution():
 
     assert result == 3
     assert events == ["wait", "call", "send", "commit"]
+
+
+@pytest.mark.asyncio
+async def test_cancelling_lock_waiter_preserves_owners_grant():
+    from contextlib import contextmanager
+    from fluxway.spmd_runtime.worker.local_plan import LocalStepContext
+
+    blocked = asyncio.Event()
+    finish = asyncio.Event()
+    entered = asyncio.Event()
+    history = []
+
+    @contextmanager
+    def trace(name, step, resource, *, waiting):
+        history.append(("wait" if waiting else "hold", name, resource))
+        if waiting and resource == "b":
+            blocked.set()
+        try:
+            yield
+        finally:
+            if not waiting:
+                history.append(("release", name, resource))
+
+    executor = LocalStepPlanExecutor(
+        UserCallableExecutor(
+            worker_process_runtime=WorkerProcessCallRuntime(max_workers=1)
+        ),
+        state_lock_span=trace,
+    )
+
+    async def owner():
+        entered.set()
+        await finish.wait()
+
+    async def probe():
+        return "ok"
+
+    registry = MappingCallableRegistry({"owner": owner, "probe": probe})
+
+    async def run(name, resource):
+        return await executor.execute(
+            LocalStepPlan.single_call(name, lock_keys=resource),
+            registry,
+            LocalStepContext(name, 0),
+        )
+
+    async with asyncio.timeout(3):
+        first = asyncio.create_task(run("owner", ("b",)))
+        await entered.wait()
+        second = asyncio.create_task(run("probe", ("a", "b")))
+        await blocked.wait()
+        assert not second.done()
+        assert await run("probe", ("c",)) == "ok"
+        second.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await second
+        assert ("release", "owner", "b") not in history
+        assert await run("probe", ("a",)) == "ok"
+        finish.set()
+        await first
+        assert await run("probe", ("a", "b")) == "ok"
+        assert history[-2:] == [("release", "probe", "b"), ("release", "probe", "a")]
+    await executor.user_callable_executor.shutdown()
+
+
+@pytest.mark.parametrize("key", ["", ("",), ("a", "a"), ("b", "a")])
+def test_reject_invalid_lock_key(key):
+    with pytest.raises(ValueError, match="nonempty lock key|strictly increasing"):
+        LocalStepPlan.single_call("op", lock_keys=key)

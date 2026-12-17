@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 from fluxway.transport.manifest import PayloadRole
 from tests.spmd.mailbox_frame_helpers import TensorFrameEntry, deposit_tensor_frame
 

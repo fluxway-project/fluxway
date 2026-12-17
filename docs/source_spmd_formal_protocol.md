@@ -227,7 +227,7 @@ commit decision, then calls the apply hook.
 ```python
 from typing import Any
 
-from fluxway.common.metadata import metadata_digest
+from fluxway.common.core.metadata import metadata_digest
 from fluxway.common.types.checkpoint import CheckpointCommitPermit, CheckpointCut
 from fluxway.control_plane.checkpoint_transaction import PreparedCheckpointTransaction
 from fluxway.control_plane.source_control import SourceControlRuntime
@@ -281,7 +281,7 @@ and distinct active step numbers:
 import asyncio
 
 from fluxway.common.ingestion import SourceWorkLease
-from fluxway.spmd.worker.source_work import SourceWorkRuntime
+from fluxway.spmd_runtime.worker.source_work import SourceWorkRuntime
 
 
 async def acquire_pipeline_steps(

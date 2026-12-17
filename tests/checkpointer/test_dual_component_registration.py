@@ -1,5 +1,4 @@
 import pytest
-import jax.numpy as jnp
 
 from fluxway.common.types.checkpoint import (
     CheckpointCommitPermit,
@@ -12,7 +11,10 @@ from fluxway.control_plane.checkpointer import (
     WorkerLocalCheckpointComponent,
 )
 from fluxway.control_plane.checkpointer.component import CheckpointComponentRegistry
-from fluxway.spmd.worker.checkpoint import WorkerCheckpointCoordinator
+from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
+
+jnp = pytest.importorskip("jax.numpy")
+pytest.importorskip("orbax")
 
 
 class _Owner:
@@ -39,8 +41,12 @@ def test_worker_can_register_orbax_and_worker_local_components() -> None:
         "training",
         "worker-local",
     )
-    assert orbax.descriptor.restore.topology.value == "global_reshard"
-    assert local.descriptor.restore.topology.value == "exact_topology"
+    orbax_restore = orbax.descriptor.restore
+    local_restore = local.descriptor.restore
+    assert orbax_restore is not None
+    assert local_restore is not None
+    assert orbax_restore.topology.value == "global_reshard"
+    assert local_restore.topology.value == "exact_topology"
 
 
 @pytest.mark.asyncio

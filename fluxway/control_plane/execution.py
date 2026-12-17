@@ -1,6 +1,9 @@
+from __future__ import annotations
+
 import asyncio
-from collections.abc import AsyncIterator
-from typing import Any, Literal, TYPE_CHECKING
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Literal, TYPE_CHECKING, cast
 from fluxway.common.types import (
     Graph,
     HeartbeatConfig,
@@ -14,10 +17,23 @@ from fluxway.placement import (
     PlacementRecipe,
     PlacementRuntimeConfig,
 )
+from fluxway.common.runtime.async_utils import consume_task_exception
 from fluxway.control_plane.controller import ControllerActor
 
 if TYPE_CHECKING:
+    from fluxway.monitoring.config import MonitorConfig
+    from fluxway.monitoring.schema import (
+        AnomalyRecord,
+        ClusterHealthSnapshot,
+        LifecycleEventRecord,
+        RayClusterStateSnapshot,
+        SpmdTelemetryDetail,
+    )
+    from fluxway.profiler.analysis import ParsedTrace, TraceAnalysisReport
     from fluxway.profiler.config import ProfilerConfig
+    from fluxway.profiler.session import _ProfileExecutionContext
+
+_DEFAULT_MIN_HOL_WAIT_NS = 100_000
 
 
 class GraphExecution:
@@ -47,7 +63,9 @@ class GraphExecution:
     def _ensure_completion_task(self) -> asyncio.Task[bool]:
         if self._completion_task is None:
             ref = self._controller.wait_for_completion.remote(None)
-            self._completion_task = asyncio.create_task(self._await_object_ref(ref))
+            task = asyncio.create_task(self._await_object_ref(ref))
+            task.add_done_callback(consume_task_exception)
+            self._completion_task = task
         return self._completion_task
 
     @staticmethod
@@ -64,11 +82,8 @@ class GraphExecution:
         Raises ExecutionFailedError on failure.
         Raises TimeoutError on timeout.
         """
-        task = self._ensure_completion_task()
-        if timeout is None:
-            await task
-            return
-        await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+        completion = asyncio.shield(self._ensure_completion_task())
+        await asyncio.wait_for(completion, timeout=timeout)
 
     async def monitor_progress(
         self, interval_s: float
@@ -89,11 +104,175 @@ class GraphExecution:
         """
         Cancel execution and clean up resources.
         """
-        try:
-            await self._controller.stop.remote(save_checkpoint=False)
-        finally:
-            if self._completion_task is not None and not self._completion_task.done():
-                self._completion_task.cancel()
+        await self._controller.stop.remote(save_checkpoint=False)
+
+    async def health(self) -> ClusterHealthSnapshot:
+        """Return a read-only cluster health, anomaly, and telemetry summary."""
+        return await self._controller.get_health_snapshot.remote()
+
+    async def telemetry(
+        self,
+        spmd_id: str | None = None,
+        *,
+        include_workers: bool = False,
+    ) -> dict[str, SpmdTelemetryDetail] | SpmdTelemetryDetail:
+        """Query SPMD telemetry, optionally including per-rank WorkerTelemetryDigest."""
+        return await self._controller.get_spmd_telemetry.remote(
+            spmd_id, include_workers=include_workers
+        )
+
+    async def anomalies(self) -> tuple[AnomalyRecord, ...]:
+        """Return currently active anomalies across the cluster."""
+        snapshot = await self.health()
+        return snapshot.active_anomalies
+
+    async def events(
+        self, *, limit: int = 100, kind: str | None = None
+    ) -> tuple[LifecycleEventRecord, ...]:
+        """Return recent lifecycle, fault, eviction, and checkpoint events."""
+        return await self._controller.get_lifecycle_events.remote(
+            limit=limit, kind=kind
+        )
+
+    async def inspect_ray_state(
+        self, *, timeout_s: float = 5.0
+    ) -> RayClusterStateSnapshot:
+        """Perform an on-demand Ray State API query (zero steady-state GCS polling)."""
+        return await self._controller.inspect_ray_state.remote(timeout_s=timeout_s)
+
+    async def is_profiler_recording_enabled(self) -> bool:
+        return bool(await self._controller.is_profiler_recording_enabled.remote())
+
+    async def _begin_profiler_window(self, *, clear_buffer: bool) -> None:
+        await self._controller.set_profiler_recording.remote(
+            True, clear_buffer=clear_buffer, begin_window=True
+        )
+
+    async def _finish_profiler_window(
+        self,
+        *,
+        stop_recording_on_exit: bool | None,
+        capture: bool,
+        output_path: Path | None,
+    ) -> ParsedTrace | None:
+        return await self._controller.finish_profiler_window.remote(
+            stop_recording_on_exit=stop_recording_on_exit,
+            capture=capture,
+            output_path=None if output_path is None else str(output_path),
+        )
+
+    async def start_profiler_recording(self, *, clear_buffer: bool = False) -> int:
+        """Enable profiler recording across controller, drivers, and workers."""
+        return int(
+            await self._controller.set_profiler_recording.remote(
+                True, clear_buffer=clear_buffer
+            )
+        )
+
+    async def stop_profiler_recording(self) -> int:
+        """Pause profiler recording across controller, drivers, and workers."""
+        return int(
+            await self._controller.set_profiler_recording.remote(
+                False, clear_buffer=False
+            )
+        )
+
+    async def export_profiler_trace(self, path: str | Path) -> Path:
+        """Capture and export the current profiler trace to ``path``."""
+        written = await self._controller.export_profiler_trace.remote(str(path))
+        return Path(written)
+
+    async def capture_profiler_trace(
+        self, *, output_path: str | Path | None = None
+    ) -> ParsedTrace:
+        """Capture and decode the current profiler trace in memory."""
+        return await self._controller.capture_parsed_profiler_trace.remote(
+            output_path=None if output_path is None else str(output_path)
+        )
+
+    async def analyze_profiler_trace(
+        self,
+        *,
+        output_path: str | Path | None = None,
+        skip_steps: int = 0,
+        start_step: int | None = None,
+        end_step: int | None = None,
+        steps: Iterable[int] | None = None,
+        start_ns: int | None = None,
+        end_ns: int | None = None,
+        start_ms: float | None = None,
+        end_ms: float | None = None,
+        scope: str | None = None,
+        spmd_id: str | None = None,
+        rank: int | None = None,
+        overlap_pairs: Sequence[tuple[str, str]] | None = None,
+        min_hol_wait_ns: int = _DEFAULT_MIN_HOL_WAIT_NS,
+    ) -> TraceAnalysisReport:
+        """Capture and analyze the current execution trace (optionally filtered)."""
+        from fluxway.profiler.analysis import TraceAnalysisFilter, analyze_trace
+
+        analysis_filter = TraceAnalysisFilter.create(
+            skip_steps=skip_steps,
+            start_step=start_step,
+            end_step=end_step,
+            steps=steps,
+            start_ns=start_ns,
+            end_ns=end_ns,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            scope=scope,
+            spmd_id=spmd_id,
+            rank=rank,
+            overlap_pairs=overlap_pairs,
+            min_hol_wait_ns=min_hol_wait_ns,
+        )
+        trace = await self.capture_profiler_trace(output_path=output_path)
+        return await asyncio.to_thread(
+            analyze_trace, trace, analysis_filter=analysis_filter
+        )
+
+    def profile(
+        self,
+        *,
+        clear_buffer: bool = False,
+        stop_recording_on_exit: bool | None = None,
+        output_path: str | Path | None = None,
+        skip_steps: int = 0,
+        start_step: int | None = None,
+        end_step: int | None = None,
+        steps: Iterable[int] | None = None,
+        start_ns: int | None = None,
+        end_ns: int | None = None,
+        start_ms: float | None = None,
+        end_ms: float | None = None,
+        scope: str | None = None,
+        spmd_id: str | None = None,
+        rank: int | None = None,
+        overlap_pairs: Sequence[tuple[str, str]] | None = None,
+        min_hol_wait_ns: int = _DEFAULT_MIN_HOL_WAIT_NS,
+    ) -> _ProfileExecutionContext:
+        """Return an async context manager profiling and analyzing one live window."""
+        from fluxway.profiler.session import profile_execution
+
+        return profile_execution(
+            self,
+            clear_buffer=clear_buffer,
+            stop_recording_on_exit=stop_recording_on_exit,
+            output_path=output_path,
+            skip_steps=skip_steps,
+            start_step=start_step,
+            end_step=end_step,
+            steps=steps,
+            start_ns=start_ns,
+            end_ns=end_ns,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            scope=scope,
+            spmd_id=spmd_id,
+            rank=rank,
+            overlap_pairs=overlap_pairs,
+            min_hol_wait_ns=min_hol_wait_ns,
+        )
 
 
 async def start(
@@ -110,7 +289,8 @@ async def start(
     restore_options: RestoreOptions | None = None,
     runtime_env: dict[str, Any] | None = None,
     transport_config: dict[str, str] | None = None,
-    profiler_config: "ProfilerConfig | None" = None,
+    profiler_config: ProfilerConfig | None = None,
+    monitor_config: MonitorConfig | None = None,
 ) -> GraphExecution:
     """
     Start a Graph execution.
@@ -121,19 +301,59 @@ async def start(
         raise ValueError("Cannot specify restore_options without resume")
     validate_restore_options(restore_options)
 
+    if transport_config is not None:
+        if not isinstance(transport_config, Mapping):
+            raise TypeError(
+                "transport_config must be a mapping of spmd_id -> transport_type, "
+                f"got {type(transport_config).__name__}."
+            )
+        for spmd_key, t_type in transport_config.items():
+            if not isinstance(spmd_key, str) or not spmd_key:
+                raise ValueError(
+                    f"transport_config keys must be non-empty strings, got {spmd_key!r}."
+                )
+            if not isinstance(t_type, str) or not t_type.strip():
+                raise ValueError(
+                    f"transport_config[{spmd_key!r}] must be a non-empty string, got {t_type!r}."
+                )
+
     if placement_runtime is None:
         placement_runtime = PlacementRuntimeConfig()
 
-    controller = ControllerActor.options(runtime_env=runtime_env).remote(  # type: ignore[attr-defined]
-        graph=graph,
-        placement_recipe=placement_recipe,
-        heartbeat_config=heartbeat_config,
-        async_step_config=async_step_config,
-        source_control=source_control,
-        checkpoint_config=checkpoint_config,
-        transport_config=transport_config,
-        profiler_config=profiler_config,
-        placement_runtime=placement_runtime,
+    from fluxway.monitoring.config import MonitorConfig as _MonitorConfig
+
+    resolved_monitor_config = (
+        _MonitorConfig() if monitor_config is None else monitor_config
+    )
+    if not isinstance(resolved_monitor_config, _MonitorConfig):
+        raise TypeError(
+            f"monitor_config must be MonitorConfig or None, got {type(resolved_monitor_config).__name__}."
+        )
+
+    if resolved_monitor_config.enabled:
+        from dataclasses import replace
+        from fluxway.monitoring.registry import get_sink_registry
+
+        registry = resolved_monitor_config.registry or get_sink_registry()
+        resolved_monitor_config = replace(
+            resolved_monitor_config, registry=registry.select(resolved_monitor_config)
+        )
+
+    controller = (
+        cast(Any, ControllerActor)
+        .options(runtime_env=runtime_env)
+        .remote(
+            graph=graph,
+            placement_recipe=placement_recipe,
+            heartbeat_config=heartbeat_config,
+            async_step_config=async_step_config,
+            source_control=source_control,
+            checkpoint_config=checkpoint_config,
+            transport_config=transport_config,
+            profiler_config=profiler_config,
+            monitor_config=resolved_monitor_config,
+            placement_runtime=placement_runtime,
+        )
     )
 
     restored_step = await controller.start.remote(
@@ -141,8 +361,15 @@ async def start(
         restore_options=restore_options,
     )
 
-    # Get allocation synchronously after initialization is done
-    allocation = await controller.get_resource_allocation_summary.remote()
+    try:
+        # Get allocation synchronously after initialization is done
+        allocation = await controller.get_resource_allocation_summary.remote()
+    except BaseException:
+        try:
+            await controller.stop.remote(save_checkpoint=False)
+        except Exception:
+            pass
+        raise
 
     return GraphExecution(
         controller_handle=controller,

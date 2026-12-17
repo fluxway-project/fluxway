@@ -4,6 +4,7 @@ import asyncio
 import threading
 from concurrent.futures import Future
 from dataclasses import replace
+from typing import Any, cast
 
 import pytest
 
@@ -14,7 +15,7 @@ from fluxway.common.ingestion.source_scan import (
     SourceScanResult,
     SourceScanStatus,
 )
-from fluxway.common.metadata import metadata_digest
+from fluxway.common.core.metadata import metadata_digest
 from fluxway.common.types import CheckpointCommitPermit, CheckpointCut
 from fluxway.control_plane.ingestion import (
     AlgebraicLayoutCompiler,
@@ -333,6 +334,7 @@ async def test_planner_advances_next_window_from_pending_tail(source_layout) -> 
             max_steps=1,
             max_descriptor_bytes=64 * 1024 * 1024,
         )
+        assert second is not None
         assert first.epoch.end_position == second.epoch.start_position == 1
         assert second.epoch.end_position == 2
         assert second.epoch.terminal is False
@@ -523,7 +525,7 @@ async def test_scan_result_planner_idle_preserves_cursor_and_pending_tail(
     planner._pending_units = compiled.request.units
     try:
         result = await planner.plan_source_scan(
-            IdleAdapter(),
+            cast(Any, IdleAdapter()),
             _fixed_initial_cursor(cursor),
             ledger,
             cursor,
@@ -592,7 +594,7 @@ async def test_scan_result_planner_allows_empty_continuous_view_transition(
     ledger = LogicalWorkLedger(max_in_flight_steps=2)
     try:
         activation = await planner.plan_source_scan(
-            ContinuousAdapter(),
+            cast(Any, ContinuousAdapter()),
             _fixed_initial_cursor(first_cursor),
             ledger,
             first_cursor,
@@ -660,7 +662,7 @@ async def test_scan_result_planner_rejects_view_transition_with_pending_units(
     try:
         with pytest.raises(ValueError, match="identity or schema changed"):
             await planner.plan_source_scan(
-                ContinuousAdapter(),
+                cast(Any, ContinuousAdapter()),
                 _fixed_initial_cursor(first_cursor),
                 ledger,
                 first_cursor,
@@ -1095,8 +1097,12 @@ async def test_close_settles_capture_and_publication(source_layout, cancel_waite
             await planner.plan_and_publish(
                 ledger, compiled.request, epoch=1, start_position=1
             )
-        assert not planner._adapter_lane._thread.is_alive()
-        assert not planner._lifecycle_lane._thread.is_alive()
+        adapter_thread = planner._adapter_lane._thread
+        lifecycle_thread = planner._lifecycle_lane._thread
+        assert adapter_thread is not None
+        assert lifecycle_thread is not None
+        assert not adapter_thread.is_alive()
+        assert not lifecycle_thread.is_alive()
     finally:
         release.set()
         await asyncio.gather(caller, return_exceptions=True)
@@ -1152,7 +1158,9 @@ async def test_cancelled_scan_result_waiter_failure_is_reported_after_resource_c
         await planner.close()
     assert len(caught.value.exceptions) == 1
     assert str(caught.value.exceptions[0]) == "scan result adapter failed"
-    assert not planner._adapter_lane._thread.is_alive()
+    adapter_thread = planner._adapter_lane._thread
+    assert adapter_thread is not None
+    assert not adapter_thread.is_alive()
 
 
 @pytest.mark.asyncio
@@ -1195,7 +1203,9 @@ async def test_planner_bookmark_does_not_depend_on_window_partition(
             )
             assert state["binding_identity"] is None
         planner.reclaim_before(20)
-        assert planner._capture.observations == ()
+        capture = planner._capture
+        assert capture is not None
+        assert capture.observations == ()
         assert planner.checkpoint_state(CheckpointCut.for_position("cut", 20))[
             "cursor"
         ] == (InMemorySourceScanAdapter.cursor(20).to_checkpoint())

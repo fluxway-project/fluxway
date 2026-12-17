@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -60,7 +61,7 @@ async def test_transition_lock_is_not_held_during_enter_effect() -> None:
         _profiler_runtime=SimpleNamespace(enabled=False),
         _execution_lifecycle=Lifecycle(),
     )
-    machine = ControllerStateMachine(controller)
+    machine = ControllerStateMachine(cast(Any, controller))
     machine._state = ControllerState.READY
     first = asyncio.create_task(machine.trigger_event(ControllerEvent.START))
     await asyncio.wait_for(entered.wait(), timeout=1)
@@ -78,7 +79,7 @@ async def test_state_revision_increases_only_for_committed_transitions() -> None
             enter_state=lambda state: asyncio.sleep(0)
         ),
     )
-    machine = ControllerStateMachine(controller)
+    machine = ControllerStateMachine(cast(Any, controller))
     assert machine.state_revision == 0
     assert await machine.trigger_event(ControllerEvent.INIT_COMPLETE)
     assert machine.state_revision == 1

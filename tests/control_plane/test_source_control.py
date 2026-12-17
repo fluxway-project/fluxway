@@ -1,6 +1,7 @@
 import asyncio
 import time
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -35,7 +36,7 @@ from fluxway.control_plane.source_progress import SourceProgressSupervisor
 
 def test_source_control_rejects_unknown_window_size() -> None:
     with pytest.raises(ValidationError, match="window_size"):
-        SourceControlConfig(window_size=3)
+        SourceControlConfig(**cast(dict[str, Any], {"window_size": 3}))
 
 
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, "3"])
@@ -133,7 +134,7 @@ def test_runtime_scan_budget_is_derived_from_one_config_owner() -> None:
 async def test_controller_first_activation_uses_scan_result_capabilities(
     restore_position,
 ) -> None:
-    modified_controller = ControllerActor.__ray_metadata__.modified_class
+    modified_controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
     topology = ReaderTopologyDescriptor(
         2, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 2),)),)
     )
@@ -196,7 +197,7 @@ async def test_controller_first_activation_uses_scan_result_capabilities(
                 return cursor
 
             return SourceScanBinding(
-                adapter=adapter,
+                adapter=cast(Any, adapter),
                 identity=SourceBindingIdentity(
                     configuration_identity="config",
                     source_identity="source",
@@ -272,7 +273,7 @@ async def test_controller_first_activation_uses_scan_result_capabilities(
 
 @pytest.mark.asyncio
 async def test_controller_reuses_binding_identity_across_activation(monkeypatch):
-    modified_controller = ControllerActor.__ray_metadata__.modified_class
+    modified_controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
     topology = ReaderTopologyDescriptor(
         1, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 1),)),)
     )
@@ -314,7 +315,7 @@ async def test_controller_reuses_binding_identity_across_activation(monkeypatch)
                 return cursor
 
             return SourceScanBinding(
-                adapter=adapter,
+                adapter=cast(Any, adapter),
                 identity=SourceBindingIdentity("config", "source", "finite", "native"),
                 initial_cursor_factory=initial_cursor_factory,
                 topology=topology,
@@ -354,7 +355,7 @@ async def test_controller_reuses_binding_identity_across_activation(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_controller_retries_empty_initial_source_without_fabricating_cursor():
-    modified_controller = ControllerActor.__ray_metadata__.modified_class
+    modified_controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
     topology = ReaderTopologyDescriptor(
         1, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 1),)),)
     )
@@ -397,7 +398,7 @@ async def test_controller_retries_empty_initial_source_without_fabricating_curso
                 return None if type(self).initial_calls == 1 else cursor
 
             return SourceScanBinding(
-                adapter=adapter,
+                adapter=cast(Any, adapter),
                 identity=SourceBindingIdentity(
                     "config", "source", "continuous", "native"
                 ),
@@ -472,7 +473,7 @@ async def test_controller_binding_helper_serializes_construction():
                 return cursor
 
             return SourceScanBinding(
-                adapter=adapter,
+                adapter=cast(Any, adapter),
                 identity=SourceBindingIdentity("config", "source", "finite", "native"),
                 initial_cursor_factory=initial_cursor_factory,
                 topology=topology,

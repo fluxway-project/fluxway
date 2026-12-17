@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import replace
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -26,7 +27,7 @@ from fluxway.control_plane.checkpointer import orbax_component as orbax_module
 
 @pytest.mark.parametrize("error_type", [RuntimeError, AttributeError])
 def test_orbax_jax_topology_errors_propagate(monkeypatch, error_type):
-    import jax
+    jax = pytest.importorskip("jax")
 
     def fail():
         raise error_type("distributed initialization failed")
@@ -67,7 +68,7 @@ async def test_worker_local_records_require_exact_topology(tmp_path):
         saved_topology=source,
         restore_topology=changed,
         component_id="local",
-        component_checkpoint=None,
+        component_checkpoint=cast(Any, None),
     )
     component = WorkerLocalCheckpointComponent("local", save, restore)
     await component.open(
@@ -98,6 +99,9 @@ async def test_worker_local_records_require_exact_topology(tmp_path):
 
 @pytest.mark.asyncio
 async def test_orbax_rollback_is_safe_when_cleanup_races(tmp_path, monkeypatch):
+    pytest.importorskip("jax")
+    pytest.importorskip("orbax.checkpoint")
+
     async def save(module, context):
         return {"weights": np.array([1.0])}
 
@@ -148,6 +152,9 @@ async def test_orbax_rollback_is_safe_when_cleanup_races(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_orbax_rollback_removes_regular_completion_marker(tmp_path):
+    pytest.importorskip("jax")
+    pytest.importorskip("orbax.checkpoint")
+
     async def save(module, context):
         return {"weights": np.array([1.0])}
 
@@ -184,6 +191,9 @@ async def test_orbax_rollback_removes_regular_completion_marker(tmp_path):
 
 @pytest.mark.asyncio
 async def test_orbax_restore_rejects_noncollective_topology(tmp_path, monkeypatch):
+    pytest.importorskip("jax")
+    pytest.importorskip("orbax.checkpoint")
+
     async def save(module, context):
         return {"weights": np.array([1.0])}
 
@@ -204,7 +214,7 @@ async def test_orbax_restore_rejects_noncollective_topology(tmp_path, monkeypatc
         saved_topology=TopologySnapshot(2, ("data",), (2,)),
         restore_topology=TopologySnapshot(2, ("data",), (2,)),
         component_id="orbax",
-        component_checkpoint=None,
+        component_checkpoint=cast(Any, None),
     )
     record = CheckpointObjectRecord(
         checkpoint_objects=(

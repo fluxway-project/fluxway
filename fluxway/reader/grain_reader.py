@@ -4,27 +4,47 @@ Standardized Reader implementation leveraging Google Grain.
 
 from typing import Any
 
-from fluxway.common.decorators import operator, spmd
+from fluxway.common.graph.decorators import operator, spmd
 from fluxway.common.types import SaveSession, RestoreSession
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core.logging import get_logger
 from fluxway.reader.base_reader import BaseReader
 
 logger = get_logger(__name__)
 
-try:
-    import grain.python as grain
-except ImportError:
-    grain = None
+_CALLABLE_MAP_TRANSFORM_CLS: type[Any] | None = None
 
 
-if grain is not None:
+def _require_grain() -> Any:
+    try:
+        import grain.python as grain
+    except ImportError as exc:
+        raise ImportError(
+            "google-grain not found. Install it to use GrainReader."
+        ) from exc
+    return grain
 
-    class _CallableMapTransform(grain.MapTransform):
-        def __init__(self, transform: Any) -> None:
-            self._transform = transform
 
-        def map(self, element: Any) -> Any:
-            return self._transform(element)
+def _get_callable_map_transform_cls(grain: Any) -> type[Any]:
+    global _CALLABLE_MAP_TRANSFORM_CLS
+    if _CALLABLE_MAP_TRANSFORM_CLS is None:
+
+        class _CallableMapTransform(grain.MapTransform):
+            def __init__(self, transform: Any) -> None:
+                self._transform = transform
+
+            def map(self, element: Any) -> Any:
+                return self._transform(element)
+
+            def __reduce__(self) -> tuple[Any, tuple[Any]]:
+                return (_build_callable_map_transform, (self._transform,))
+
+        _CALLABLE_MAP_TRANSFORM_CLS = _CallableMapTransform
+    return _CALLABLE_MAP_TRANSFORM_CLS
+
+
+def _build_callable_map_transform(transform: Any) -> Any:
+    grain = _require_grain()
+    return _get_callable_map_transform_cls(grain)(transform)
 
 
 class StridedIndexSampler:
@@ -133,8 +153,7 @@ class GrainReader(BaseReader):
             shard_index: If provided, overrides rank for data sharding.
             shard_count: If provided, overrides world_size for data sharding.
         """
-        if grain is None:
-            raise ImportError("google-grain not found. Install it to use GrainReader.")
+        grain = _require_grain()
 
         data_source = static_args.get("data_source")
         if data_source is None:
@@ -145,7 +164,7 @@ class GrainReader(BaseReader):
             if isinstance(tx, grain.MapTransform):
                 transformations.append(tx)
             elif callable(tx):
-                transformations.append(_CallableMapTransform(tx))
+                transformations.append(_build_callable_map_transform(tx))
             else:
                 raise TypeError(
                     "GrainReader transformations must be callables or "

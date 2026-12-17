@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from fluxway.common.async_operations import AsyncOperationSupervisor
+from fluxway.common.runtime.async_operations import AsyncOperationSupervisor
 
 
 @pytest.mark.asyncio
@@ -162,6 +162,7 @@ async def test_concurrent_drain_waits_for_result_observation(
         assert isinstance(result, failure_type)
     else:
         assert result == "completed"
+    assert isinstance(failures, tuple)
     if cancel_waiter and failure_type is not None:
         assert len(failures) == 1
         assert isinstance(failures[0], failure_type)

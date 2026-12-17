@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from fluxway.common.effect_scheduler import (
+from fluxway.common.runtime.effect_scheduler import (
     BoundedLifecycleEffectScheduler,
     LifecycleEffectExecutionMode,
     LifecycleEffectQueueFullError,

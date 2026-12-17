@@ -2,15 +2,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     CompiledGraph,
+    GraphExecutionMode,
     SPMDGraphSpec,
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.types.configs import SPMDConfig
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.graph.config import SPMDConfig
 from fluxway.resources import ResourceProfile
 
 
@@ -49,6 +50,7 @@ def compile_test_graph(
     name: str,
     spmds: SPMDDeclarations,
     dependencies: tuple[DependencySpec, ...] = (),
+    execution_mode: GraphExecutionMode = GraphExecutionMode.PIPELINED,
 ) -> CompiledGraph:
     return compile_graph(
         name=name,
@@ -57,6 +59,7 @@ def compile_test_graph(
             for spmd_id, (mesh, operators) in spmds.items()
         ),
         dependencies=dependencies,
+        execution_mode=execution_mode,
     )
 
 
@@ -96,3 +99,23 @@ def single_spmd_config(
         dependencies=(),
     )
     return spmd_config_from_graph(plan, spmd_id)
+
+
+def compile_read_compute_graph() -> CompiledGraph:
+    operators = {
+        "read": OperatorSpec(
+            name="read",
+            method_name="tests.Node.read",
+            is_source=True,
+            output_arguments={"data": ("batch",)},
+        ),
+        "compute": OperatorSpec(
+            name="compute",
+            method_name="tests.Node.compute",
+            input_arguments={"data": ("batch",)},
+        ),
+    }
+    return compile_test_graph(
+        name="synthetic-analysis",
+        spmds={"node": (DeviceMesh(("data",), (1,)), operators)},
+    )

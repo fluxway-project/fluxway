@@ -1,7 +1,10 @@
 import numpy as np
 import pytest
 
-from fluxway.spmd.worker.mailbox.mailbox import TransportShardView, WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox.mailbox import (
+    TransportShardView,
+    WorkerMailbox,
+)
 from fluxway.transport.manifest import (
     FrameFlag,
     PayloadRole,
@@ -10,16 +13,16 @@ from fluxway.transport.manifest import (
 )
 
 
-def _tensor_frame(transfer_code: int, payload: np.ndarray):
+def _tensor_frame(transfer_code: int, payload: np.ndarray, step: int = 9):
     builder = TransportFrameBuilder(
-        step=9, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=step, sender_spmd_code=0, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=transfer_code,
         layout_state=0,
         tensor_kind=TensorEntryKind.TENSOR,
         expected_count=1,
-        coherence_epoch=9,
+        coherence_epoch=step,
     )
     builder.add_payload(entry_index, PayloadRole.VALUES, payload, len(payload))
     return builder.build()
@@ -253,3 +256,74 @@ async def test_mailbox_tensor_deposit_rejects_ordering_frame():
 
     with pytest.raises(ValueError, match="FrameFlag.TENSOR_TRANSFER"):
         await WorkerMailbox().deposit_transport_frame("op", "Input", builder.build())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "dtype_name",
+    [
+        "uint8",
+        "int8",
+        "uint16",
+        "int16",
+        "complex64",
+        "complex128",
+        "bfloat16",
+        "float8_e4m3fn",
+    ],
+)
+async def test_mailbox_roundtrip_and_routing_miss_for_extended_dtypes(dtype_name):
+    from fluxway.common.tensor.dlpack import ensure_dlpack_compatible_ndarray
+    from fluxway.common.tensor.dtype import DTypeRegistry
+
+    spec = DTypeRegistry.resolve(dtype_name)
+    dt = spec.numpy_dtype
+    if spec.is_complex:
+        raw = np.array([1.0 + 2.0j, -3.0 + 0.5j], dtype=dt)
+    else:
+        raw = np.array([1, 2], dtype=dt)
+    payload = ensure_dlpack_compatible_ndarray(raw)
+
+    mailbox = WorkerMailbox()
+    mailbox.declare_step(
+        "op", 11, expected_transfers={51: 1, 52: 1}, expected_states=[]
+    )
+
+    # 1. Normal tensor arrival
+    await mailbox.deposit_transport_frame(
+        "op", "Input", _tensor_frame(51, payload, step=11)
+    )
+
+    # 2. Routing-miss arrival carrying the extended dtype schema
+    miss_builder = TransportFrameBuilder(
+        step=11, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+    )
+    miss_entry = miss_builder.add_tensor_transfer_entry(
+        transfer_code=52,
+        layout_state=0,
+        tensor_kind=TensorEntryKind.ROUTING_MISS,
+        expected_count=1,
+        coherence_epoch=11,
+    )
+    miss_builder.add_payload(
+        miss_entry,
+        PayloadRole.VALUES,
+        ensure_dlpack_compatible_ndarray(np.empty((0, 2), dtype=dt)),
+        0,
+    )
+    await mailbox.deposit_transport_frame("op", "Input", miss_builder.build())
+
+    assert mailbox.is_step_ready("op", 11)
+    views = await mailbox.get_tensor_shard_views("op", transfer_code=51, step=11)
+    shard = views[("Input", 0)][0]
+    assert isinstance(shard, TransportShardView)
+    assert shard.payloads[0].dtype == dt
+    np.testing.assert_array_equal(
+        shard.payloads[0].view(np.uint8), payload.view(np.uint8)
+    )
+
+    miss_arrivals = await mailbox.get_tensor_arrivals("op", transfer_code=52, step=11)
+    miss_meta = miss_arrivals[("Input", 0)]
+    assert miss_meta["tensor_kind"] is TensorEntryKind.ROUTING_MISS
+    assert miss_meta["payload_schema"][0]["dtype"] == dt
+    assert tuple(miss_meta["payload_schema"][0]["shape"]) == (0, 2)

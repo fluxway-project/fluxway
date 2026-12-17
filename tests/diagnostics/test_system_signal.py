@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 import threading
 from types import SimpleNamespace
 
@@ -57,7 +58,7 @@ def test_prepare_worker_runtime_env_rejects_conflicting_ray_hook() -> None:
 
 def test_system_signal_reporter_emits_and_delegates(monkeypatch) -> None:
     previous_calls: list[tuple[int, object]] = []
-    installed: dict[int, object] = {}
+    installed: dict[int, Callable[[int, object], object]] = {}
     events: list[tuple[str, dict[str, str]]] = []
     delivered = threading.Event()
 
@@ -125,7 +126,7 @@ def test_system_signal_reporter_emits_and_delegates(monkeypatch) -> None:
 
 
 def test_system_signal_reporter_preserves_ignored_signal(monkeypatch) -> None:
-    installed: dict[int, object] = {}
+    installed: dict[int, Callable[[int, object], object]] = {}
     monkeypatch.setattr(
         system_signal,
         "global_worker",
@@ -188,7 +189,7 @@ def test_system_signal_reporter_does_not_install_from_non_main_thread(
 
 def test_signal_reporter_delegates_when_event_queue_is_full(monkeypatch) -> None:
     previous_calls: list[tuple[int, object]] = []
-    installed: dict[int, object] = {}
+    installed: dict[int, Callable[[int, object], object]] = {}
     emitter = system_signal._SignalEventEmitter()
     logger_started = threading.Event()
     logger_release = threading.Event()
@@ -221,7 +222,7 @@ def test_signal_reporter_delegates_when_event_queue_is_full(monkeypatch) -> None
         lambda _source, _logs_dir: SimpleNamespace(
             error=lambda *_args, **_kwargs: (
                 logger_started.set(),
-                logger_release.wait(timeout=1),
+                logger_release.wait(),
             )
         ),
     )
@@ -234,10 +235,39 @@ def test_signal_reporter_delegates_when_event_queue_is_full(monkeypatch) -> None
 
     system_signal.install_system_signal_reporter(spmd_id="Train", rank=2)
     frame = object()
-    for _ in range(system_signal._EVENT_QUEUE_CAPACITY + 1):
+    try:
         installed[system_signal.signal.SIGTERM](system_signal.signal.SIGTERM, frame)
+        assert logger_started.wait(timeout=1)
+        capacity = system_signal._EVENT_QUEUE_CAPACITY
+        for _ in range(capacity + 1):
+            installed[system_signal.signal.SIGTERM](system_signal.signal.SIGTERM, frame)
+        assert emitter.dropped_events == 1
+        assert len(previous_calls) == capacity + 2
+    finally:
+        logger_release.set()
+        emitter.close()
 
-    assert logger_started.wait(timeout=1)
-    assert emitter.dropped_events >= 1
-    assert len(previous_calls) == system_signal._EVENT_QUEUE_CAPACITY + 1
-    logger_release.set()
+
+def test_signal_emitter_lock_free_drains_coalesced_events_and_survives_logger_error():
+    import time
+
+    emitter = system_signal._SignalEventEmitter()
+    seen: list[int] = []
+
+    class _FlakyLogger:
+        def error(self, _msg: str, **fields) -> None:
+            idx = fields["idx"]
+            seen.append(idx)
+            if idx == 1:
+                raise RuntimeError("boom")
+
+    flaky = _FlakyLogger()
+    for i in range(6):
+        emitter.publish(system_signal._SignalEvent(logger=flaky, fields={"idx": i}))
+
+    deadline = time.monotonic() + 3.0
+    while len(seen) < 6 and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+    assert seen == [0, 1, 2, 3, 4, 5]
+    assert emitter.delivered_events == 5

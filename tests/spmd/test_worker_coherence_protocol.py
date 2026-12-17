@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 import numpy as np
-from fluxway.common.allocation import AllocationRegistry
+from fluxway.common.coherence.allocation import AllocationRegistry
 
 from fluxway.common.coherence import (
     CoherenceAction,
@@ -18,21 +18,24 @@ from fluxway.common.coherence import (
     TensorAccessIntent,
     CoherenceInstance,
 )
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.types.tensor import TransportTensor
-from fluxway.spmd.worker.worker import LocalSendToken, SPMDWorker, _InputCoherenceGrant
-from fluxway.spmd.worker.coherence_runtime import (
+from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway.spmd_runtime.worker.worker import (
+    LocalSendToken,
+    SPMDWorker,
+    _InputCoherenceGrant,
+)
+from fluxway.spmd_runtime.worker.coherence_runtime import (
     CoherenceAdmissionRuntime,
     CoherenceBatchRetireRuntime,
     ParentGrantReturnRuntime,
     _ChildDeliveryReceipts,
     _delegated_reads,
 )
-from fluxway.spmd.worker.data_plane import InstancePublication, PublicationBatch
-from fluxway.rpc.protocol import ReceiverIngressCompletion
-from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
-from fluxway.spmd.worker.data_plane import build_coherence_frame
-from fluxway.spmd.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.data_plane import InstancePublication, PublicationBatch
+from fluxway.rpc import ReceiverIngressCompletion
+from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
+from fluxway.spmd_runtime.worker.data_plane import build_coherence_frame
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
     ExecutionStatus,
 )
@@ -40,6 +43,9 @@ from fluxway.transport.communication import (
     TransportDelegationDescriptor,
     TransportFrameBatch,
 )
+
+
+pytestmark = pytest.mark.usefixtures("numba_cpu_backend")
 
 
 def _entry(directory: CoherenceDirectory, key: CoherenceSubject, epoch: int):
@@ -270,7 +276,6 @@ async def test_rfo_waits_for_inflight_sibling_delivery_before_invalidate() -> No
 
 @pytest.mark.asyncio
 async def test_operator_tensor_access_defaults_to_readonly_and_rejects_missing_grant():
-    set_backend("numba_cpu")
     tensor = TransportTensor(np.arange(4, dtype=np.int64))
     operator = types.SimpleNamespace(
         spec=types.SimpleNamespace(
@@ -321,7 +326,6 @@ async def test_operator_tensor_access_defaults_to_readonly_and_rejects_missing_g
 
 @pytest.mark.asyncio
 async def test_port_access_rejects_conflicting_alias_intents():
-    set_backend("numba_cpu")
     tensor = TransportTensor(np.arange(4, dtype=np.int64))
     operator = types.SimpleNamespace(
         spec=types.SimpleNamespace(
@@ -452,7 +456,6 @@ async def test_write_intent_suspends_for_rfo_and_retires_dirty_parent_copy(
     access,
     intent,
 ):
-    set_backend("numba_cpu")
     parent_code = 3
     child_code = 4
     route_code = 11
@@ -702,7 +705,6 @@ async def test_multi_subject_reservation_failure_rolls_back_earlier_writer() -> 
 
 @pytest.mark.asyncio
 async def test_alias_lineage_delays_parent_return_until_downstream_quiescence() -> None:
-    set_backend("numba_cpu")
     epoch = 7
     input_subject = CoherenceSubject(3, 0, 19)
     output_subject = CoherenceSubject(4, 0, 23)
@@ -764,7 +766,6 @@ async def test_alias_lineage_delays_parent_return_until_downstream_quiescence() 
 
 @pytest.mark.asyncio
 async def test_input_retirement_accepts_reentrant_next_epoch_after_return() -> None:
-    set_backend("numba_cpu")
     epoch = 7
     subject = CoherenceSubject(3, 0, 19)
     instance = CoherenceInstance(subject, epoch)
@@ -816,7 +817,6 @@ async def test_input_retirement_accepts_reentrant_next_epoch_after_return() -> N
 
 
 def test_alias_dependency_is_derived_from_runtime_allocation_identity() -> None:
-    set_backend("numba_cpu")
     tensor = TransportTensor(np.arange(4, dtype=np.int64))
     route = types.SimpleNamespace(output_index=0, logical_tuuid=23)
     plan = types.SimpleNamespace(
@@ -864,7 +864,6 @@ def test_alias_dependency_is_derived_from_runtime_allocation_identity() -> None:
 
 
 def test_strict_donate_handoffs_exact_allocation_to_new_ssa_instance() -> None:
-    set_backend("numba_cpu")
     step = 7
     old = CoherenceInstance(CoherenceSubject(3, 0, 19), step)
     new = CoherenceInstance(CoherenceSubject(4, 0, 23), step)
@@ -940,7 +939,6 @@ def test_strict_donate_handoffs_exact_allocation_to_new_ssa_instance() -> None:
 
 
 def test_alias_dependency_rejects_noncanonical_output_epoch() -> None:
-    set_backend("numba_cpu")
     input_tensor = TransportTensor(np.arange(4, dtype=np.int64))
     output_tensor = TransportTensor(
         input_tensor.flat_values,

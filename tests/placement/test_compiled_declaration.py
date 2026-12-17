@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 from ray import cloudpickle
 
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.control_plane.scheduler import Scheduler
 from fluxway.placement import (
     AFFINITY_FIRST,
@@ -121,7 +121,7 @@ def test_compiled_spmd_declaration_is_the_graph_view_single_source() -> None:
         restored_mesh.device_ids[0] = 99
 
     with pytest.raises(ValidationError, match="frozen"):
-        graph.compiled_graph = None
+        setattr(graph, "compiled_graph", None)  # noqa: B010
 
 
 def test_affinity_resolve_attest_and_snapshot_ignore_runtime_node_mutation(

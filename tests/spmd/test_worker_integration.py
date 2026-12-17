@@ -1,20 +1,22 @@
+import os
 from typing import Any
 from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.types.sharding import PartitionSpec, ShardingSpec
-from fluxway.rpc.protocol import TransportFrameEnvelope
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.common.runtime.worker_env import WorkerEnvMode
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
+from fluxway.rpc import TransportFrameEnvelope
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.transport.manifest import (
     PayloadRole,
     TensorEntryKind,
@@ -270,3 +272,78 @@ async def test_worker_receive_control_dispatches_to_mailbox():
         names=["lr"],
         values=[0.01],
     )
+
+
+@pytest.mark.asyncio
+async def test_worker_setup_injects_process_env_vars_before_operator_init(monkeypatch):
+    observed: dict[str, str | None] = {}
+
+    class _EnvReadingOperator:
+        def __init__(self) -> None:
+            observed["LOCAL_RANK"] = os.environ.get("LOCAL_RANK")
+            observed["RANK"] = os.environ.get("RANK")
+            observed["WORLD_SIZE"] = os.environ.get("WORLD_SIZE")
+            observed["MASTER_ADDR"] = os.environ.get("MASTER_ADDR")
+            observed["MASTER_PORT"] = os.environ.get("MASTER_PORT")
+            observed["FLUXWAY_RANK0_ADDRESS"] = os.environ.get("FLUXWAY_RANK0_ADDRESS")
+
+        def run(self) -> None:
+            return None
+
+    for key in (
+        "LOCAL_RANK",
+        "RANK",
+        "WORLD_SIZE",
+        "LOCAL_WORLD_SIZE",
+        "GROUP_RANK",
+        "ROLE_RANK",
+        "MASTER_ADDR",
+        "MASTER_PORT",
+        "FLUXWAY_SPMD_ID",
+        "FLUXWAY_RANK",
+        "FLUXWAY_WORLD_SIZE",
+        "FLUXWAY_LOCAL_RANK",
+        "FLUXWAY_LOCAL_WORLD_SIZE",
+        "FLUXWAY_NODE_RANK",
+        "FLUXWAY_NUM_NODES",
+        "FLUXWAY_RANK0_ADDRESS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    mesh = DeviceMesh(axis_names=("data",), device_shape=(2,))
+    plan = compile_test_graph(
+        name="worker-env-init",
+        spmds={
+            "trainer": (
+                mesh,
+                {
+                    "run": OperatorSpec(
+                        name="run",
+                        owner=_EnvReadingOperator,
+                    )
+                },
+            )
+        },
+        dependencies=(),
+    )
+    config = spmd_config_from_graph(plan, "trainer").model_copy(
+        update={"worker_env_mode": WorkerEnvMode.TORCH_COMPAT}
+    )
+    worker = _worker_class()(config, rank=1, spmd_id="trainer")
+    worker.setup_and_start(
+        local_rank=1,
+        local_world_size=2,
+        node_rank=0,
+        num_nodes=1,
+        rank0_address="127.0.0.1:29500",
+    )
+    await worker.stop()
+
+    assert observed == {
+        "LOCAL_RANK": "1",
+        "RANK": "1",
+        "WORLD_SIZE": "2",
+        "MASTER_ADDR": "127.0.0.1",
+        "MASTER_PORT": "29500",
+        "FLUXWAY_RANK0_ADDRESS": "127.0.0.1:29500",
+    }

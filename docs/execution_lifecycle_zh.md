@@ -69,7 +69,7 @@ CPython 的事件循环采用单线程协作式调度。`async def` 不会将同
 import asyncio
 from threading import get_ident
 
-from fluxway.common.effect_scheduler import (
+from fluxway.common.runtime.effect_scheduler import (
     BoundedLifecycleEffectScheduler,
     LifecycleEffectExecutionMode,
     LifecycleEffectSubmission,
@@ -303,7 +303,7 @@ sequenceDiagram
 
 完成过程中的失败会将结果改为 `FAILED`，不创建第二个清理任务。清理通过同一状态机报告 `CLEANUP_FINISHED` 或 `CLEANUP_FAILED`。
 
-`GraphExecution.cancel()` 请求取消并等待同一个受保护的清理任务。重复取消和完成后的取消观察同一结果；取消等待者不取消清理。成功回收进入 `CANCELLED`，回收失败进入 `FAILED`。`wait()` 分别抛出 `asyncio.CancelledError` 或 `ExecutionFailedError`。
+`GraphExecution.cancel()` 请求取消并等待同一个受保护的清理任务。发起取消时产生的清理错误会报告给调用者。终态再次取消不会重抛历史失败。单独取消一个等待者不会取消清理或其他等待者。成功回收进入 `CANCELLED`，回收失败进入 `FAILED`。`wait()` 分别抛出 `asyncio.CancelledError` 或 `ExecutionFailedError`。
 
 ```mermaid
 sequenceDiagram
@@ -347,8 +347,7 @@ sequenceDiagram
 from typing import Literal
 
 import fluxway
-from fluxway.common.types import AsyncStepConfig, CheckpointConfig, Graph
-from fluxway.placement import PlacementRecipe
+from fluxway import AsyncStepConfig, CheckpointConfig, Graph, PlacementRecipe
 
 
 async def train(
@@ -405,4 +404,4 @@ async def finish_with_deadline(execution: GraphExecution, timeout_s: float) -> N
 
 ## 一致性边界
 
-生命周期契约覆盖启动、驱动器乱序激活、终点、恢复顺序、并发准入版本、重复应用、保存和继续执行的失败传播。来源窗口进度和补充由控制器的事件驱动监督器负责，公开启动接口只启动生命周期。读取语义与示例见[来源协调](source_coordination_zh.md)。
+生命周期契约覆盖启动、驱动器乱序激活、终点、恢复顺序、并发准入版本、重复应用、保存和继续执行的失败传播。`Builder.add_node(..., transport_type=...)` 与 `start(..., transport_config=...)` 覆盖传输类型时自动隔离旧节点上的 `transport_options`；拓扑注册在阶段一前对缺失驱动器或对端端点立即 fail-fast、对双向 `(peer_spmd_id, rank)` 链路去重，并通过异步 `driver_register_topology` 跨度记录耗时。控制器导出 trace 时先闭合 `controller_profiler_export` 再采样以避免悬空 `OPEN_SLICE`，`_SignalEventEmitter` 保持无锁 `_in_flight` 容量计数并在管道 EOF 时安全退出。来源窗口进度和补充由控制器的事件驱动监督器负责，公开启动接口只启动生命周期。读取语义与示例见[来源协调](source_coordination_zh.md)。

@@ -26,18 +26,17 @@ required. The workflow grants `id-token: write` only to the publish job.
 
 ## Prepare a release locally
 
-Use Linux and Python 3.12 or 3.13. Install the development and build dependencies
+Use Linux and Python 3.12, 3.13, or 3.14. Install the development and build dependencies
 as described in [Contributing](../CONTRIBUTING.md). Update the version through a
 reviewed pull request and document breaking changes and migration steps.
 
 Run these checks from the repository root. They match the portable CI checks;
-the excluded tests require native `sparse_embedding` and Lance dependencies.
+tests requiring optional native `sparse_embedding` and Lance dependencies are
+skipped automatically via `pytest.importorskip`.
 
 ```bash
 bash scripts/format.sh --check
-JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config \
-  --ignore=tests/checkpointer/test_retention.py \
-  --ignore=tests/example/test_sparse_checkpoint_e2e.py
+JAX_PLATFORMS=cpu python -m pytest -ra --strict-markers --strict-config
 python -m pytest --confcutdir=tests/packaging tests/packaging
 ```
 
@@ -82,7 +81,7 @@ Package installation can download core dependencies. A successful run checks:
   metadata, and handles a NumPy transport tensor.
 - Core import does not load the optional JAX, Orbax, or etils backends.
 
-Local success does not replace the Python 3.12/3.13 CI matrix or distributed
+Local success does not replace the Python 3.12–3.14 CI matrix or distributed
 runtime verification. Missing optional backends produce explicit installation
 errors when their features are requested.
 
@@ -116,7 +115,7 @@ sequenceDiagram
     par Quality checks
         C->>C: Formatting and lint
     and CPU test matrix
-        C->>C: Python 3.12 / 3.13
+        C->>C: Python 3.12 / 3.13 / 3.14
     and Distribution checks
         C->>A: Build, validate, and store wheel and source<br/>distribution
     end

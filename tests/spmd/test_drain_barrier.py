@@ -28,7 +28,7 @@ from fluxway.common.types import (
     DrainPhase,
     reduce_drain_boundary,
 )
-from fluxway.spmd.driver.synchronizer import (
+from fluxway.spmd_runtime.driver.synchronizer import (
     MaxRankStepSkewSyncPolicy,
     SPMDSynchronizer,
 )
@@ -134,6 +134,7 @@ def test_restore_projection_discards_transient_drain_state() -> None:
         revision=41,
     )
 
+    assert historical.committed_cut is not None
     restored = DrainBoundary.from_committed_cut(historical.committed_cut)
 
     assert restored == DrainBoundary(
@@ -455,8 +456,8 @@ class TestWorkerDrainTarget:
     """
 
     def _make_stub(self):
-        from fluxway.spmd.worker.worker import SPMDWorker as _ActorCls
-        from fluxway.spmd.worker.worker import LocalInputPrepareRuntime
+        from fluxway.spmd_runtime.worker.worker import SPMDWorker as _ActorCls
+        from fluxway.spmd_runtime.worker.worker import LocalInputPrepareRuntime
 
         raw_cls: typing.Any = getattr(_ActorCls, "__ray_actor_class__", _ActorCls)
         stub = types.SimpleNamespace(

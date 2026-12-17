@@ -2,7 +2,7 @@ import asyncio
 
 import pytest_asyncio
 
-from fluxway.common.io_lane import IOLane
+from fluxway.common.runtime.io_lane import IOLane
 from fluxway.control_plane.checkpointer.checkpoint import FluxwayCheckpointer
 
 

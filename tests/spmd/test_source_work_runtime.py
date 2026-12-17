@@ -15,7 +15,7 @@ from fluxway.control_plane.ingestion import (
 )
 from fluxway.common.ingestion import LayoutUnitDescriptor
 from fluxway.control_plane.logical_work_ledger import LogicalWorkLedger
-from fluxway.spmd.worker.source_work import SourceWorkRuntime
+from fluxway.spmd_runtime.worker.source_work import SourceWorkRuntime
 
 
 async def runtime_for(*, credit=8, depth=4, completed=0):

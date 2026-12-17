@@ -2,8 +2,8 @@ import pytest
 from collections.abc import Mapping
 from decimal import Decimal
 
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.compiled_graph import SPMDGraphSpec, compile_graph
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph import SPMDGraphSpec, compile_graph
 from fluxway.common.types import (
     Graph,
     Node,

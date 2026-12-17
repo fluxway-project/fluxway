@@ -43,3 +43,7 @@ data/
 .gemini/
 .agents/
 .qoder/
+
+# Exclude local Docker Bake overrides (never needed inside build context)
+docker/*.override.hcl
+docker/*.local

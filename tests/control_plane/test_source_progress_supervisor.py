@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any, cast
 
 import pytest
 
@@ -12,9 +13,13 @@ from fluxway.control_plane.source_progress import (
 )
 
 
+def _supervisor_state(supervisor: SourceProgressSupervisor) -> SourceProgressState:
+    return supervisor.state
+
+
 @pytest.mark.asyncio
 async def test_controller_running_resume_reuses_one_generation() -> None:
-    controller_type = ControllerActor.__ray_metadata__.modified_class
+    controller_type = cast(Any, ControllerActor).__ray_metadata__.modified_class
     controller = object.__new__(controller_type)
     notifications: list[ControllerState] = []
 
@@ -33,11 +38,11 @@ async def test_controller_running_resume_reuses_one_generation() -> None:
     await controller._notify_control_plane_components(ControllerState.RUNNING)
 
     assert supervisor.generation == 1
-    assert supervisor.state is SourceProgressState.RUNNING
+    assert _supervisor_state(supervisor) is SourceProgressState.RUNNING
     assert notifications == [ControllerState.RUNNING, ControllerState.RUNNING]
 
     await controller._notify_control_plane_components(ControllerState.FAILING)
-    assert supervisor.state is SourceProgressState.STOPPED
+    assert _supervisor_state(supervisor) is SourceProgressState.STOPPED
 
 
 @pytest.mark.asyncio
@@ -55,7 +60,7 @@ async def test_start_is_idempotent_for_live_generation() -> None:
     supervisor = SourceProgressSupervisor(tick)
     await supervisor.start()
     await supervisor.start()
-    assert supervisor.state is SourceProgressState.RUNNING
+    assert _supervisor_state(supervisor) is SourceProgressState.RUNNING
     assert supervisor.generation == 1
 
     supervisor.wake()
@@ -63,7 +68,7 @@ async def test_start_is_idempotent_for_live_generation() -> None:
     assert calls == 1
     release.set()
     await supervisor.stop()
-    assert supervisor.state is SourceProgressState.STOPPED
+    assert _supervisor_state(supervisor) is SourceProgressState.STOPPED
 
 
 @pytest.mark.asyncio

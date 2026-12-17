@@ -1,14 +1,13 @@
 """Control Plane: Core coordination layer for the training framework."""
 
 # Ensure INFO logs are visible even when importing this subpackage directly.
-from fluxway.common.utils.logging import ensure_logging_configured
+from fluxway.common.core.logging import ensure_logging_configured
 
 
-from .graph import Builder
+from .graph import Builder, FunctionalGraph
 from .scheduler import Scheduler
 from .spmd_manager import SPMDManager, SPMDHandle
 from .state_manager import StateManager
-from .monitor import Monitor
 from .heartbeat import HeartbeatManager
 from .state_machine import ControllerStateMachine
 from .async_manager import AsyncStepManager
@@ -64,11 +63,11 @@ from .checkpointer import (
 
 __all__ = [
     "Builder",
+    "FunctionalGraph",
     "Scheduler",
     "SPMDManager",
     "SPMDHandle",
     "StateManager",
-    "Monitor",
     "HeartbeatManager",
     "ControllerStateMachine",
     "AsyncStepManager",

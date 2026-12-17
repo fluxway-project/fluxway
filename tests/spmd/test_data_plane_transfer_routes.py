@@ -4,7 +4,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     CompiledDependency,
     DependencySpec,
     GraphCompiler,
@@ -13,22 +13,24 @@ from fluxway.common.compiled_graph import (
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.index_descriptor import ExplicitIndex
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.common.types.configs import SPMDConfig
-from fluxway.common.types.sharding import P, PartitionSpec, ShardingSpec
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
-from fluxway.spmd.worker.data_plane import (
+from fluxway.common.tensor.index_descriptor import ExplicitIndex
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.graph.context import OperatorInstanceContainer
+from fluxway.common.graph.config import SPMDConfig
+from fluxway.common.tensor.sharding import P, PartitionSpec, ShardingSpec
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
+from fluxway.spmd_runtime.worker.data_plane import (
     SuccessorRouteContext,
     build_completed_without_tensor_step_frame_groups,
     build_step_frame_groups,
     compile_send_plan,
     prepare_route_tensor,
 )
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.spmd.worker.operator_manager.operator_manager import OperatorManager
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
+    OperatorManager,
+)
 from fluxway.transport.communication import TransportRoutingMode
 from fluxway.transport.manifest import ENTRY_EXPECTED_COUNT, ENTRY_ROUTE_CODE
 from tests.compiled_graph_fixtures import compiled_spmd_spec
@@ -544,7 +546,7 @@ def test_coherence_child_slots_are_canonical_bijection():
     from types import SimpleNamespace
     from typing import Any, cast
 
-    from fluxway.spmd.worker.data_plane import _compile_coherence_child_slots
+    from fluxway.spmd_runtime.worker.data_plane import _compile_coherence_child_slots
 
     transfer = SimpleNamespace(logical_tuuid=7)
     contexts = (
@@ -577,7 +579,7 @@ def test_sender_batches_shared_logical_tensor_by_transfer_code_without_rewrappin
     raw = np.arange(4, dtype=np.float32)
 
     with patch(
-        "fluxway.spmd.worker.data_plane.AsyncDataDistributor"
+        "fluxway.spmd_runtime.worker.data_plane.AsyncDataDistributor"
     ) as distributor_cls:
         distributor = distributor_cls.return_value
         distributor.build_transport_frame_args.return_value = []
@@ -641,7 +643,7 @@ def test_sender_batches_multiple_outputs_without_payload_copy():
     second = np.arange(4, 8, dtype=np.float32)
 
     with patch(
-        "fluxway.spmd.worker.data_plane.AsyncDataDistributor"
+        "fluxway.spmd_runtime.worker.data_plane.AsyncDataDistributor"
     ) as distributor_cls:
         distributor = distributor_cls.return_value
         distributor.build_transport_frame_args.return_value = []
@@ -711,7 +713,7 @@ def test_sender_separates_content_routed_outputs_with_distinct_values():
     second = np.array([1, 3], dtype=np.int64)
 
     with patch(
-        "fluxway.spmd.worker.data_plane.AsyncDataDistributor"
+        "fluxway.spmd_runtime.worker.data_plane.AsyncDataDistributor"
     ) as distributor_cls:
         distributor = distributor_cls.return_value
         distributor.build_transport_frame_args.return_value = []
@@ -736,7 +738,7 @@ def test_completed_without_tensor_rows_use_transfer_codes():
     compiled, _ = _compile_fanout_plan(second_target_sharding=replicated)
 
     with patch(
-        "fluxway.spmd.worker.data_plane.AsyncDataDistributor"
+        "fluxway.spmd_runtime.worker.data_plane.AsyncDataDistributor"
     ) as distributor_cls:
         distributor = distributor_cls.return_value
         distributor.build_transport_frame_args.return_value = []
@@ -1102,6 +1104,7 @@ def test_mirror_route_preserves_transformed_tensor_lineage():
         inherited.receipt.sender_rank_tags,
         np.array([1, 0], dtype=np.int32),
     )
+    assert inherited.origin_indices_materialized is not None
     np.testing.assert_array_equal(
         inherited.origin_indices_materialized,
         np.array([1, 0], dtype=np.int64),
@@ -1198,7 +1201,7 @@ def test_sender_separates_mirror_outputs_with_distinct_receipts():
     }
 
     with patch(
-        "fluxway.spmd.worker.data_plane.AsyncDataDistributor"
+        "fluxway.spmd_runtime.worker.data_plane.AsyncDataDistributor"
     ) as distributor_cls:
         distributor = distributor_cls.return_value
         distributor.build_transport_frame_args.return_value = []
@@ -1239,7 +1242,7 @@ def test_successor_context_rejects_mixed_peer_dependencies():
         source_mesh=dependencies[0].source_mesh,
         target_mesh=dependencies[0].target_mesh,
         _unit_relations=__import__(
-            "fluxway.common.frozen_mapping", fromlist=["freeze_mapping"]
+            "fluxway.common.core.frozen_mapping", fromlist=["freeze_mapping"]
         ).freeze_mapping({}),
     )
 

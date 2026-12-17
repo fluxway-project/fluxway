@@ -1,25 +1,26 @@
 import pytest
 import numpy as np
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
     OperatorPort,
     TensorTransfer,
 )
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.common.types.sharding import ShardingSpec, P
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.transfer import WholeUnitRouting
-from fluxway.common.tensor_backend import set_hybrid_device
-from fluxway.common.types.tensor import TransportTensor
-from fluxway.common.operator_instances import OperatorInstanceContainer
-from fluxway.spmd.worker.operator_manager.operator_manager import OperatorManager
-from fluxway.spmd.worker.data_plane import (
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.tensor.sharding import ShardingSpec, P
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.transfer import WholeUnitRouting
+from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway.common.graph.context import OperatorInstanceContainer
+from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
+    OperatorManager,
+)
+from fluxway.spmd_runtime.worker.data_plane import (
     compile_send_plan,
     SuccessorRouteContext,
     build_step_frame_groups,
 )
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 from fluxway.transport.manifest import ENTRY_EXPECTED_COUNT
 from tests.compiled_graph_fixtures import compile_test_graph, spmd_config_from_graph
 
@@ -35,8 +36,7 @@ class Consumer:
 
 
 @pytest.mark.asyncio
-async def test_ordinary_operator_whole_unit_frames():
-    set_hybrid_device("cpu")
+async def test_ordinary_operator_whole_unit_frames(numba_cpu_backend):
     for sources, assignment in (
         (1, (0,)),
         (1, (0, 0, 0)),

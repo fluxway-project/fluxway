@@ -8,17 +8,23 @@ from flax import nnx
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from numba import njit
 
-from fluxway.common.decorators import spmd, operator, requires_worker_process
-from fluxway.common.operator_policy import AsyncPolicy, SchedulePolicy, StatePolicy
-from fluxway.common.tensor_components import (
+from fluxway import (
+    AsyncPolicy,
+    ResourceProfile,
+    SchedulePolicy,
+    StatePolicy,
+    TransportTensor,
+    get_backend,
+    operator,
+    requires_worker_process,
+    spmd,
+)
+from fluxway.checkpoint import RestoreSession, SaveSession
+from fluxway.common.tensor.components import (
     dense_path_strides,
     fill_nested_dense_inv_with_pad,
 )
-from fluxway.common.types.tensor import TransportTensor
-from fluxway.common.tensor_backend import get_backend
-from fluxway.common.types import SaveSession, RestoreSession
 from fluxway.control_plane.checkpointer import OrbaxCheckpointComponent
-from fluxway import ResourceProfile
 from .data_types import DPFeatures
 
 _DENSE_PHASE_ORDER = (

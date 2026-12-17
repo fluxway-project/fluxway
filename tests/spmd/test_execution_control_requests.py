@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 
-from fluxway.spmd.worker import SPMDWorker
-from fluxway.spmd.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
     ExecutionStatus,
 )
@@ -19,7 +20,9 @@ def test_execution_result_requires_a_tuple_of_control_requests() -> None:
     )
     assert result.control_requests == (marker,)
     with pytest.raises(TypeError, match="must be a tuple"):
-        ExecutionResult(ExecutionStatus.SOURCE_EXHAUSTED, control_requests=[marker])
+        ExecutionResult(
+            ExecutionStatus.SOURCE_EXHAUSTED, control_requests=cast(Any, [marker])
+        )
     with pytest.raises(ValueError, match="cannot contain None"):
         ExecutionResult(ExecutionStatus.SOURCE_EXHAUSTED, control_requests=(None,))
 

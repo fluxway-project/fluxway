@@ -1,8 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 
-from fluxway.common.decorators import data_type
-from fluxway.common.types.tensor import TransportTensor
+from fluxway import TransportTensor, data_type
 
 
 @data_type()

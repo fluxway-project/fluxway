@@ -1,7 +1,7 @@
 import pytest
 
-from fluxway.common.operator_policy import SchedulePolicy
-from fluxway.common.schedule_semantics import (
+from fluxway.common.graph.policy import SchedulePolicy
+from fluxway.common.graph.schedule_semantics import (
     CompiledPhaseSchedule,
     PhaseGate,
     compile_phase_schedule,
@@ -66,6 +66,32 @@ def test_compile_phase_graph_schedule_preserves_explicit_dependencies():
     )
     assert schedule.gates["update"].predecessors == (("train", 0),)
     assert schedule.relations == dependencies
+
+    wrap_deps = (
+        ("prepare", "train", 0),
+        ("train", "update", 0),
+        ("update", "prepare", 1),
+    )
+    wrap_schedule = compile_phase_schedule(
+        {
+            phase: SchedulePolicy.phase_graph(
+                phase=phase,
+                phase_order=PHASES,
+                dependencies=wrap_deps,
+            )
+            for phase in PHASES
+        }
+    )
+    assert wrap_schedule.gates["prepare"].predecessors == (("update", 1),)
+    assert not wrap_schedule.gates["prepare"].is_blocked(
+        {"prepare": 0, "train": 0, "update": 0}, step=0
+    )
+    assert wrap_schedule.gates["prepare"].is_blocked(
+        {"prepare": 1, "train": 1, "update": 0}, step=1
+    )
+    assert not wrap_schedule.gates["prepare"].is_blocked(
+        {"prepare": 1, "train": 1, "update": 1}, step=1
+    )
 
 
 def test_phase_gate_matches_completed_step_counter_semantics():

@@ -1,11 +1,15 @@
 import numpy as np
 from typing import Any
 
-from fluxway.common.decorators import spmd_source, operator, requires_worker_process
-from fluxway.common.operator_policy import AsyncPolicy
+from fluxway import (
+    AsyncPolicy,
+    ResourceProfile,
+    operator,
+    requires_worker_process,
+    spmd_source,
+)
 from fluxway.example.recommendation.source_adapter import RecommendationSourceDescriptor
 from fluxway.reader import BaseReader
-from fluxway import ResourceProfile
 from .data_types import UserBatch, ActiveFeatures, PassiveFeatures, LabelFeatures
 
 
@@ -75,17 +79,17 @@ class RecommendationReader(BaseReader):
                 data.append(
                     {
                         "user_id": [int(user_ids[i])],
-                        "user_age_level": [int(rng.integers(0, 5))],
-                        "request_hour": [int(rng.integers(0, 24))],
+                        "user_age_level": [rng.integers(0, 5)],
+                        "request_hour": [rng.integers(0, 24)],
                         "hist_click_item_seq": [int(x) for x in hist_seq],
                         "hist_seq_length": [sl],
                         "target_target_id": [int(target_target_ids[i])],
-                        "target_item_category": [int(rng.integers(0, 10))],
+                        "target_item_category": [rng.integers(0, 10)],
                         "target_item_stats": [
                             rng.random(),
                             (rng.random() * 20),
                         ],
-                        "is_click": [int(rng.integers(0, 2))],
+                        "is_click": [rng.integers(0, 2)],
                     }
                 )
 

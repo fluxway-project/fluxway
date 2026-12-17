@@ -1,5 +1,6 @@
 import asyncio
 import gc
+from typing import Any, cast
 import weakref
 
 import numpy as np
@@ -13,14 +14,14 @@ from fluxway.common.coherence import (
     ParentAuthority,
     CoherenceInstance,
 )
-from fluxway.spmd.worker.coherence_runtime import (
+from fluxway.spmd_runtime.worker.coherence_runtime import (
     CoherenceBatchRetireRuntime,
     ParentGrantReturnRuntime,
     ParentReturnRoute,
 )
-from fluxway.spmd.worker.coherence_sequencer import CoherenceSequencer
-from fluxway.spmd.worker.data_plane import InstancePublication, PublicationBatch
-from fluxway.rpc.protocol import ReceiverIngressCompletion
+from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
+from fluxway.spmd_runtime.worker.data_plane import InstancePublication, PublicationBatch
+from fluxway.rpc import ReceiverIngressCompletion
 from fluxway.transport.communication import (
     TransportDelegationDescriptor,
     TransportFrameBatch,
@@ -160,7 +161,7 @@ async def test_one_instance_fanout_dispatches_all_children_without_sibling_wait(
             context_index=0,
             target_rank=target_rank,
             batch_seq=0,
-            frames=((object(), ()),),
+            frames=((cast(Any, object()), ()),),
             delegations=(TransportDelegationDescriptor(1, 7),),
         )
         for target_rank in (0, 1)
@@ -209,7 +210,7 @@ async def test_remote_publication_releases_producer_payload_after_all_acceptance
             context_index=0,
             target_rank=target_rank,
             batch_seq=0,
-            frames=((object(), ()),),
+            frames=((cast(Any, object()), ()),),
             delegations=(TransportDelegationDescriptor(1, 7),),
         )
         for target_rank in (0, 1)
@@ -257,7 +258,7 @@ async def test_failed_publication_cancels_sibling_and_releases_all_child_receipt
             context_index=0,
             target_rank=target_rank,
             batch_seq=0,
-            frames=((object(), ()),),
+            frames=((cast(Any, object()), ()),),
             delegations=(TransportDelegationDescriptor(1, 7),),
         )
         for target_rank in (0, 1)

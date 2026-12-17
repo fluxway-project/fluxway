@@ -1,5 +1,6 @@
 import inspect
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -32,9 +33,6 @@ from fluxway.control_plane.checkpointer.pickle_component import (
 )
 from fluxway.control_plane.checkpointer.safetensors_component import (
     SafeTensorsCheckpointComponent,
-)
-from fluxway.integrations.sparse_embedding.checkpoint import (
-    SparseEmbeddingCheckpointComponent,
 )
 
 
@@ -129,8 +127,8 @@ async def test_retention_publication_failure_rolls_back_every_reservation(io_lan
         }
     )
     coordinator = CheckpointRetentionCoordinator(
-        {"train": registry},
-        SimpleNamespace(),
+        {"train": cast(Any, registry)},
+        cast(Any, SimpleNamespace()),
         CheckpointRetentionPolicy(retain_last=1),
         io_lane=io_lane,
     )
@@ -169,8 +167,8 @@ async def test_artifact_retention_reserves_each_required_object(io_lane):
     lifecycle = _ReservingLifecycle()
     descriptor = CheckpointComponentSpec(
         component_id="dense",
-        save=SimpleNamespace(),
-        restore=SimpleNamespace(),
+        save=cast(Any, SimpleNamespace()),
+        restore=cast(Any, SimpleNamespace()),
         checkpoint_objects=(
             CheckpointObjectSpec("model_state"),
             CheckpointObjectSpec("optimizer_state"),
@@ -182,8 +180,8 @@ async def test_artifact_retention_reserves_each_required_object(io_lane):
     )
     repository = SimpleNamespace(cleaned_checkpoint_objects=lambda _: frozenset())
     coordinator = CheckpointRetentionCoordinator(
-        {"train": _Registry({"dense": registration})},
-        repository,
+        {"train": cast(Any, _Registry({"dense": registration}))},
+        cast(Any, repository),
         CheckpointRetentionPolicy(retain_last=1),
         io_lane=io_lane,
     )
@@ -232,18 +230,30 @@ def test_retention_has_single_artifact_level_owner():
         OrbaxCheckpointComponent,
         WorkerLocalCheckpointComponent,
         SafeTensorsCheckpointComponent,
-        SparseEmbeddingCheckpointComponent,
     ):
         parameters = inspect.signature(component_type.__init__).parameters
         assert "retention" not in parameters
         assert "retain_last" not in parameters
 
 
+def test_sparse_retention_has_single_artifact_level_owner():
+    pytest.importorskip("sparse_embedding")
+    from fluxway.integrations.sparse_embedding.checkpoint import (
+        SparseEmbeddingCheckpointComponent,
+    )
+
+    parameters = inspect.signature(
+        SparseEmbeddingCheckpointComponent.__init__
+    ).parameters
+    assert "retention" not in parameters
+    assert "retain_last" not in parameters
+
+
 @pytest.mark.asyncio
 async def test_component_retention_domain_resolves_through_single_coordinator(io_lane):
     coordinator = CheckpointRetentionCoordinator(
         {},
-        SimpleNamespace(),
+        cast(Any, SimpleNamespace()),
         CheckpointRetentionPolicy(retain_last=5),
         {
             "short": CheckpointRetentionPolicy(retain_last=1),
@@ -251,15 +261,23 @@ async def test_component_retention_domain_resolves_through_single_coordinator(io
         },
         io_lane=io_lane,
     )
-    short = SimpleNamespace(descriptor=SimpleNamespace(retention_domain="short"))
-    archive = SimpleNamespace(descriptor=SimpleNamespace(retention_domain="archive"))
-    default = SimpleNamespace(descriptor=SimpleNamespace(retention_domain=None))
+    short = cast(
+        Any, SimpleNamespace(descriptor=SimpleNamespace(retention_domain="short"))
+    )
+    archive = cast(
+        Any, SimpleNamespace(descriptor=SimpleNamespace(retention_domain="archive"))
+    )
+    default = cast(
+        Any, SimpleNamespace(descriptor=SimpleNamespace(retention_domain=None))
+    )
 
     assert coordinator._policy_for(short).retain_last == 1
     assert coordinator._policy_for(archive).retain_forever
     assert coordinator._policy_for(default).retain_last == 5
 
-    missing = SimpleNamespace(descriptor=SimpleNamespace(retention_domain="missing"))
+    missing = cast(
+        Any, SimpleNamespace(descriptor=SimpleNamespace(retention_domain="missing"))
+    )
     with pytest.raises(ValueError, match="retention domain is not configured"):
         coordinator._policy_for(missing)
 
@@ -269,15 +287,15 @@ async def test_artifact_limit_uses_strictest_component_domain_constraint(io_lane
     descriptor_a = CheckpointComponentSpec(
         "dense",
         retention_domain="short",
-        save=SimpleNamespace(),
-        restore=SimpleNamespace(),
+        save=cast(Any, SimpleNamespace()),
+        restore=cast(Any, SimpleNamespace()),
         checkpoint_objects=(CheckpointObjectSpec("state"),),
     )
     descriptor_b = CheckpointComponentSpec(
         "sparse",
         retention_domain="long",
-        save=SimpleNamespace(),
-        restore=SimpleNamespace(),
+        save=cast(Any, SimpleNamespace()),
+        restore=cast(Any, SimpleNamespace()),
         checkpoint_objects=(CheckpointObjectSpec("state"),),
     )
     registrations = {
@@ -285,8 +303,8 @@ async def test_artifact_limit_uses_strictest_component_domain_constraint(io_lane
         "sparse": SimpleNamespace(descriptor=descriptor_b),
     }
     coordinator = CheckpointRetentionCoordinator(
-        {"train": _Registry(registrations)},
-        SimpleNamespace(),
+        {"train": cast(Any, _Registry(registrations))},
+        cast(Any, SimpleNamespace()),
         CheckpointRetentionPolicy(retain_last=5),
         {
             "short": CheckpointRetentionPolicy(retain_last=1),
@@ -294,7 +312,10 @@ async def test_artifact_limit_uses_strictest_component_domain_constraint(io_lane
         },
         io_lane=io_lane,
     )
-    manifest = SimpleNamespace(
-        spmds={"train": SimpleNamespace(components={"dense": None, "sparse": None})}
+    manifest = cast(
+        Any,
+        SimpleNamespace(
+            spmds={"train": SimpleNamespace(components={"dense": None, "sparse": None})}
+        ),
     )
     assert coordinator._artifact_retention_limit(manifest) == 3

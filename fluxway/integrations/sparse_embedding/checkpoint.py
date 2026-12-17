@@ -29,7 +29,7 @@ from sparse_embedding.checkpoint.base import (  # type: ignore
     SparseCheckpointStorage,
 )
 
-from fluxway.common.io_lane import IOLane
+from fluxway.common.runtime.io_lane import IOLane
 
 from fluxway.common.types.checkpoint import (
     CheckpointObjectRef,
@@ -111,7 +111,7 @@ class GravitinoLanceStorageFactory:
         )
         return GravitinoLanceStorage(
             self.config,
-            self.namespace,
+            namespace=self.namespace,
             component_id=storage_component,
             location=storage_location,
             max_storage_bytes=self.max_storage_bytes,

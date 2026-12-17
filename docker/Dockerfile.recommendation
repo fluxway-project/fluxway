@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1
+
+ARG FLUXWAY_JAX_DEPS_IMAGE=fluxway-jax-deps
+
+# ---------------------------------------------------------------------------
+# Recommendation training, sparse embedding, data-lake, and RAPIDS GPU ETL.
+# Layered on top of Dockerfile.jax (jax-deps stage).
+# ---------------------------------------------------------------------------
+FROM ${FLUXWAY_JAX_DEPS_IMAGE} AS recommendation
+
+LABEL org.opencontainers.image.title="fluxway-recommendation" \
+      org.opencontainers.image.description="Fluxway recommendation training image with sparse_embedding, Lance/Iceberg, and RAPIDS"
+
+# Runtime NUMA library required by native sparse_embedding C++ extension
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends libnuma1 && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+ARG SPARSE_EMBEDDING_TAG=nightly
+ARG SPARSE_EMBEDDING_WHEEL_URL=""
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    /usr/local/lib/fluxway-docker/install-sparse-embedding.sh \
+        --tag "${SPARSE_EMBEDDING_TAG}" \
+        --wheel-url "${SPARSE_EMBEDDING_WHEEL_URL}" \
+        --extras pylance
+
+# pylance is the Lance table format Python library (not the VS Code extension)
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -m pip install \
+        boto3 \
+        Cython \
+        fastparquet \
+        flask \
+        libclang \
+        minio \
+        orjson \
+        pandas \
+        pyarrow \
+        "pyiceberg[sql-postgres,s3,glue,hive,pyarrow]" \
+        pylance \
+        s3fs \
+        scikit-learn \
+        vortex-data
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    RAPIDS_SUFFIX="$(/usr/local/lib/fluxway-docker/detect-cuda.sh --mode rapids-suffix)" && \
+    python3 -m pip install \
+        --extra-index-url https://pypi.nvidia.com \
+        "cudf-${RAPIDS_SUFFIX}" \
+        "rmm-${RAPIDS_SUFFIX}" && \
+    python3 -m pip install --upgrade numba pyarrow
+
+ARG FLUXWAY_EXTRAS=jax,recommendation,profiler,visualization
+ARG FLUXWAY_PIP_GROUPS=lint
+
+RUN --mount=type=bind,source=.,target=/tmp/fluxway-src \
+    --mount=type=cache,target=/root/.cache/pip \
+    /usr/local/lib/fluxway-docker/install-fluxway.sh \
+        --src /tmp/fluxway-src \
+        --extras "${FLUXWAY_EXTRAS}" \
+        --groups "${FLUXWAY_PIP_GROUPS}" \
+        --auto-cuda true
+
+CMD ["/bin/bash"]

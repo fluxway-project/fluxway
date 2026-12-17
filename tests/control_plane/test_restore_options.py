@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -40,7 +41,7 @@ def test_lifecycle_forwards_restore_options_without_decoding() -> None:
     )
 
     async def scenario() -> None:
-        restored = await ExecutionLifecycle(controller).restore(
+        restored = await ExecutionLifecycle(cast(Any, controller)).restore(
             "latest", restore_options=options
         )
         assert restored == 37

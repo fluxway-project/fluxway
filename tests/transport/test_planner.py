@@ -14,13 +14,11 @@ the factory \u2014 callers must wrap tensors in ``LiteralIndices`` /
 
 import dataclasses
 
-import jax.numpy as jnp
 import pytest
 
-from fluxway.common.index_descriptor import RaggedIndex
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.tensor_backend import set_backend
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.index_descriptor import RaggedIndex
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.sharding import (
     IdentityIndices,
     LiteralIndices,
     P,
@@ -29,14 +27,13 @@ from fluxway.common.types.sharding import (
     ShardingConfig,
     ShardingSpec,
 )
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.transport.planner import TransportPlanner
 
+jnp = pytest.importorskip("jax.numpy")
 
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    set_backend("jax")
-    yield
+
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 
 def _domain(target, axis_sizes, axis_indices):
@@ -435,10 +432,11 @@ def test_indices_semantics_decoupled_from_axis_size():
     assert domain_a.axes[0].size == domain_b.axes[0].size == 100
 
 
-def test_range_indices_planner_path_does_not_call_materialize(monkeypatch):
-    """RangeIndices is a symbolic routing source; planner must not expand it via _materialize."""
+def test_range_indices_planner_path_does_not_call_materialize():
+    """RangeIndices is a symbolic routing source; planner has no _materialize fallback."""
     import fluxway.transport.planner as planner_mod
 
+    assert not hasattr(planner_mod, "_materialize")
     dst_mesh = DeviceMesh(device_shape=(2,), axis_names=("x",))
     dst_layout = ShardingSpec.chunk(P("x")).bind(dst_mesh)
 
@@ -448,10 +446,6 @@ def test_range_indices_planner_path_does_not_call_materialize(monkeypatch):
         axis_indices=(RangeIndices.contiguous(start=0, length=8),),
     )
 
-    def forbidden(spec, backend):
-        raise AssertionError(f"_materialize called for {type(spec).__name__}")
-
-    monkeypatch.setattr(planner_mod, "_materialize", forbidden)
     plan = TransportPlanner.compute_plan(src_local_rank=0, domain=domain)
 
     assert plan.send_counts.tolist() == [8, 0]
@@ -472,7 +466,7 @@ def test_zip_mode_const_axis_does_not_inflate_sort_indices():
     sort_indices to ``primary_len * aux_len`` (the original sparse
     embedding bug where ``sort_indices.len = N * D``).
     """
-    from fluxway.common.types.sharding import ConstantIndices
+    from fluxway.common.tensor.sharding import ConstantIndices
 
     # dst sharded on (dp=2, tp=2). Use isomorphic src so the aux dim
     # collapses to ConstantIndices.  Primary axis carries N=8 routing
@@ -510,7 +504,7 @@ def test_zip_mode_const_axis_does_not_inflate_sort_indices():
 
 def test_zip_mode_const_axis_value_routes_correctly():
     """ConstantIndices.value selects the dst sub-rank for the aux dim."""
-    from fluxway.common.types.sharding import ConstantIndices
+    from fluxway.common.tensor.sharding import ConstantIndices
 
     dst_mesh = DeviceMesh(device_shape=(2, 2), axis_names=("dp", "tp"))
     dst_layout = ShardingSpec.chunk(P("dp", "tp")).bind(dst_mesh)
@@ -557,7 +551,7 @@ def test_zip_mode_rejects_inconsistent_axis_lengths():
 
 def test_zip_mode_rejects_unfinalised_constant_indices():
     """ConstantIndices(length=-1) must be finalised before reaching planner."""
-    from fluxway.common.types.sharding import ConstantIndices
+    from fluxway.common.tensor.sharding import ConstantIndices
 
     dst_mesh = DeviceMesh(device_shape=(2,), axis_names=("x",))
     dst_layout = ShardingSpec.chunk(P("x")).bind(dst_mesh)

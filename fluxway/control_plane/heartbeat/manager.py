@@ -23,7 +23,7 @@ from fluxway.common.types import (
     ExecutionFailure,
     HeartbeatConfig,
 )
-from fluxway.common.utils.logging import get_logger
+from fluxway.common.core.logging import get_logger
 
 logger = get_logger(__name__)
 

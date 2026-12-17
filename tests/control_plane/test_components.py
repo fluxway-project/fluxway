@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import CheckpointCut, ControllerState
 from fluxway.control_plane.components import (
     ControlPlaneComponentRegistry,
@@ -12,7 +12,7 @@ from fluxway.control_plane.components import (
     build_driver_component_registry,
     driver_component_id,
 )
-from fluxway.common.driver_control import DriverComponentCapabilities
+from fluxway.common.ingestion.driver_control import DriverComponentCapabilities
 
 
 class _Component:

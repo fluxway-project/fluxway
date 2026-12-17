@@ -16,7 +16,7 @@ For execution instance `e`, producer `p` emits `U(e, p)`. An assignment `f` give
 consumer `c` exactly `U(e, f(c))`:
 
 ```python
-from fluxway.common.transfer import WholeUnitRouting
+from fluxway import WholeUnitRouting
 
 relation = WholeUnitRouting((1, 0, 1, 0)).bind(source_count=2, target_count=4)
 assert relation.producers_by_target == ((1,), (0,), (1,), (0,))
@@ -35,9 +35,7 @@ The following public example compiles a graph locally; it starts no workers:
 ```python
 import numpy as np
 import fluxway as fw
-from fluxway.common.transfer import WholeUnitRouting
-from fluxway.common.types.sharding import P, ShardingSpec
-from fluxway.common.types.tensor import TransportTensor
+from fluxway import P, ShardingSpec, TransportTensor, WholeUnitRouting
 
 
 class Producer:
@@ -104,8 +102,8 @@ coherence subjects retain the physical sender rank.
 This local compiler example inspects the layout used by runtime integration:
 
 ```python
-from fluxway.common.execution_layout import compile_execution_layout
-from fluxway.common.mesh import DeviceMesh
+from fluxway import DeviceMesh
+from fluxway.common.graph.execution_layout import compile_execution_layout
 
 layout = compile_execution_layout(
     DeviceMesh(("data",), (8,)),
@@ -149,8 +147,8 @@ The following local example splits 12 coordinates over two data ranks and
 replicates each partition across three model ranks:
 
 ```python
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.types.sharding import P, RangeIndices, RoutingDomain, ShardingSpec
+from fluxway import DeviceMesh, P, ShardingSpec
+from fluxway.common.tensor.sharding import RangeIndices, RoutingDomain
 
 mesh = DeviceMesh(("data", "model"), (2, 3))
 target = ShardingSpec.chunk(P("data")).bind(mesh)
@@ -172,7 +170,7 @@ entities. They need not match. Use `RangeIndices.cyclic()` for regular striding,
 
 ```python
 import numpy as np
-from fluxway.common.types.sharding import IdentityIndices, LiteralIndices, RangeIndices
+from fluxway.common.tensor.sharding import IdentityIndices, LiteralIndices, RangeIndices
 
 cyclic = RangeIndices.cyclic(start=1, length=3, num_workers=2)
 explicit = LiteralIndices(length=3, values=np.array([5, 1, 4], dtype=np.int64))
@@ -190,6 +188,53 @@ For several routing axes, `combine="cartesian"` forms their Cartesian product.
 Runtime row binding uses `combine="zip"` to retain one routing decision per row.
 An optional `valid_length` marks the real prefix before capacity padding.
 
+## Static coordinate projection and bounds
+
+Static partition strategies define both forward routing (`__call__`,
+`plan_indices_spec`) and inverse local projection (`shard_extent`, `shard_bounds`,
+`project_global_to_local -> LocalSlotProjection`) in
+`fluxway.common.tensor.sharding`. `ceil_chunk_size` and `chunk_bounds` provide the
+single mathematical source of truth for chunked extents, allowing
+`PhysicalLayout.get_shard_shape()` to compute static shard dimensions in `O(1)`
+without materializing coordinate arrays. Non-contiguous static strategies such as
+`CyclicPartition` project coordinates directly to local slots rather than relying on
+contiguous bounding intervals:
+
+```python
+import numpy as np
+from fluxway import DeviceMesh, P, ShardingSpec, use_backend
+
+with use_backend("numba_cpu"):
+    mesh = DeviceMesh(("data",), (2,))
+    cyclic = ShardingSpec.cyclic(P("data")).bind(mesh)
+    coords = np.array([0, 1, 2, 3, 4], dtype=np.int64)
+    proj = cyclic.project_global_to_local(1, 0, coords, data_shape=(5, 2))
+    assert proj.shard_extent == 2
+    assert proj.owned_mask.tolist() == [False, True, False, True, False]
+    assert proj.local_slots.tolist() == [0, 1]
+```
+
+- **Static vs dynamic coordinate domains**: Static strategies (`RoutingParadigm.STATIC`)
+  require integer coordinates strictly within `[0, dim_size)`. `TransportPlanner`
+  tracks out-of-bounds static coordinates in `TransportPlan.invalid_destination_count`
+  so senders fail fast in `BaseDataDistributor.plan_and_shard()`, and receivers
+  enforce the same bounds during `PhysicalLayout.project_global_to_local()`. Dynamic
+  strategies (`RoutingParadigm.DYNAMIC`) accept arbitrary key domains.
+- **Explicit routing, canonical placement, and bounded caching**: Compiled 1:1
+  identity shortcuts (`CompiledTensorRoute.effective_direct_targets()`) apply
+  only when routing comes from `RoutingSourceKind.SOURCE_LAYOUT`; explicit
+  `routing_indices` or receipt routing never bypasses fragment routing.
+  `PhysicalLayout.supports_contiguous_target_slice()` is the single source of
+  truth for canonical dim-0 `ChunkPartition` direct placement, and senders set
+  `LAYOUT_FLAG_NON_CANONICAL_PLACEMENT = 0x08` (`fluxway.transport.coherence`,
+  decoded in one pass via `unpack_entry_state_flags`) when actual row counts
+  diverge from canonical `shard_extent`. Replica expansion and destination
+  mapping resolve coordinates via `DeviceMesh.get_rank()` to support
+  non-identity `device_ids`, `TransportFrameTemplateCache` is LRU-bounded, and
+  canonical CUDA device strings (`cuda`, `cuda:N`) resolve consistently across
+  `HybridBackend` and `dlpack`. See
+  [shard assembly and direct placement](shard_assembly.md).
+
 ## Resolve dynamic routing resources
 
 A `FunctionPartition` computes a destination partition for each input key. Its
@@ -199,13 +244,13 @@ The following CPU example resolves the callable through a resource handle:
 
 ```python
 import numpy as np
-from fluxway.common.resource_registry import (
+from fluxway import (
+    FunctionPartition,
     ResourceHandle,
     ResourceRegistry,
     bind_resource_registry,
+    use_backend,
 )
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.sharding import FunctionPartition
 
 
 def route(values, *, partition_count, domain_size, offset):
@@ -232,8 +277,7 @@ optionally projected onto named axes. It does not map physical ranks or restore
 state after resizing:
 
 ```python
-from fluxway.common.logical_partition_binding import LogicalPartitionBinding
-from fluxway.common.mesh import DeviceMesh
+from fluxway import DeviceMesh, LogicalPartitionBinding
 
 mesh = DeviceMesh(("data", "model"), (2, 3))
 binding = LogicalPartitionBinding({0: "left", 1: "right"}, axes=("data",))

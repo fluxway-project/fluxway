@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import fluxway.common.tensor_backend as tensor_backend
+import fluxway.common.tensor.backend as tensor_backend
 
 
 class _FakeArray:
@@ -120,23 +120,25 @@ def test_worker_runtime_initialization_compiles_all_fluxway_numba_helpers(
     backend._use_jit = True
     calls: list[str] = []
 
+    from fluxway.common.tensor.backend import hybrid as hybrid_backend_mod
+
     monkeypatch.setattr(
-        tensor_backend,
+        hybrid_backend_mod,
         "_numba_bincount_loop",
         lambda x, out: calls.append("bincount"),
     )
     monkeypatch.setattr(
-        tensor_backend,
+        hybrid_backend_mod,
         "_numba_bincount_weighted_loop",
         lambda x, weights, out: calls.append("weighted_bincount"),
     )
     monkeypatch.setattr(
-        tensor_backend,
+        hybrid_backend_mod,
         "_numba_cumsum_loop",
         lambda x, out: calls.append("cumsum"),
     )
     monkeypatch.setattr(
-        tensor_backend,
+        hybrid_backend_mod,
         "_numba_take_loop",
         lambda data, indices, out: calls.append("take"),
     )

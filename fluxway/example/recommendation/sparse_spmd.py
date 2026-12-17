@@ -5,12 +5,19 @@ import numpy as np
 import sparse_embedding as se  # type: ignore
 from sparse_embedding.checkpoint import CheckpointSaveMode
 
-from fluxway.common.tensor_backend import get_backend, prepare_dlpack_input
-from fluxway.common.decorators import spmd, operator, requires_worker_process
-from fluxway.common.operator_policy import AsyncPolicy, SchedulePolicy, StatePolicy
-from fluxway.common.utils.logging import get_logger
-from fluxway.common.types.tensor import TransportTensor
-from fluxway import ResourceProfile
+from fluxway import (
+    AsyncPolicy,
+    ResourceProfile,
+    SchedulePolicy,
+    StatePolicy,
+    TransportTensor,
+    get_backend,
+    get_logger,
+    operator,
+    requires_worker_process,
+    spmd,
+)
+from fluxway.common.tensor.backend import prepare_dlpack_input
 from fluxway.example.recommendation.data_types import LookupOutput
 from fluxway.integrations.sparse_embedding.checkpoint import (
     LocalLanceStorageFactory,

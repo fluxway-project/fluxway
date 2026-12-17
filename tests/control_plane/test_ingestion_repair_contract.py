@@ -49,7 +49,7 @@ def test_padding_classification_is_explicit_and_survives_request_codec(rows):
         _request_from_dict,
         _request_to_dict,
     )
-    from fluxway.common.metadata import pack_metadata, unpack_metadata
+    from fluxway.common.core.metadata import pack_metadata, unpack_metadata
 
     source_request = request(
         cardinality=rows,

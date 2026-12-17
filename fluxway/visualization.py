@@ -10,15 +10,15 @@ import tempfile
 from typing import Any
 from urllib.parse import quote
 
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     CompiledDependency,
     CompiledOperator,
     CompiledGraph,
     OperatorKey,
     SPMDGraphView,
 )
-from fluxway.common.operator_policy import ArgumentType
-from fluxway.common.schedule_semantics import compile_phase_schedule
+from fluxway.common.graph.policy import ArgumentType
+from fluxway.common.graph.schedule_semantics import compile_phase_schedule
 from fluxway.common.types import Graph, Node
 
 
@@ -165,7 +165,7 @@ def _require_compiled_graph(graph: Graph) -> CompiledGraph:
 
 def _model_explorer_module():
     try:
-        import model_explorer  # type: ignore[import-untyped]  # pyrefly: ignore [missing-import]
+        import model_explorer  # type: ignore[import-untyped]
     except ImportError as exc:
         raise ImportError(
             "Graph visualization requires `ai-edge-model-explorer`. "
@@ -310,8 +310,7 @@ def _operator_attributes(
         values["async_max_staleness"] = str(policy.max_staleness)
     if schedule.phase_ordering:
         values["async_phases"] = json.dumps(schedule.phase_ordering)
-    if policy.state.resource is not None:
-        values["state_resource"] = policy.state.resource
+    values["state_resources"] = json.dumps(policy.state.resources)
     if schedule.phase is not None:
         values["schedule_phase"] = schedule.phase
     if schedule.lane is not None:

@@ -4,7 +4,7 @@ from pathlib import Path
 
 def test_all_marked_placement_documentation_examples_execute() -> None:
     root = Path(__file__).parents[2]
-    for name in ("placement_recipe.md", "placement_mathematics.md"):
+    for name in ("resource_placement.md", "placement_constraints.md"):
         path = root / "docs" / name
         blocks = re.findall(
             r"<!-- test:[^>]+-->\s*```python\n(.*?)\n```",

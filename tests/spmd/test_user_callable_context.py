@@ -8,24 +8,24 @@ from types import SimpleNamespace
 import pytest
 
 import fluxway as fw
-from fluxway.common.compiled_graph import (
+from fluxway.common.graph import (
     SPMDGraphView,
     compile_graph,
 )
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.operator_spec import OperatorSpec
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import SPMDConfig
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
 from fluxway.profiler.record import PAYLOAD_START_COLUMN
-from fluxway.spmd.worker.user_callable_executor import (
+from fluxway.spmd_runtime.worker.user_callable_executor import (
     USER_CALLABLE_DEFAULT_OPERATOR_LANE,
     SPMDObjectScope,
     UserCallableExecutor,
     UserCallableLane,
     UserCallableSpec,
 )
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
-from fluxway.spmd.worker.worker import SPMDWorker
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 
@@ -152,7 +152,6 @@ def test_regular_function_uses_worker_process_lane_despite_coroutine_adapter():
     spec = UserCallableSpec(
         callable_id="step",
         fn=worker_generated_adapter,
-        resource_id=0,
         operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
         operator_is_coroutine_function=False,
     )
@@ -168,7 +167,6 @@ def test_coroutine_function_uses_coroutine_async_lane():
     spec = UserCallableSpec(
         callable_id="step",
         fn=coroutine_function,
-        resource_id=0,
         operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
         operator_is_coroutine_function=True,
     )
@@ -206,7 +204,6 @@ async def test_user_callable_executor_shutdown_waits_for_worker_process_calls():
             UserCallableSpec(
                 callable_id="step",
                 fn=call,
-                resource_id=0,
                 operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
                 operator_is_coroutine_function=False,
             )
@@ -236,7 +233,6 @@ async def test_worker_process_failure_propagates_to_caller():
             UserCallableSpec(
                 callable_id="step",
                 fn=fail,
-                resource_id=0,
                 operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
                 operator_is_coroutine_function=False,
             )
@@ -271,7 +267,6 @@ async def test_worker_process_runtime_runs_regular_function_without_blocking_eve
     result = await runtime.submit(
         long_call,
         callable_id="call",
-        resource_id=1,
         execution_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
     )
     stop.set()
@@ -294,7 +289,6 @@ async def test_worker_process_runtime_completes_awaitable_inside_thread():
     result = await runtime.submit(
         lambda: inner(),
         callable_id="call",
-        resource_id=1,
         execution_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
     )
     runtime.close()
@@ -311,7 +305,6 @@ async def test_worker_process_runtime_preserves_contextvars():
         result = await runtime.submit(
             token_var.get,
             callable_id="call",
-            resource_id=1,
             execution_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
         )
     finally:
@@ -332,7 +325,6 @@ async def test_worker_process_runtime_propagates_exception():
         await runtime.submit(
             fail,
             callable_id="call",
-            resource_id=1,
             execution_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
         )
     runtime.close()
@@ -355,7 +347,6 @@ async def test_worker_process_runtime_parallel_when_thread_safe_resource_allows_
         runtime.submit(
             blocking_call,
             callable_id="call",
-            resource_id=-1,
             execution_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
         )
     )
@@ -363,7 +354,6 @@ async def test_worker_process_runtime_parallel_when_thread_safe_resource_allows_
         runtime.submit(
             blocking_call,
             callable_id="call",
-            resource_id=-1,
             execution_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
         )
     )
@@ -398,7 +388,6 @@ async def test_process_affine_worker_process_runtime_isolates_operator_lanes():
             UserCallableSpec(
                 callable_id="train_core",
                 fn=blocking("compute"),
-                resource_id=-1,
                 operator_lane="compute",
                 operator_is_coroutine_function=False,
             )
@@ -409,7 +398,6 @@ async def test_process_affine_worker_process_runtime_isolates_operator_lanes():
             UserCallableSpec(
                 callable_id="prepare_dense_inputs",
                 fn=blocking("data"),
-                resource_id=-1,
                 operator_lane="data",
                 operator_is_coroutine_function=False,
             )
@@ -460,7 +448,6 @@ async def test_user_profiler_context_propagates_to_worker_local_lanes(tmp_path):
         UserCallableSpec(
             callable_id="coroutine_async",
             fn=coroutine_async,
-            resource_id=1,
             operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
             operator_is_coroutine_function=True,
             operator_step=1,
@@ -472,7 +459,6 @@ async def test_user_profiler_context_propagates_to_worker_local_lanes(tmp_path):
         UserCallableSpec(
             callable_id="regular_function",
             fn=regular_function,
-            resource_id=1,
             operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
             operator_is_coroutine_function=False,
             operator_step=1,
@@ -484,7 +470,6 @@ async def test_user_profiler_context_propagates_to_worker_local_lanes(tmp_path):
         UserCallableSpec(
             callable_id="worker_process",
             fn=worker_process,
-            resource_id=1,
             operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
             operator_is_coroutine_function=False,
             operator_step=1,
@@ -524,7 +509,6 @@ async def test_profiler_selects_lane_once(monkeypatch, tmp_path):
         UserCallableSpec(
             callable_id="regular_function",
             fn=lambda: 4,
-            resource_id=1,
             operator_lane=USER_CALLABLE_DEFAULT_OPERATOR_LANE,
             operator_is_coroutine_function=False,
             operator_step=1,
@@ -564,7 +548,6 @@ async def test_profiler_preserves_worker_process_lane_isolation(tmp_path):
                 UserCallableSpec(
                     callable_id=name,
                     fn=blocking(name),
-                    resource_id=-1,
                     operator_lane=lane,
                     operator_is_coroutine_function=False,
                     operator_step=1,

@@ -372,7 +372,7 @@ type WorkerSetSource = WorkerSet | type | SPMDRef | Iterable[WorkerSet | type | 
 
 def _worker_set(source: WorkerSetSource) -> WorkerSet:
     if isinstance(source, WorkerSetExpr):
-        return cast(WorkerSet, source)
+        return source
     if isinstance(source, SPMDRef):
         return instance(source)
     if isinstance(source, type):
@@ -405,17 +405,15 @@ def isolated_spmds(relations: AffinityConstraintSetExpr) -> IsolatedSPMDsExpr:
 
 
 def rank(source: WorkerSetSource, index: int) -> RankExpr:
-    return RankExpr(source=cast(WorkerSet, _worker_set(source)), index=index)
+    return RankExpr(source=_worker_set(source), index=index)
 
 
 def ranks(source: WorkerSetSource, indices: Sequence[int]) -> RanksExpr:
-    return RanksExpr(
-        source=cast(WorkerSet, _worker_set(source)), indices=tuple(indices)
-    )
+    return RanksExpr(source=_worker_set(source), indices=tuple(indices))
 
 
 def occupancy(source: WorkerSetSource) -> OccupancyExpr:
-    return OccupancyExpr(workers=cast(WorkerSet, _worker_set(source)))
+    return OccupancyExpr(workers=_worker_set(source))
 
 
 def target_occupancy(relations: AffinityConstraintSetExpr) -> TargetOccupancyExpr:
@@ -428,7 +426,7 @@ def support(
     workers_expr = (
         source.workers if isinstance(source, OccupancyExpr) else _worker_set(source)
     )
-    return SupportExpr(workers=cast(WorkerSet, workers_expr))
+    return SupportExpr(workers=workers_expr)
 
 
 @overload
@@ -446,13 +444,11 @@ def union(
         raise ValueError("union requires at least one expression")
     if all(isinstance(item, (WorkerSetExpr, type, SPMDRef)) for item in items):
         return WorkerUnionExpr(
-            items=cast(
-                tuple[WorkerSet, ...],
-                tuple(_worker_set(cast(WorkerSetSource, item)) for item in items),
-            )
+            items=tuple(_worker_set(cast(WorkerSetSource, item)) for item in items)
         )
-    if all(isinstance(item, NodeSetExpr) for item in items):
-        return NodeUnionExpr(items=tuple(items))  # type: ignore[arg-type]
+    node_items = tuple(item for item in items if isinstance(item, NodeSetExpr))
+    if len(node_items) == len(items):
+        return NodeUnionExpr(items=cast(tuple[NodeSet, ...], node_items))
     raise TypeError("union expressions must have the same mathematical type")
 
 
@@ -471,9 +467,7 @@ def cardinality(source: NodeSetExpr) -> CardinalityExpr:
 
 
 def resource_usage(source: WorkerSetSource, resource: str) -> ResourceUsageExpr:
-    return ResourceUsageExpr(
-        workers=cast(WorkerSet, _worker_set(source)), resource=resource
-    )
+    return ResourceUsageExpr(workers=_worker_set(source), resource=resource)
 
 
 def resource_capacity(source: NodeSetExpr, resource: str) -> ResourceCapacityExpr:
@@ -481,13 +475,13 @@ def resource_capacity(source: NodeSetExpr, resource: str) -> ResourceCapacityExp
 
 
 def allocated_quanta(source: WorkerSetSource) -> AllocatedQuantaExpr:
-    return AllocatedQuantaExpr(workers=cast(WorkerSet, _worker_set(source)))
+    return AllocatedQuantaExpr(workers=_worker_set(source))
 
 
 def weighted_dominant_share(
     source: WorkerSetSource,
 ) -> WeightedDominantShareExpr:
-    return WeightedDominantShareExpr(workers=cast(WorkerSet, _worker_set(source)))
+    return WeightedDominantShareExpr(workers=_worker_set(source))
 
 
 def affinity_coverage(relations: AffinityConstraintSetExpr) -> AffinityCoverageExpr:

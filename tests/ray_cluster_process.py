@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection
+from typing import Any
 from unittest.mock import patch
 
 
@@ -81,7 +82,7 @@ def main():
 
     with Connection(int(sys.argv[1])) as connection:
         try:
-            context = ray.init(include_dashboard=False, **json.loads(sys.argv[2]))
+            context: Any = ray.init(include_dashboard=False, **json.loads(sys.argv[2]))
         except Exception as error:
             connection.send({"status": "error", "error": repr(error)})
             raise

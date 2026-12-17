@@ -1,5 +1,6 @@
 import asyncio
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -43,7 +44,7 @@ async def test_maintenance_lane_deduplicates_and_serializes_artifacts():
     checkpointer._cleanup_tasks = set()
     checkpointer._cleanup_failures = []
     checkpointer._cleanup_artifacts_inflight = set()
-    checkpointer._retention = SimpleNamespace(cleanup=cleanup)
+    checkpointer._retention = cast(Any, SimpleNamespace(cleanup=cleanup))
 
     checkpointer._schedule_cleanup_intents((_intent("a"), _intent("a")))
     checkpointer._schedule_cleanup_intents((_intent("b"),))

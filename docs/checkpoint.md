@@ -19,11 +19,11 @@ passes the operator owner and a session to the callbacks.
 
 ```python
 import fluxway as fw
+from fluxway import spmd
 from fluxway.checkpoint import (
     register_checkpoint_component,
     state_checkpoint_component,
 )
-from fluxway.common.decorators import spmd
 
 
 def restore_counter(owner, state, session):
@@ -109,8 +109,8 @@ with TemporaryDirectory(dir="tmp", prefix="checkpoint-example-") as temporary:
 nor migrates its contents.
 
 Manifests, transaction records, cleanup intents, and references use binary
-MessagePack through `msgpack_codec`. Source envelopes and transaction digests use
-`fluxway.common.metadata`. Binary user metadata stays binary. The current
+MessagePack through `fluxway.common.core.metadata`. Source envelopes and transaction digests use
+`fluxway.common.core.metadata`. Binary user metadata stays binary. The current
 `CheckpointManifest` dataclass defines the root fields; decoding rejects missing
 or extra fields. There is no release-version migration layer. Encoding alone
 does not prove that a source cursor and its published work share one committed cut.
@@ -612,8 +612,8 @@ application code.
 Configure retention on `CheckpointConfig`, not on individual object descriptors:
 
 ```python
+from fluxway import CheckpointConfig
 from fluxway.checkpoint import CheckpointRetentionPolicy
-from fluxway.common.types import CheckpointConfig
 
 config = CheckpointConfig(
     repository_dir="checkpoints/training",
@@ -729,7 +729,7 @@ This local configuration selects saved `training` state and binds it to
 `evaluation`. It does not authorize a topology change by itself:
 
 ```python
-from fluxway.common.types import CheckpointConfig
+from fluxway import CheckpointConfig
 
 config = CheckpointConfig(
     repository_dir="checkpoints/training",
@@ -750,9 +750,7 @@ recipe, and owner-produced options for the target workers:
 
 ```python
 import fluxway
-from fluxway.common.types import CheckpointConfig, Graph
-from fluxway.common.types.checkpoint import RestoreOptions
-from fluxway.placement import PlacementRecipe
+from fluxway import CheckpointConfig, Graph, PlacementRecipe, RestoreOptions
 
 
 async def resume_training(

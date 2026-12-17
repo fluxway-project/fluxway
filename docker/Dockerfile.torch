@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+
+ARG FLUXWAY_BASE_IMAGE=fluxway-base
+
+# ---------------------------------------------------------------------------
+# Stage 1: torch-deps
+# PyTorch GPU runtime ecosystem dependencies layered on top of Dockerfile.base.
+# ---------------------------------------------------------------------------
+FROM ${FLUXWAY_BASE_IMAGE} AS torch-deps
+
+RUN /usr/local/lib/fluxway-docker/install-perfetto.sh
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -m pip install \
+        psutil \
+        "ray[all]" \
+        rich \
+        tyro && \
+    /usr/local/lib/fluxway-docker/cleanup-cuda-conflicts.sh
+
+# ---------------------------------------------------------------------------
+# Stage 2: runtime (default target)
+# Installs Fluxway with PyTorch, profiler, visualization, and CUDA-matched CuPy.
+# ---------------------------------------------------------------------------
+FROM torch-deps AS runtime
+
+LABEL org.opencontainers.image.title="fluxway-torch" \
+      org.opencontainers.image.description="Fluxway PyTorch GPU distributed training and profiling image"
+
+ARG FLUXWAY_EXTRAS=torch,profiler,visualization
+ARG FLUXWAY_PIP_GROUPS=lint
+
+RUN --mount=type=bind,source=.,target=/tmp/fluxway-src \
+    --mount=type=cache,target=/root/.cache/pip \
+    /usr/local/lib/fluxway-docker/install-fluxway.sh \
+        --src /tmp/fluxway-src \
+        --extras "${FLUXWAY_EXTRAS}" \
+        --groups "${FLUXWAY_PIP_GROUPS}" \
+        --auto-cuda true
+
+CMD ["/bin/bash"]

@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.12', '3.13']
+        python-version: ['3.12', '3.13', '3.14']
     env:
       JAX_PLATFORMS: cpu
       OMP_NUM_THREADS: '2'
@@ -59,8 +59,6 @@ jobs:
       - name: Run portable CPU suite
         run: >-
           python -m pytest -ra --strict-markers --strict-config
-          --ignore=tests/checkpointer/test_retention.py
-          --ignore=tests/example/test_sparse_checkpoint_e2e.py
           --junitxml=tmp/test-results.xml
       - name: Upload test results
         if: ${{ !cancelled() }}
@@ -71,7 +69,7 @@ jobs:
           if-no-files-found: warn
 
   distributions:
-    name: Build and install distributions
+    name: Build distributions
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -91,15 +89,37 @@ jobs:
         run: python -m build
       - run: python -m twine check --strict dist/*
       - run: python scripts/distribution.py check dist
-      - name: Install wheel with only core dependencies
-        run: |
-          python -m venv tmp/wheel-env
-          tmp/wheel-env/bin/python -m pip install dist/*.whl
-          tmp/wheel-env/bin/python -m pip check
-          tmp/wheel-env/bin/python -I scripts/check_installed.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: python-distributions
           path: dist/*
           if-no-files-found: error
           retention-days: 14
+
+  verify-wheel:
+    name: Verify wheel install (Python ${{ matrix.python-version }})
+    needs: distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: python-distributions
+          path: dist
+      - name: Install wheel with only core dependencies
+        run: |
+          python -m venv tmp/wheel-env
+          tmp/wheel-env/bin/python -m pip install --upgrade pip
+          tmp/wheel-env/bin/python -m pip install dist/*.whl
+          tmp/wheel-env/bin/python -m pip check
+          tmp/wheel-env/bin/python -I scripts/check_installed.py

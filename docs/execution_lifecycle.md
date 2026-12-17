@@ -107,7 +107,7 @@ check the revision before applying a result.
 import asyncio
 from threading import get_ident
 
-from fluxway.common.effect_scheduler import (
+from fluxway.common.runtime.effect_scheduler import (
     BoundedLifecycleEffectScheduler,
     LifecycleEffectExecutionMode,
     LifecycleEffectSubmission,
@@ -436,7 +436,9 @@ A failure during COMPLETING changes the outcome to FAILED without starting anoth
 cleanup. Cleanup reports CLEANUP_FINISHED or CLEANUP_FAILED through the same FSM.
 
 `GraphExecution.cancel()` requests CANCELLING and joins that cleanup through a shielded
-wait. Repeated cancellation joins the same result, including after completion.
+wait. The initiating call reports any new cleanup failure. Repeated cancellation
+after termination leaves historical failures for `wait()` to report.
+Cancelling one waiter leaves other waiters active.
 Cancelling a waiter does not cancel cleanup. Successful reclamation produces CANCELLED;
 a cleanup failure produces FAILED. `wait()` raises `asyncio.CancelledError` for a
 cancelled execution and `ExecutionFailedError` for failure. Cancellation does not
@@ -492,8 +494,7 @@ The graph must register all state components required to continue training.
 from typing import Literal
 
 import fluxway
-from fluxway.common.types import AsyncStepConfig, CheckpointConfig, Graph
-from fluxway.placement import PlacementRecipe
+from fluxway import AsyncStepConfig, CheckpointConfig, Graph, PlacementRecipe
 
 
 async def train(
@@ -566,7 +567,15 @@ Eager numerical computation inside an operator uses the same execution authoriza
 
 The lifecycle contract covers startup, out-of-order Driver activation, terminal cuts,
 restore ordering, concurrent admission revisions, duplicate application, save/resume
-failure propagation and checkpoint continuation. Source-window progress and refill are
-owned by the source coordination contract: the controller's event-driven
-`SourceProgressSupervisor` performs them, while the public startup API only starts the
-lifecycle. See [source coordination](source_coordination.md) for ingestion semantics.
+failure propagation, and checkpoint continuation. Transport overrides in
+`Builder.add_node(..., transport_type=...)` and `start(..., transport_config=...)`
+isolate stale node-level `transport_options` from prior transport types; topology
+registration validates all drivers and peer endpoints fail-fast before Phase 1,
+deduplicates bidirectional `(peer_spmd_id, rank)` peer links, and traces under the
+async `driver_register_topology` span. Controller trace export closes
+`controller_profiler_export` cleanly before snapshotting, and `_SignalEventEmitter`
+preserves lock-free `_in_flight` capacity accounting and clean EOF shutdown.
+Source-window progress and refill are owned by the source coordination contract: the
+controller's event-driven `SourceProgressSupervisor` performs them, while the public
+startup API only starts the lifecycle. See
+[source coordination](source_coordination.md) for ingestion semantics.

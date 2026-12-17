@@ -1,7 +1,9 @@
 import numpy as np
+import pytest
 
-from fluxway.common.index_descriptor import ExplicitIndex
-from fluxway.common.tensor_components import (
+from fluxway.common.coherence import CoherenceStateTransitionError, TensorAccessIntent
+from fluxway.common.tensor.index_descriptor import ContinuousIndex, ExplicitIndex
+from fluxway.common.tensor.components import (
     descriptor_to_indices_spec,
     TensorLayout,
     TensorLineage,
@@ -14,35 +16,39 @@ from fluxway.common.tensor_components import (
     nested_path_position_maps,
     row_partition_sparse_feature,
 )
-from fluxway.common.tensor_backend import get_backend, set_backend
-from fluxway.common.types.sharding import RangeIndices
-from fluxway.common.types.tensor import TransportTensor
+from fluxway.common.tensor.backend import HybridBackend
+from fluxway.common.tensor.sharding import RangeIndices
+from fluxway.common.tensor.transport_tensor import TransportTensor
 
 
-def test_continuous_index_converts_to_range_indices_without_materialize():
-    from fluxway.common.index_descriptor import ContinuousIndex
-
-    set_backend("hybrid")
-    backend = get_backend()
-    desc = ContinuousIndex.chunk(7, 4)
-    original = ContinuousIndex.materialize
-
+def test_continuous_index_converts_to_range_indices_without_materialize(monkeypatch):
     def forbidden(self):
         raise AssertionError("materialize should not be called")
 
-    ContinuousIndex.materialize = forbidden
-    try:
-        spec = descriptor_to_indices_spec(
-            desc,
-            length=4,
-            valid_length=None,
-            backend=backend,
-        )
-    finally:
-        ContinuousIndex.materialize = original
-
+    monkeypatch.setattr(ContinuousIndex, "materialize", forbidden)
+    spec = descriptor_to_indices_spec(
+        ContinuousIndex.chunk(7, 4),
+        length=4,
+        valid_length=None,
+        backend=HybridBackend(),
+    )
     assert isinstance(spec, RangeIndices)
     assert (spec.start, spec.length, spec.stride) == (7, 4, 1)
+
+
+def test_runtime_readonly_and_invalidation_fail_fast(numba_cpu_backend):
+    tensor = TransportTensor(np.arange(4, dtype=np.int64))
+
+    tensor._set_runtime_access_intent(TensorAccessIntent.READONLY)
+    values = tensor.flat_values
+
+    assert not values.flags.writeable
+    with pytest.raises(ValueError):
+        values[0] = 9
+
+    tensor._invalidate_runtime_access()
+    with pytest.raises(CoherenceStateTransitionError, match="invalidated"):
+        _ = tensor.flat_values
 
 
 def test_transport_tensor_exposes_layered_components():
@@ -185,7 +191,6 @@ def test_fill_nested_dense_inv_with_pad_multilevel():
 
 
 def test_fill_nested_dense_inv_with_pad_empty_splits_raises():
-    import pytest
 
     out = np.empty((2, 2), dtype=np.int64)
     with pytest.raises(
@@ -198,3 +203,21 @@ def test_fill_nested_dense_inv_with_pad_empty_splits_raises():
             -1,
             out,
         )
+
+
+def test_padded_literal_values_handles_unsigned_integer_dtypes():
+    from fluxway.common.tensor.backend import get_backend
+    from fluxway.common.tensor.components import padded_literal_values
+
+    backend = get_backend()
+    for dt in (np.uint8, np.uint16, np.uint32, np.uint64):
+        src = np.array([1, 2, 3], dtype=dt)
+        padded = padded_literal_values(
+            src,
+            length=6,
+            valid_length=3,
+            backend=backend,
+        )
+        assert padded.dtype == np.dtype(dt)
+        assert padded.shape == (6,)
+        assert padded.tolist() == [1, 2, 3, 0, 0, 0]

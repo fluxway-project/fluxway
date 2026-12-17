@@ -22,7 +22,7 @@ from fluxway.control_plane.checkpointer.component import (
     CheckpointComponentSave,
 )
 from fluxway.control_plane.controller import Controller, _publish_checkpoint_output_step
-from fluxway.spmd.worker.checkpoint import WorkerCheckpointCoordinator
+from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
 
 
 class _Finalizer(CheckpointComponent, CheckpointComponentFinalize):

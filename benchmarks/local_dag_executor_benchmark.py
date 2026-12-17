@@ -9,14 +9,14 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from fluxway.spmd.worker.local_plan import (
+from fluxway.spmd_runtime.worker.local_plan import (
     LocalStepNodeKind,
     LocalStepPlan,
     LocalStepPlanExecutor,
     MappingCallableRegistry,
 )
-from fluxway.spmd.worker.runtime import WorkerProcessCallRuntime
-from fluxway.spmd.worker.user_callable_executor import UserCallableExecutor
+from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
+from fluxway.spmd_runtime.worker.user_callable_executor import UserCallableExecutor
 
 
 @dataclass(frozen=True)
@@ -55,7 +55,7 @@ def build_micro_pipeline_plan(
 ) -> LocalStepPlan:
     node_kinds: list[int] = []
     callable_ids: list[str] = []
-    resource_ids: list[int] = []
+    lock_keys: list[tuple[str, ...]] = []
     dependencies: list[int] = []
     dependency_offsets: list[int] = [0]
     last_tail: int | None = None
@@ -73,7 +73,7 @@ def build_micro_pipeline_plan(
             node_index = len(node_kinds)
             node_kinds.append(int(LocalStepNodeKind.CALL))
             callable_ids.append(f"m{microstep}:{suffix}")
-            resource_ids.append(resource_id)
+            lock_keys.append((str(resource_id),) if resource_id >= 0 else ())
             local_deps: list[int] = []
             if local_nodes:
                 local_deps.append(local_nodes[-1])
@@ -87,7 +87,7 @@ def build_micro_pipeline_plan(
     return LocalStepPlan(
         node_kinds=tuple(node_kinds),
         callable_ids=tuple(callable_ids),
-        resource_ids=tuple(resource_ids),
+        lock_keys=tuple(lock_keys),
         dependency_offsets=tuple(dependency_offsets),
         dependencies=tuple(dependencies),
         result_node=len(node_kinds) - 1,
@@ -120,10 +120,9 @@ def build_registry(config: BenchConfig) -> MappingCallableRegistry:
 async def run_mode(
     config: BenchConfig, *, mode: str, lanes: int, serial: bool
 ) -> dict[str, Any]:
+    runtime = WorkerProcessCallRuntime(max_workers=1)
     executor = LocalStepPlanExecutor(
-        UserCallableExecutor(
-            worker_process_runtime=WorkerProcessCallRuntime(max_workers=1),
-        )
+        UserCallableExecutor(worker_process_runtime=runtime)
     )
     plan = build_micro_pipeline_plan(config, lanes=lanes, serial=serial)
     registry = build_registry(config)
@@ -132,14 +131,17 @@ async def run_mode(
     start = time.perf_counter()
 
     checksum = 0
-    for _ in range(config.macro_steps):
-        result = await executor.execute(plan, registry)
-        checksum += int(result)
-        await asyncio.sleep(config.optimizer_s)
+    try:
+        for _ in range(config.macro_steps):
+            result = await executor.execute(plan, registry)
+            checksum += int(result)
+            await asyncio.sleep(config.optimizer_s)
 
-    elapsed_s = time.perf_counter() - start
-    stop.set()
-    responsiveness = await probe_task
+        elapsed_s = time.perf_counter() - start
+    finally:
+        stop.set()
+        responsiveness = await probe_task
+        runtime.close()
     return {
         "mode": mode,
         "elapsed_s": elapsed_s,

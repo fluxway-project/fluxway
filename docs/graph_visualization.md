@@ -90,8 +90,8 @@ print(bundle.resolve())
 `visualize_graph` reads the graph's descriptions and its existing
 `CompiledGraph`: operators, ports, dependencies, transfer codes, logical tensor
 IDs, callable identities, resource declarations, and `AsyncPolicy`. It does not
-reconstruct these facts from the JSON. Runtime transport still uses native
-Python objects.
+reconstruct these facts from the JSON. Runtime transport uses native Python
+objects.
 
 An existing directory raises `FileExistsError`. To replace a previous Fluxway
 export, explicitly pass `overwrite=True`. Fluxway first validates that directory
@@ -182,22 +182,21 @@ single-child layers when you need every SPMD visible.
 | `graph_id`, `graph_generation`, `spmd_id`, `op_id`, `function_id` | Identify the compiled graph and callable |
 | `input_signature_id`, `output_signature_id`, `dependency_code` | Identify ports and dependencies |
 | `async_mode`, `async_depth`, `async_commit`, `async_max_staleness` | Describe concurrency limits |
-| `state_access`, `state_resource` | Describe state serialization |
+| `state_access`, `state_resources` | Describe state serialization |
 | `schedule_kind`, `schedule_base_priority`, `schedule_phase`, `schedule_lane` | Describe scheduling choices |
 | `schedule_phase_order`, `schedule_phase_dependencies`, `schedule_phase_priorities` | Describe phase relations |
 | `schedule_lane_order`, `schedule_lane_priorities` | Describe lane ordering and priority |
 
 These fields come from compiled `AsyncPolicy`; visualization does not maintain a
 second schedule definition. Workers and exports use the shared
-`compile_phase_schedule` semantics. Search the same graph, SPMD, operator, and
-function IDs in [Perfetto traces](user_profiler.md) to compare rules with measured
+`compile_phase_schedule` semantics. Match the same `graph_id`, `spmd_id`,
+`op_id`, and function ID (recorded as `operator.function`) in
+[Perfetto traces](user_profiler.md) to compare compiled rules with measured
 execution.
 
 Static views express possible overlap. See [operator execution
 sequences](worker_process_operators.md) for calls, waits, and shutdown, and [profiling
-sequences](user_profiler.md) for capture and file export. `visualize_graph()` writes a
-static file synchronously; `view_graph()` blocks while serving it. Neither starts graph
-execution.
+sequences](user_profiler.md) for capture and file export.
 
 ## Interpret overlap and scale
 

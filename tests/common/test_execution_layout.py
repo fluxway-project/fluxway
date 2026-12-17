@@ -1,11 +1,12 @@
 import pickle
+from typing import Any, cast
 
 import pytest
 
-from fluxway.common.execution_layout import compile_execution_layout
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.types.sharding import P, ShardingSpec
-from fluxway.spmd.worker.operator_manager.dispatcher import ExecutionDispatcher
+from fluxway.common.graph.execution_layout import compile_execution_layout
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.sharding import P, ShardingSpec
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import ExecutionDispatcher
 
 
 def test_permuted_groups_share_context_routing_and_activity():
@@ -31,7 +32,7 @@ def test_permuted_groups_share_context_routing_and_activity():
     restored = pickle.loads(pickle.dumps(layout))
     assert restored == layout
     with pytest.raises(TypeError):
-        layout.groups[0]._logical_by_physical[7] = 1
+        cast(Any, layout.groups[0]._logical_by_physical)[7] = 1
 
 
 @pytest.mark.parametrize(

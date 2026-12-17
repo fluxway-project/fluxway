@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import dataclasses
+from contextlib import nullcontext
 from typing import Any
 from collections.abc import Callable
 import logging
 import math
+import threading
 
 import asyncio
 import numpy as np
 
-from fluxway.common.tensor_backend import get_backend
+from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.dlpack import is_gpu_payload
 from fluxway.common.coherence import CoherenceInstance
 from fluxway.transport.planner import DestinationAssignment, TransportPlanner
-from fluxway.common.types.sharding import (
+from fluxway.common.tensor.sharding import (
     PhysicalLayout,
     RoutingAxis,
     RoutingDomain,
@@ -25,12 +28,18 @@ from fluxway.common.types.sharding import (
     IndicesSpec,
     LiteralIndices,
     RangeIndices,
+    ceil_chunk_size,
+    chunk_bounds,
 )
-from fluxway.common.types.tensor import SymmetryReceipt, TransportTensor
-from fluxway.common.execution import compile
-from fluxway.common.index_descriptor import ContinuousIndex, IndexDescriptor
-from fluxway.common.ragged import encode_ragged_level_count, ragged_level_count
-from fluxway.common.tensor_components import (
+from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
+from fluxway.common.tensor.execution import compile
+from fluxway.common.tensor.index_descriptor import (
+    ContinuousIndex,
+    ExplicitIndex,
+    IndexDescriptor,
+)
+from fluxway.common.tensor.ragged import encode_ragged_level_count, ragged_level_count
+from fluxway.common.tensor.components import (
     index_descriptor_length,
     index_source_to_indices_spec,
     routing_entity_count,
@@ -53,7 +62,14 @@ from fluxway.transport.manifest import (
     TransportPlanManifest,
     dtype_code,
 )
-from fluxway.transport.coherence import entry_coherence_action, entry_tensor_kind
+from fluxway.transport.coherence import (
+    LAYOUT_FLAG_COMPACT_ORIGIN,
+    LAYOUT_FLAG_NON_CANONICAL_PLACEMENT,
+    LAYOUT_FLAG_ORIGIN,
+    LAYOUT_FLAG_RAGGED,
+    entry_tensor_kind,
+    unpack_entry_state_flags,
+)
 from fluxway.common.coherence import CoherenceAction
 from fluxway.transport.kernels import FrameTableCapacity
 from fluxway.transport.routing import (
@@ -152,7 +168,78 @@ class TransportFrameTemplateKey:
     entries: tuple[tuple[Any, ...], ...]
 
 
-TransportFrameTemplateCache = dict[TransportFrameTemplateKey, TransportFrameTemplate]
+_MAX_TRANSPORT_FRAME_TEMPLATES = 256
+
+
+class TransportFrameTemplateCache:
+    """Thread-safe bounded LRU cache for compiled transport frame templates."""
+
+    __slots__ = (
+        "_lock",
+        "_entries",
+        "_max_entries",
+        "_hits",
+        "_misses",
+        "_evictions",
+        "_reported",
+    )
+
+    def __init__(self, max_entries: int = _MAX_TRANSPORT_FRAME_TEMPLATES) -> None:
+        if max_entries <= 0:
+            raise ValueError(f"max_entries must be positive, got {max_entries}.")
+        self._lock = threading.Lock()
+        self._entries: dict[TransportFrameTemplateKey, TransportFrameTemplate] = {}
+        self._max_entries = max_entries
+        self._hits = 0
+        self._misses = 0
+        self._evictions = 0
+        self._reported = (0, 0, 0)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def stats(self) -> tuple[int, int, int]:
+        """Return monotonic (hits, misses, evictions) counters."""
+        with self._lock:
+            return (self._hits, self._misses, self._evictions)
+
+    def drain_stats(self) -> tuple[int, int, int]:
+        with self._lock:
+            previous = self._reported
+            self._reported = self._hits, self._misses, self._evictions
+            return (
+                self._hits - previous[0],
+                self._misses - previous[1],
+                self._evictions - previous[2],
+            )
+
+    def get(self, key: TransportFrameTemplateKey) -> TransportFrameTemplate | None:
+        with self._lock:
+            template = self._entries.get(key)
+            if template is None:
+                self._misses += 1
+                return None
+            self._hits += 1
+            self._entries[key] = self._entries.pop(key)
+            return template
+
+    def put(
+        self,
+        key: TransportFrameTemplateKey,
+        template: TransportFrameTemplate,
+    ) -> None:
+        with self._lock:
+            if key in self._entries:
+                self._entries.pop(key)
+            elif len(self._entries) >= self._max_entries:
+                self._entries.pop(next(iter(self._entries)))
+                self._evictions += 1
+            self._entries[key] = template
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
 
 
 def build_transport_frame_batches(
@@ -184,13 +271,13 @@ def build_transport_frame_batches(
             seen_delegations: set[TransportDelegationDescriptor] = set()
             for header, _payload_segments in batch_frames:
                 for entry in header.entry_i32:
+                    flags = int(entry[ENTRY_STATE_FLAGS])
+                    _, tensor_kind_code, coherence_action = unpack_entry_state_flags(
+                        flags
+                    )
                     if (
-                        TensorEntryKind(
-                            entry_tensor_kind(int(entry[ENTRY_STATE_FLAGS]))
-                        )
-                        is not TensorEntryKind.TENSOR
-                        or entry_coherence_action(int(entry[ENTRY_STATE_FLAGS]))
-                        is not CoherenceAction.BUS_RD
+                        TensorEntryKind(tensor_kind_code) is not TensorEntryKind.TENSOR
+                        or coherence_action is not CoherenceAction.BUS_RD
                     ):
                         continue
                     descriptor = TransportDelegationDescriptor(
@@ -433,9 +520,8 @@ def _src_local_indices_for_routed_dim(
             "is not implemented. Supply explicit routing_indices for this tensor."
         )
 
-    chunk = max(1, (dst_global_dim + sub_size - 1) // sub_size)
-    start = shard_rank * chunk
-    length = min(chunk, max(0, dst_global_dim - start))
+    start, end = chunk_bounds(shard_rank, sub_size, dst_global_dim)
+    length = end - start
 
     # Patch L: detect isomorphic chunk geometry so the auxiliary axis
     # collapses to a constant under zip semantics.  When ``target`` is
@@ -446,10 +532,7 @@ def _src_local_indices_for_routed_dim(
     # shard_rank``).  ``length=-1`` defers length finalisation to
     # ``_build_routing_domain``.
     if target is not None and dim in target.partitions:
-        try:
-            dst_sub_size = target.shard_size(dim)
-        except Exception:
-            dst_sub_size = -1
+        dst_sub_size = target.shard_size(dim)
         if dst_sub_size > 0 and dst_sub_size == sub_size:
             if length == 0:
                 return RangeIndices.contiguous(start=start, length=0)
@@ -493,7 +576,32 @@ def _expected_senders_per_dst(
     if not routed_dims:
         return None
 
-    mesh_axis_names = list(target.mesh.axis_names)
+    mesh_axis_names = target.mesh.axis_names
+    axis_map = target.mesh.axis_map
+    routed_axis_positions = {
+        axis_map[ax]
+        for dim in routed_dims
+        for ax in target.partitions[dim]
+        if ax in axis_map
+    }
+    replica_axis_positions = [
+        pos for pos in range(len(mesh_axis_names)) if pos not in routed_axis_positions
+    ]
+    dim_sub_axes = [
+        tuple(ax for ax in target.partitions[dim] if ax in axis_map)
+        for dim in routed_dims
+    ]
+    dim_sub_mesh_positions = [
+        tuple(axis_map[ax] for ax in axes) for axes in dim_sub_axes
+    ]
+    dim_sub_sizes = [
+        tuple(target.mesh.shape[pos] for pos in positions)
+        for positions in dim_sub_mesh_positions
+    ]
+    dim_sub_tails = [
+        tuple(math.prod(sizes[i + 1 :]) for i in range(len(sizes)))
+        for sizes in dim_sub_sizes
+    ]
 
     for src_rank in range(src_world):
         if not _is_owner_on_replicated_axes(src_spec, src_rank):
@@ -515,37 +623,43 @@ def _expected_senders_per_dst(
 
         hit_dsts: set[int] = set()
 
+        def _expand_replicas(
+            rep_idx: int,
+            mesh_coords: list[int],
+            *,
+            hit_dsts: set[int] = hit_dsts,
+        ) -> None:
+            if rep_idx == len(replica_axis_positions):
+                hit_dsts.add(target.mesh.get_rank(tuple(mesh_coords)))
+                return
+            pos = replica_axis_positions[rep_idx]
+            for coord in range(target.mesh.shape[pos]):
+                next_coords = list(mesh_coords)
+                next_coords[pos] = coord
+                _expand_replicas(rep_idx + 1, next_coords)
+
         def _walk(
             dim_idx: int,
             mesh_coords: list[int],
             *,
-            hit_dsts: set[int] = hit_dsts,
             per_dim_subranks: list[list[int]] = per_dim_subranks,
         ) -> None:
             if dim_idx == len(routed_dims):
-                dst_rank = 0
-                for coord, size in zip(mesh_coords, target.mesh.shape, strict=True):
-                    dst_rank = dst_rank * size + coord
-                hit_dsts.add(dst_rank)
+                _expand_replicas(0, mesh_coords)
                 return
 
-            dim = routed_dims[dim_idx]
-            sub_axes = tuple(
-                ax for ax in target.partitions[dim] if ax in target.mesh.axis_names
-            )
-            sub_sizes = tuple(
-                target.mesh.shape[mesh_axis_names.index(ax)] for ax in sub_axes
-            )
+            sub_axes = dim_sub_axes[dim_idx]
+            sub_positions = dim_sub_mesh_positions[dim_idx]
+            sub_tails = dim_sub_tails[dim_idx]
             for sub_rank in per_dim_subranks[dim_idx]:
                 rem = sub_rank
                 next_coords = list(mesh_coords)
-                for axis_pos, axis_size in enumerate(sub_sizes):
-                    tail = math.prod(sub_sizes[axis_pos + 1 :])
+                for axis_name, mesh_pos, tail in zip(
+                    sub_axes, sub_positions, sub_tails, strict=True
+                ):
                     coord = rem if tail == 1 else rem // tail
                     rem = 0 if tail == 1 else rem % tail
-                    axis_name = sub_axes[axis_pos]
-                    mesh_pos = mesh_axis_names.index(axis_name)
-                    if next_coords[mesh_pos] not in (0, coord):
+                    if next_coords[mesh_pos] not in (-1, coord):
                         raise ValueError(
                             f"Overlapping target mesh axis {axis_name!r} maps to "
                             f"conflicting coords {next_coords[mesh_pos]} and {coord}."
@@ -553,7 +667,7 @@ def _expected_senders_per_dst(
                     next_coords[mesh_pos] = coord
                 _walk(dim_idx + 1, next_coords)
 
-        _walk(0, [0] * len(mesh_axis_names))
+        _walk(0, [-1] * len(mesh_axis_names))
         for dst_rank in hit_dsts:
             if 0 <= dst_rank < dst_world:
                 counts[dst_rank] += 1
@@ -583,12 +697,10 @@ def _hit_dst_subranks_for_dim(
     if isinstance(src_strategy, ChunkPartition) and isinstance(
         dst_strategy, ChunkPartition
     ):
-        src_chunk = max(1, (global_dim + src_sub_size - 1) // src_sub_size)
-        dst_chunk = max(1, (global_dim + dst_sub_size - 1) // dst_sub_size)
-        src_start = src_sub_rank * src_chunk
-        src_end = min(src_start + src_chunk, global_dim)
+        src_start, src_end = chunk_bounds(src_sub_rank, src_sub_size, global_dim)
         if src_start >= src_end:
             return []
+        dst_chunk = ceil_chunk_size(global_dim, dst_sub_size)
         first = src_start // dst_chunk
         last = (src_end - 1) // dst_chunk
         return list(range(max(0, first), min(dst_sub_size - 1, last) + 1))
@@ -596,9 +708,7 @@ def _hit_dst_subranks_for_dim(
     if isinstance(src_strategy, ChunkPartition) and isinstance(
         dst_strategy, CyclicPartition
     ):
-        src_chunk = max(1, (global_dim + src_sub_size - 1) // src_sub_size)
-        src_start = src_sub_rank * src_chunk
-        src_end = min(src_start + src_chunk, global_dim)
+        src_start, src_end = chunk_bounds(src_sub_rank, src_sub_size, global_dim)
         if src_start >= src_end:
             return []
         width = src_end - src_start
@@ -612,11 +722,9 @@ def _hit_dst_subranks_for_dim(
     if isinstance(src_strategy, CyclicPartition) and isinstance(
         dst_strategy, ChunkPartition
     ):
-        dst_chunk = max(1, (global_dim + dst_sub_size - 1) // dst_sub_size)
         hits = []
         for dst_sub_rank in range(dst_sub_size):
-            dst_start = dst_sub_rank * dst_chunk
-            dst_end = min(dst_start + dst_chunk, global_dim)
+            dst_start, dst_end = chunk_bounds(dst_sub_rank, dst_sub_size, global_dim)
             if dst_start >= dst_end:
                 continue
             first = dst_start + ((src_sub_rank - dst_start) % src_sub_size)
@@ -638,58 +746,6 @@ def _hit_dst_subranks_for_dim(
         f"Static expected sender count is not implemented for "
         f"{type(src_strategy).__name__} -> {type(dst_strategy).__name__}."
     )
-
-
-def _materialise_dst_rank(
-    target: PhysicalLayout,
-    dims: list[int],
-    coord: dict[int, int],
-    dst_global_shape: tuple[int | None, ...],
-) -> int | None:
-    """Closed-form dst rank for a single global entity coordinate.
-
-    Retained as a helper for future call sites; ``_expected_senders_per_dst``
-    no longer relies on point sampling.
-    """
-    if target.mesh is None:
-        return None
-    mesh_axis_names = list(target.mesh.axis_names)
-    mesh_coords: list[int] = [0] * len(mesh_axis_names)
-    for dim in dims:
-        if dim not in target.partitions:
-            continue
-        raw_dim = dst_global_shape[dim] if dim < len(dst_global_shape) else 0
-        global_dim = raw_dim if raw_dim is not None else 0
-        sub_size = target.shard_size(dim)
-        if sub_size <= 0 or global_dim <= 0:
-            return None
-        chunk = max(1, global_dim // sub_size)
-        sub_rank = min(sub_size - 1, max(0, coord[dim] // chunk))
-        sub_sizes = []
-        sub_axes = []
-        for ax in target.partitions[dim]:
-            if ax in mesh_axis_names:
-                sub_axes.append(ax)
-                sub_sizes.append(target.mesh.shape[mesh_axis_names.index(ax)])
-        if not sub_sizes:
-            continue
-        rem = sub_rank
-        sub_coords = [0] * len(sub_sizes)
-        for i, s in enumerate(sub_sizes):
-            if i < len(sub_sizes) - 1:
-                rest = 1
-                for s2 in sub_sizes[i + 1 :]:
-                    rest *= s2
-                sub_coords[i] = rem // rest
-                rem = rem % rest
-            else:
-                sub_coords[i] = rem
-        for ax, c in zip(sub_axes, sub_coords, strict=True):
-            mesh_coords[mesh_axis_names.index(ax)] = c
-    dst_rank = 0
-    for c, s in zip(mesh_coords, target.mesh.shape, strict=True):
-        dst_rank = dst_rank * s + c
-    return dst_rank
 
 
 def derive_src_side_view(
@@ -738,6 +794,19 @@ def derive_src_side_view(
     )
 
 
+def _has_device_data(tensor: TransportTensor) -> bool:
+    if is_gpu_payload(tensor.flat_values) or any(
+        map(is_gpu_payload, tensor.nested_splits)
+    ):
+        return True
+    for desc in (tensor.origin_indices, tensor.routing_indices):
+        if isinstance(desc, ExplicitIndex) and is_gpu_payload(desc.indices):
+            return True
+    return tensor.receipt is not None and is_gpu_payload(
+        tensor.receipt.sender_rank_tags
+    )
+
+
 class BaseDataDistributor:
     """Base class for data distribution using TransportPlanner.
 
@@ -756,20 +825,15 @@ class BaseDataDistributor:
             return "[" + ", ".join(_format(code) for code in transfer_codes) + "]"
         return _format(transfer_codes)
 
-    def __init__(self, local_rank: int):
+    def __init__(self, local_rank: int, *, preserve_host_payloads: bool = False):
         self.local_rank = local_rank
+        self._preserve_host_payloads = preserve_host_payloads
         from collections import defaultdict
 
         # Internal aggregation retains plan-local ABI metadata per target.
         # {target_rank: [AggregatedTransportGroup]}
         self._dest_agg: dict[int, list[AggregatedTransportGroup]] = defaultdict(list)
         self._meta_sort_indices = None
-        self._current_source_spec = None
-        self._current_target_spec = None
-        # Patch K-5: transport owns the src-side derivation, including the
-        # static-routing per-dst expected sender count. Upper layers must
-        # consult ``expected_n_for_dst`` (or ``last_src_view``) instead of
-        # threading their own implicit N to ``ArrivalBarrier``.
         self._current_src_view: SrcSideView | None = None
         self._current_plan_manifest: TransportPlanManifest | None = None
 
@@ -907,7 +971,7 @@ class BaseDataDistributor:
 
     def _plan_single_tensor_group(
         self,
-        local_data: TransportTensor | list[TransportTensor],
+        tensors_to_pack: list[TransportTensor],
         source: PhysicalLayout | None,
         target: PhysicalLayout | None,
         *,
@@ -938,9 +1002,6 @@ class BaseDataDistributor:
                 "Transport target must use compiled non-referential geometry."
             )
 
-        tensors_to_pack = (
-            [local_data] if isinstance(local_data, TransportTensor) else local_data
-        )
         if not tensors_to_pack:
             raise ValueError("Transport planning requires at least one tensor.")
         if target is None:
@@ -994,6 +1055,7 @@ class BaseDataDistributor:
                 )
             receipt.validate_entity_count(actual_req)
 
+        direct_views = self._preserve_host_payloads and direct_targets is not None
         payloads = []
         payload_routing_axes: list[tuple[int, ...]] = []
         has_meta_tensor_state_list = []
@@ -1008,20 +1070,45 @@ class BaseDataDistributor:
                     f"primary={actual_req} tensor[{tt_idx}]={tensor_entity_count}."
                 )
             payloads.append(
-                backend.tensor(tt.flat_values, device=backend.default_device)
+                tt.flat_values
+                if direct_views
+                else backend.as_tensor(
+                    tt.flat_values, device=backend.staging_device(tt.flat_values)
+                )
             )
             payload_routing_axes.append(tt.routing_axes)
             meta_tensor_state = 0
+            if routing_source.kind is not RoutingSourceKind.SOURCE_LAYOUT:
+                meta_tensor_state |= LAYOUT_FLAG_NON_CANONICAL_PLACEMENT
+            elif (
+                source is not None
+                and target is not None
+                and source.spec.is_static
+                and target.spec.is_static
+                and isinstance(source.spec.strategy, ChunkPartition)
+                and set(source.partitions.keys()) == {0}
+                and source.replica_size == 1
+                and tt.global_shape is not None
+                and len(tt.global_shape) > 0
+                and type(tt.global_shape[0]) is int
+                and actual_req
+                != source.shard_extent(self.local_rank, 0, data_shape=tt.global_shape)
+            ):
+                meta_tensor_state |= LAYOUT_FLAG_NON_CANONICAL_PLACEMENT
 
             if tt.is_ragged:
-                meta_tensor_state |= 1
+                meta_tensor_state |= LAYOUT_FLAG_RAGGED
                 meta_tensor_state = encode_ragged_level_count(
                     meta_tensor_state, len(tt.nested_splits)
                 )
                 level_lengths = []
                 for splits in tt.nested_splits:
-                    adopted_splits = backend.tensor(
-                        splits, device=backend.default_device
+                    adopted_splits = (
+                        splits
+                        if direct_views
+                        else backend.as_tensor(
+                            splits, device=backend.staging_device(splits)
+                        )
                     )
                     level_lengths.append(adopted_splits[1:] - adopted_splits[:-1])
                 nested_length_list.append(tuple(level_lengths))
@@ -1029,18 +1116,30 @@ class BaseDataDistributor:
                 nested_length_list.append(None)
 
             if tt.origin_indices is not None:
-                preserve_compact_origin = isinstance(
-                    tt.origin_indices, ContinuousIndex
-                ) and not (
-                    uses_receipt_routing
-                    and receipt is not None
-                    and not receipt.is_scalar()
+                is_order_preserving_route = direct_targets is not None or (
+                    not uses_receipt_routing
+                    and routing_source.kind
+                    in (
+                        RoutingSourceKind.SOURCE_LAYOUT,
+                        RoutingSourceKind.ORIGIN_INDICES,
+                    )
+                    and target is not None
+                    and target.spec.is_static
+                    and isinstance(target.spec.strategy, ChunkPartition)
+                    and (
+                        not isinstance(tt.origin_indices, ContinuousIndex)
+                        or tt.origin_indices.step >= 0
+                    )
+                )
+                preserve_compact_origin = (
+                    isinstance(tt.origin_indices, ContinuousIndex)
+                    and is_order_preserving_route
                 )
                 if preserve_compact_origin:
-                    meta_tensor_state |= 4
+                    meta_tensor_state |= LAYOUT_FLAG_COMPACT_ORIGIN
                     compact_desc_info.append(tt.origin_indices)
                 else:
-                    meta_tensor_state |= 2
+                    meta_tensor_state |= LAYOUT_FLAG_ORIGIN
                     routing_len = routing_entity_count(tt.payload, tt.layout, backend)
                     idx_len = index_descriptor_length(tt.origin_indices, backend)
                     if idx_len is not None and idx_len != routing_len:
@@ -1060,7 +1159,11 @@ class BaseDataDistributor:
                         )
                     idx = tt.origin_indices.materialize()
                     payloads.append(
-                        backend.asarray(idx, copy=False, device=backend.default_device)
+                        idx
+                        if direct_views
+                        else backend.asarray(
+                            idx, copy=False, device=backend.staging_device(idx)
+                        )
                     )
                     payload_routing_axes.append((0,))
                     nested_length_list.append(None)
@@ -1236,20 +1339,19 @@ class BaseDataDistributor:
             capacity = selected_capacity
         elif capacity is None:
             if bk_static:
-                if actual_req is None:
-                    capacity = None
-                elif actual_req == 0:
-                    capacity = 0
-                elif actual_req <= 1024:
-                    capacity = 1 << (actual_req - 1).bit_length()
-                else:
-                    capacity = ((actual_req + 1023) // 1024) * 1024
+                capacity = None if actual_req is None else _bucket_capacity(actual_req)
             else:
                 capacity = actual_req
 
         global_shapes_list = [tt.global_shape for tt in tensors_to_pack]
 
-        is_src_replicated = source is not None and not source.partitions
+        is_src_replicated = (
+            source is not None
+            and not source.partitions
+            and target is not None
+            and not target.partitions
+            and routing_source.kind is RoutingSourceKind.SOURCE_LAYOUT
+        )
         if not uses_receipt_routing and (primary.shape == () or is_src_replicated):
             if source is None:
                 raise ValueError(
@@ -1269,9 +1371,6 @@ class BaseDataDistributor:
                 if responsible_src == self.local_rank:
                     targets_to_send.append(j)
 
-            if not targets_to_send:
-                return
-
             responsible = tuple(
                 (j * src_world_size) // target_world_size == self.local_rank
                 for j in range(target_world_size)
@@ -1282,20 +1381,25 @@ class BaseDataDistributor:
                 emission_mode=SenderEmissionMode.STATIC_PRODUCERS_ONLY,
             )
 
-            # Scalar payload has exactly 1 element; non-scalar carries actual length.
-            counts = (
-                [1] * len(payloads)
-                if primary.shape == ()
-                else [len(p) if hasattr(p, "__len__") else 1 for p in payloads]
+            if not targets_to_send:
+                return
+
+            direct_payloads, counts, direct_compact_params = (
+                _static_identity_payload_group(
+                    payloads=payloads,
+                    nested_length_list=nested_length_list,
+                    has_meta_tensor_state_list=has_meta_tensor_state_list,
+                    compact_desc_info=compact_desc_info,
+                )
             )
             yield (
                 targets_to_send,
-                payloads,
+                direct_payloads,
                 counts,
                 None,
                 global_shapes_list,
                 has_meta_tensor_state_list,
-                [None] * len(has_meta_tensor_state_list),
+                direct_compact_params,
                 [int(TensorEntryKind.TENSOR)] * len(has_meta_tensor_state_list),
                 coherence_epochs_list,
             )
@@ -1303,7 +1407,7 @@ class BaseDataDistributor:
 
         identity_target_rank = (
             None
-            if uses_receipt_routing
+            if routing_source.kind is not RoutingSourceKind.SOURCE_LAYOUT
             else compile_complete_shard_target(source, target, self.local_rank)
         )
         if identity_target_rank is not None and target is not None:
@@ -1336,13 +1440,20 @@ class BaseDataDistributor:
             )
             return
 
+        if source is None:
+            raise ValueError(
+                "Transport manifest requires a source PhysicalLayout to determine "
+                "the sender rank domain."
+            )
+
         # Pad payloads and lengths to capacity bucket shape to avoid JAX JIT recompilation
         # (only when the active backend requires static shapes; for pure
         # eager backends the capacity equals actual_req and all branches
         # below are no-ops).
         padded_payloads = []
         padded_nested_length_list: list[tuple[Any, ...] | None] = []
-        assert capacity is not None, "capacity must be resolved to an int"
+        if capacity is None:
+            raise RuntimeError("capacity must be resolved to an int before packing.")
         static_shapes = [capacity]
 
         for p, p_len in zip(payloads, nested_length_list, strict=True):
@@ -1352,7 +1463,6 @@ class BaseDataDistributor:
                 for level, lengths in enumerate(p_len):
                     if (
                         bk_static
-                        and capacity is not None
                         and actual_req is not None
                         and capacity != actual_req
                         and level == 0
@@ -1360,62 +1470,35 @@ class BaseDataDistributor:
                         pad_len_size = capacity - actual_req
                     else:
                         pad_len_size = 0
-
-                    if pad_len_size > 0:
-                        len_padding = backend.zeros(
-                            (pad_len_size,), dtype=backend.dtype(lengths)
-                        )
-                        padded_levels.append(backend.cat([lengths, len_padding], dim=0))
-                    else:
-                        padded_levels.append(lengths)
+                    padded_levels.append(
+                        _pad_leading_zeros(backend, lengths, pad_len_size)
+                    )
                 padded_nested_length_list.append(tuple(padded_levels))
 
                 flat_req = p.shape[0]
-                if bk_static and capacity != actual_req:
-                    # Pad flat ragged values using same bucketing
-                    if flat_req == 0:
-                        flat_capacity = 0
-                    elif flat_req <= 1024:
-                        flat_capacity = 1 << (flat_req - 1).bit_length()
-                    else:
-                        flat_capacity = ((flat_req + 1023) // 1024) * 1024
-                else:
-                    flat_capacity = flat_req
-
+                flat_capacity = (
+                    _bucket_capacity(flat_req)
+                    if bk_static and capacity != actual_req
+                    else flat_req
+                )
                 static_shapes.append(flat_capacity)
-                pad_flat_size = flat_capacity - flat_req
-                if pad_flat_size > 0:
-                    flat_pad_shape = (pad_flat_size,) + backend.shape(p)[1:]
-                    flat_padding = backend.zeros(flat_pad_shape, dtype=backend.dtype(p))
-                    padded_p = backend.cat([p, flat_padding], dim=0)
-                else:
-                    padded_p = p
-                padded_payloads.append(padded_p)
+                padded_payloads.append(
+                    _pad_leading_zeros(backend, p, flat_capacity - flat_req)
+                )
             else:
                 # Dense payload
                 padded_nested_length_list.append(None)
 
                 payload_req = backend.shape(p)[0]
-                if bk_static and capacity != actual_req:
-                    if payload_req == 0:
-                        payload_capacity = 0
-                    elif payload_req <= 1024:
-                        payload_capacity = 1 << (payload_req - 1).bit_length()
-                    else:
-                        payload_capacity = ((payload_req + 1023) // 1024) * 1024
-                else:
-                    payload_capacity = payload_req
-
+                payload_capacity = (
+                    _bucket_capacity(payload_req)
+                    if bk_static and capacity != actual_req
+                    else payload_req
+                )
                 static_shapes.append(payload_capacity)
-
-                pad_size = payload_capacity - payload_req
-                if pad_size > 0:
-                    pad_shape = (pad_size,) + backend.shape(p)[1:]
-                    padding = backend.zeros(pad_shape, dtype=backend.dtype(p))
-                    padded_p = backend.cat([p, padding], dim=0)
-                else:
-                    padded_p = p
-                padded_payloads.append(padded_p)
+                padded_payloads.append(
+                    _pad_leading_zeros(backend, p, payload_capacity - payload_req)
+                )
 
         # NOTE: ``capacity`` is a per-rank *padding bucket* applied to in-flight
         # tensors so XLA can trace stable shapes; it is intentionally decoupled
@@ -1460,9 +1543,7 @@ class BaseDataDistributor:
                 src_spec=source,
                 src_local_rank=self.local_rank,
                 target=target,
-                dst_global_shape=tuple(s for s in dst_shape if s is not None)
-                if dst_shape is not None
-                else tuple(s for s in local_shape if s is not None),
+                dst_global_shape=dst_shape if dst_shape is not None else local_shape,
             )
             self._current_src_view = src_view
             domain = _build_routing_domain(
@@ -1474,9 +1555,7 @@ class BaseDataDistributor:
                 bk_static=bk_static,
                 capacity=capacity,
                 actual_req=actual_req,
-                dst_global_shape=tuple(s for s in dst_shape if s is not None)
-                if dst_shape is not None
-                else None,
+                dst_global_shape=dst_shape,
             )
 
             def _split_axis(ax: RoutingAxis) -> tuple[RoutingAxis, Any]:
@@ -1501,6 +1580,7 @@ class BaseDataDistributor:
                 dest_devices,
                 replication_factor,
                 sort_indices,
+                invalid_destination_count,
             ) = _jit_plan_and_pack(
                 payloads_tuple,
                 tuple(padded_nested_length_list),
@@ -1514,14 +1594,23 @@ class BaseDataDistributor:
         if invalid_destination_count is not None:
             invalid_count = int(backend.to_numpy(invalid_destination_count))
             if invalid_count:
-                target_size = (
-                    target.mesh.size
-                    if target is not None and getattr(target, "mesh", None) is not None
-                    else -1
-                )
+                if uses_receipt_routing:
+                    target_size = (
+                        target.mesh.size
+                        if target is not None
+                        and getattr(target, "mesh", None) is not None
+                        else -1
+                    )
+                    raise ValueError(
+                        "Destination assignment contains invalid rank entries: "
+                        f"count={invalid_count} target_rank_count={target_size}."
+                    )
                 raise ValueError(
-                    "Destination assignment contains invalid rank entries: "
-                    f"count={invalid_count} target_rank_count={target_size}."
+                    "[Fluxway Coordinate Error] Routing coordinates out of global "
+                    f"bounds for transfer code(s) "
+                    f"{self._format_transfer_codes(transfer_codes, transfer_code_to_name)}: "
+                    f"invalid_count={invalid_count}, dst_global_shape={dst_shape}, "
+                    f"routing_source={routing_source.kind.value}."
                 )
 
         if (
@@ -1536,38 +1625,48 @@ class BaseDataDistributor:
             mask = sort_indices < actual_req
             sort_indices = sort_indices[mask]
 
-        # Materialise per-device send counts/offsets on the host once.  These are the
-        # minimal scalars needed to slice the flat buffers; the heavy tensor data stays
-        # on-device until the Python slice below.
-        _backend = get_backend()
-        counts_host = _backend.to_numpy(send_counts).flatten()
-        offsets_host = _backend.to_numpy(send_offsets).flatten()
+        # Materialise per-device send counts/offsets on the host once.  Dense
+        # payloads share `send_counts` / `send_offsets` by identity, so avoid
+        # redundant GPU->CPU syncs and compute offsets on host from counts.
+        counts_host = backend.to_numpy(send_counts).flatten()
+        offsets_host = np.zeros_like(counts_host)
+        if counts_host.size > 1:
+            np.cumsum(counts_host[:-1], out=offsets_host[1:])
         counts_per_payload_host = [
-            _backend.to_numpy(c).flatten() for c in counts_per_payload
+            counts_host if c is send_counts else backend.to_numpy(c).flatten()
+            for c in counts_per_payload
         ]
-        offsets_per_payload_host = [
-            _backend.to_numpy(o).flatten() for o in offsets_per_payload
-        ]
+        offsets_per_payload_host: list[np.ndarray[Any, Any]] = []
+        for c_host, o in zip(counts_per_payload_host, offsets_per_payload, strict=True):
+            if o is send_offsets:
+                offsets_per_payload_host.append(offsets_host)
+            else:
+                off = np.zeros_like(c_host)
+                if c_host.size > 1:
+                    np.cumsum(c_host[:-1], out=off[1:])
+                offsets_per_payload_host.append(off)
 
         def _get_slice_compact_desc_params(device_id):
             slice_compact_desc_params: list[list[int] | None] = []
-            for meta_tensor_state, desc_obj in zip(  # type: ignore
+            for meta_tensor_state, desc_obj in zip(
                 has_meta_tensor_state_list,
                 compact_desc_info,
-                strict=True,  # type: ignore
-            ):  # type: ignore
-                if meta_tensor_state & 4:
+                strict=True,
+            ):
+                if meta_tensor_state & LAYOUT_FLAG_COMPACT_ORIGIN:
                     offset = int(offsets_host[device_id])
                     count = int(counts_host[device_id])
-                    assert isinstance(desc_obj, ContinuousIndex)
+                    if not isinstance(desc_obj, ContinuousIndex):
+                        raise TypeError(
+                            "Compact origin slice requires ContinuousIndex, "
+                            f"got {type(desc_obj).__name__}."
+                        )
                     slice_compact_desc_params.append(
                         desc_obj.slice(offset, offset + count).to_compact_params()
                     )
                 else:
                     slice_compact_desc_params.append(None)
             return slice_compact_desc_params
-
-        backend = get_backend()
 
         def _get_flat_payloads_for_rank(device_id):
             """Slice this device's segment out of each O(N) flat buffer.
@@ -1605,7 +1704,7 @@ class BaseDataDistributor:
                 p_idx += 1
                 c_idx += 1
 
-                if meta_state & 2:  # materialized origin indices
+                if meta_state & LAYOUT_FLAG_ORIGIN:  # materialized origin indices
                     p_data, _ = flat_buffers_lists[p_idx]
                     offset = int(offsets_per_payload_host[c_idx][device_id])
                     count = int(counts_per_payload_host[c_idx][device_id])
@@ -1629,7 +1728,7 @@ class BaseDataDistributor:
                 for level_lengths in p_len or ():
                     p_flat.append(backend.get_contiguous_view(level_lengths, 0, 0))
                 p_idx += 1
-                if meta_state & 2:
+                if meta_state & LAYOUT_FLAG_ORIGIN:
                     p_data, _ = flat_buffers_lists[p_idx]
                     p_flat.append(backend.get_contiguous_view(p_data, 0, 0))
                     p_idx += 1
@@ -1638,12 +1737,10 @@ class BaseDataDistributor:
 
         is_replicated = replication_factor > 1
 
-        if source is None:
-            raise ValueError(
-                "Transport manifest requires a source PhysicalLayout to determine "
-                "the sender rank domain."
-            )
-        if uses_receipt_routing:
+        if (
+            uses_receipt_routing
+            or routing_source.kind is not RoutingSourceKind.SOURCE_LAYOUT
+        ):
             source_world_size = source.mesh.size
             manifest = TransportPlanManifest(
                 expected_senders_per_dst=(source_world_size,) * len(counts_host),
@@ -1678,16 +1775,40 @@ class BaseDataDistributor:
         )
 
         if is_replicated:
-            # Fan-out
-            sorted_dest_host = _backend.to_numpy(dest_devices)
+            # Fan-out: map each primary destination rank to its full replica group on target.mesh.
+            replica_axes = set(target.replica_axes or ())
+            mesh_axis_names = target.mesh.axis_names
+            replica_positions = [
+                idx for idx, ax in enumerate(mesh_axis_names) if ax in replica_axes
+            ]
+
+            def _replica_group_targets(primary_rank: int) -> list[int]:
+                base_coord = list(target.mesh.get_coordinate(primary_rank))
+                group: list[int] = []
+
+                def _walk_rep(r_idx: int, coords: list[int]) -> None:
+                    if r_idx == len(replica_positions):
+                        group.append(target.mesh.get_rank(tuple(coords)))
+                        return
+                    pos = replica_positions[r_idx]
+                    for val in range(target.mesh.shape[pos]):
+                        nxt = list(coords)
+                        nxt[pos] = val
+                        _walk_rep(r_idx + 1, nxt)
+
+                _walk_rep(0, base_coord)
+                return group
 
             for device_id, count in enumerate(counts_host):
                 if expected_counts[device_id] <= 0 or (
                     not emit_all_senders and not sender_has_data[device_id]
                 ):
                     continue
+                coord = target.mesh.get_coordinate(device_id)
+                if any(coord[pos] != 0 for pos in replica_positions):
+                    continue
 
-                targets = sorted_dest_host[device_id].flatten().tolist()
+                targets = _replica_group_targets(device_id)
                 if sender_has_data[device_id]:
                     p_flat, c_flat = _get_flat_payloads_for_rank(device_id)
                     tensor_kind_list = [int(TensorEntryKind.TENSOR)] * len(
@@ -1762,80 +1883,92 @@ class BaseDataDistributor:
             )
 
         self._meta_sort_indices = None
-        self._current_source_spec = source
-        self._current_target_spec = target
         self._current_src_view = None
         self._current_plan_manifest = None
 
-        for (
-            targets,
-            tensors,
-            counts,
-            sort_idx,
-            global_shapes_list,
-            has_meta_tensor_state_list,
-            slice_compact_desc_params,
-            tensor_kind_list,
-            coherence_epochs_list,
-        ) in self._plan_single_tensor_group(
-            local_data,
-            source,
-            target,
-            routing_source=routing_source,
-            capacity=capacity,
-            transfer_codes=transfer_codes,
-            transfer_code_to_name=transfer_code_to_name,
-            direct_targets=direct_targets,
+        backend = get_backend()
+        tensors_to_pack = (
+            [local_data] if isinstance(local_data, TransportTensor) else local_data
+        )
+        if (
+            self._preserve_host_payloads
+            and backend.default_device != "cpu"
+            and direct_targets is None
+            and not any(map(_has_device_data, tensors_to_pack))
         ):
-            if logger.isEnabledFor(logging.DEBUG):
-                logger.debug(
-                    "[Distributor Plan] [Rank %s] targets=%s tensors=%s counts=%s "
-                    "sort_idx=%s global_shapes_list=%s "
-                    "has_meta_tensor_state_list=%s slice_compact_desc_params=%s "
-                    "tensor_kind_list=%s coherence_epochs_list=%s",
-                    self.local_rank,
-                    targets,
-                    tensors,
-                    counts,
-                    sort_idx,
-                    global_shapes_list,
-                    has_meta_tensor_state_list,
-                    slice_compact_desc_params,
-                    tensor_kind_list,
-                    coherence_epochs_list,
-                )
-            if self._meta_sort_indices is None:
-                self._meta_sort_indices = sort_idx
-            for target_id in targets:
-                manifest = self._current_plan_manifest
-                if manifest is None:
-                    raise RuntimeError(
-                        "transport aggregation requires a plan manifest before staging frames."
+            scope = backend.host_scope()
+        else:
+            scope = nullcontext()
+        with scope:
+            for (
+                targets,
+                tensors,
+                counts,
+                sort_idx,
+                global_shapes_list,
+                has_meta_tensor_state_list,
+                slice_compact_desc_params,
+                tensor_kind_list,
+                coherence_epochs_list,
+            ) in self._plan_single_tensor_group(
+                tensors_to_pack,
+                source,
+                target,
+                routing_source=routing_source,
+                capacity=capacity,
+                transfer_codes=transfer_codes,
+                transfer_code_to_name=transfer_code_to_name,
+                direct_targets=direct_targets,
+            ):
+                if logger.isEnabledFor(logging.DEBUG):
+                    logger.debug(
+                        "[Distributor Plan] [Rank %s] targets=%s tensors=%s counts=%s "
+                        "sort_idx=%s global_shapes_list=%s "
+                        "has_meta_tensor_state_list=%s slice_compact_desc_params=%s "
+                        "tensor_kind_list=%s coherence_epochs_list=%s",
+                        self.local_rank,
+                        targets,
+                        tensors,
+                        counts,
+                        sort_idx,
+                        global_shapes_list,
+                        has_meta_tensor_state_list,
+                        slice_compact_desc_params,
+                        tensor_kind_list,
+                        coherence_epochs_list,
                     )
-                self._dest_agg[target_id].append(
-                    AggregatedTransportGroup(
-                        transfer_codes=(
-                            tuple(transfer_codes)
-                            if isinstance(transfer_codes, list | tuple)
-                            else (transfer_codes,)
-                        ),
-                        tensors=tuple(tensors),
-                        counts=tuple(counts),
-                        global_shapes=tuple(global_shapes_list),
-                        layout_states=tuple(has_meta_tensor_state_list),
-                        compact_params=(
-                            None
-                            if slice_compact_desc_params is None
-                            else tuple(
-                                None if compact is None else tuple(compact)
-                                for compact in slice_compact_desc_params
-                            )
-                        ),
-                        tensor_kinds=tuple(tensor_kind_list),
-                        coherence_epochs=tuple(coherence_epochs_list),
-                        expected_count=manifest.expected_count_for(target_id),
+                if self._meta_sort_indices is None:
+                    self._meta_sort_indices = sort_idx
+                for target_id in targets:
+                    manifest = self._current_plan_manifest
+                    if manifest is None:
+                        raise RuntimeError(
+                            "transport aggregation requires a plan manifest before staging frames."
+                        )
+                    self._dest_agg[target_id].append(
+                        AggregatedTransportGroup(
+                            transfer_codes=(
+                                tuple(transfer_codes)
+                                if isinstance(transfer_codes, list | tuple)
+                                else (transfer_codes,)
+                            ),
+                            tensors=tuple(tensors),
+                            counts=tuple(counts),
+                            global_shapes=tuple(global_shapes_list),
+                            layout_states=tuple(has_meta_tensor_state_list),
+                            compact_params=(
+                                None
+                                if slice_compact_desc_params is None
+                                else tuple(
+                                    None if compact is None else tuple(compact)
+                                    for compact in slice_compact_desc_params
+                                )
+                            ),
+                            tensor_kinds=tuple(tensor_kind_list),
+                            coherence_epochs=tuple(coherence_epochs_list),
+                            expected_count=manifest.expected_count_for(target_id),
+                        )
                     )
-                )
 
 
 class AsyncDataDistributor(BaseDataDistributor):
@@ -2011,17 +2144,18 @@ class AsyncDataDistributor(BaseDataDistributor):
         sender_rank: int,
         sender_world_size: int,
     ):
+        entry_plans = _iter_transport_frame_entry_plans(
+            groups,
+            target_id=target_id,
+        )
         builder = TransportFrameBuilder(
             step=step,
             sender_spmd_code=sender_spmd_code,
             sender_rank=sender_rank,
             sender_world_size=sender_world_size,
-            capacity=_frame_table_capacity_for_groups(groups),
+            capacity=_frame_table_capacity_for_entry_plans(entry_plans),
         )
-        for entry_plan in _iter_transport_frame_entry_plans(
-            groups,
-            target_id=target_id,
-        ):
+        for entry_plan in entry_plans:
             entry_index = builder.add_tensor_transfer_entry(
                 transfer_code=entry_plan.transfer_code,
                 layout_state=entry_plan.layout_state,
@@ -2074,7 +2208,7 @@ class AsyncDataDistributor(BaseDataDistributor):
                 sender_rank=sender_rank,
                 sender_world_size=sender_world_size,
             )
-            template_cache[key] = TransportFrameTemplate.from_frame(frame)
+            template_cache.put(key, TransportFrameTemplate.from_frame(frame))
             return frame
         return template.instantiate(
             step=step,
@@ -2131,7 +2265,7 @@ def _iter_transport_frame_entry_plans(
         for entry_index, transfer_code in enumerate(transfer_code_seq):
             layout_state = layout_states[entry_index]
             component_count = 1 + ragged_level_count(layout_state)
-            if layout_state & 2:
+            if layout_state & LAYOUT_FLAG_ORIGIN:
                 component_count += 1
             if cursor + component_count > len(tensors):
                 raise ValueError(
@@ -2164,7 +2298,7 @@ def _iter_transport_frame_entry_plans(
                     )
                 )
                 cursor += 1
-            if layout_state & 2:
+            if layout_state & LAYOUT_FLAG_ORIGIN:
                 payloads.append(
                     TransportPayloadPlan(
                         role=PayloadRole.ORIGIN,
@@ -2221,9 +2355,7 @@ def _transport_frame_template_key(
                     (
                         int(payload.role),
                         dtype_code(payload.segment.dtype),
-                        len(
-                            tuple(int(x) for x in getattr(payload.segment, "shape", ()))
-                        ),
+                        len(getattr(payload.segment, "shape", ())),
                     )
                     for payload in entry.payloads
                 ),
@@ -2237,7 +2369,7 @@ def _payload_row_count(payload: Any) -> int:
     shape = get_backend().shape(payload)
     if not shape:
         return 1
-    return int(shape[0])
+    return shape[0]
 
 
 def _static_identity_payload_group(
@@ -2272,7 +2404,7 @@ def _static_identity_payload_group(
             direct_payloads.append(lengths)
             counts.append(_payload_row_count(lengths))
 
-        if meta_state & 2:
+        if meta_state & LAYOUT_FLAG_ORIGIN:
             if payload_cursor >= len(payloads):
                 raise ValueError(
                     "Static identity transport expected materialized origin payload "
@@ -2283,7 +2415,7 @@ def _static_identity_payload_group(
             direct_payloads.append(origin)
             counts.append(_payload_row_count(origin))
 
-        if meta_state & 4:
+        if meta_state & LAYOUT_FLAG_COMPACT_ORIGIN:
             if not isinstance(desc_obj, ContinuousIndex):
                 raise TypeError(
                     "Static identity compact origin metadata requires ContinuousIndex, "
@@ -2301,353 +2433,47 @@ def _static_identity_payload_group(
     return direct_payloads, counts, compact_params
 
 
-def _frame_table_capacity_for_groups(
-    groups: list[AggregatedTransportGroup],
+def _bucket_capacity(length: int) -> int:
+    if length == 0:
+        return 0
+    if length <= 1024:
+        return 1 << (length - 1).bit_length()
+    return ((length + 1023) // 1024) * 1024
+
+
+def _pad_leading_zeros(backend: Any, tensor: Any, pad_size: int) -> Any:
+    if pad_size <= 0:
+        return tensor
+    pad_shape = (pad_size,) + backend.shape(tensor)[1:]
+    padding = backend.zeros(
+        pad_shape, dtype=backend.dtype(tensor), device=backend.device_of(tensor)
+    )
+    return backend.cat([tensor, padding], dim=0)
+
+
+def _frame_table_capacity_for_entry_plans(
+    entry_plans: tuple[TransportFrameEntryPlan, ...],
 ) -> FrameTableCapacity:
-    entry_count = 0
     payload_count = 0
     shape_count = 0
     global_shape_count = 0
     compact_count = 0
-
-    for group_index, group in enumerate(groups):
-        transfer_codes = group.transfer_codes
-        tensors = group.tensors
-        global_shapes = group.global_shapes
-        layout_states = group.layout_states
-        compact_params = group.compact_params
-        tensor_kinds = group.tensor_kinds
-        coherence_epochs = group.coherence_epochs
-        transfer_code_seq = transfer_codes
-        if len(tensor_kinds) != len(transfer_code_seq):
-            raise ValueError(
-                f"tensor_kinds length {len(tensor_kinds)} does not match "
-                f"transfer code count {len(transfer_code_seq)} for group_index={group_index}."
-            )
-        if len(layout_states) != len(transfer_code_seq):
-            raise ValueError(
-                f"layout_states length {len(layout_states)} does not match "
-                f"transfer code count {len(transfer_code_seq)} for group_index={group_index}."
-            )
-        if len(global_shapes) != len(transfer_code_seq):
-            raise ValueError(
-                f"global_shapes length {len(global_shapes)} does not match "
-                f"transfer code count {len(transfer_code_seq)} for group_index={group_index}."
-            )
-        if len(coherence_epochs) != len(transfer_code_seq):
-            raise ValueError(
-                f"coherence_epochs length {len(coherence_epochs)} does not match "
-                f"transfer code count {len(transfer_code_seq)} for group_index={group_index}."
-            )
-
-        cursor = 0
-        entry_count += len(transfer_code_seq)
-        for entry_index, layout_state in enumerate(layout_states):
-            component_count = 1 + ragged_level_count(layout_state)
-            if layout_state & 2:
-                component_count += 1
-            if cursor + component_count > len(tensors):
-                raise ValueError(
-                    f"group_index={group_index} entry_index={entry_index} requires "
-                    f"{component_count} payload components from cursor={cursor}, "
-                    f"but tensors length is {len(tensors)}."
-                )
-            payload_count += component_count
-            for tensor in tensors[cursor : cursor + component_count]:
-                shape_count += len(tuple(int(x) for x in getattr(tensor, "shape", ())))
-            cursor += component_count
-
-            global_shape = global_shapes[entry_index]
-            if global_shape is not None:
-                global_shape_count += len(global_shape)
-            if (
-                compact_params is not None
-                and entry_index < len(compact_params)
-                and compact_params[entry_index] is not None
-            ):
-                compact_count += COMPACT_PARAM_COUNT
-
-        if cursor != len(tensors):
-            raise ValueError(
-                f"group_index={group_index} consumed {cursor} payload components, "
-                f"but tensors length is {len(tensors)}."
-            )
-
+    for entry in entry_plans:
+        payload_count += len(entry.payloads)
+        for payload in entry.payloads:
+            shape_count += len(getattr(payload.segment, "shape", ()))
+        if entry.global_shape is not None:
+            global_shape_count += len(entry.global_shape)
+        if entry.compact_params is not None:
+            compact_count += COMPACT_PARAM_COUNT
     return FrameTableCapacity(
-        entry_count=entry_count,
+        entry_count=len(entry_plans),
         payload_count=payload_count,
         shape_count=shape_count,
         global_shape_count=global_shape_count,
         compact_count=compact_count,
         segment_count=payload_count,
     )
-
-
-# ---------------------------------------------------------------------------
-# Module-level JIT-compiled zero-copy write kernels.
-#
-# These are defined at module level so the @compile decorator traces them
-# exactly once per unique (count, ndim) combination across all receivers,
-# eliminating JAX eager-mode overhead on every receive_slices() call.
-#
-# JAX constraint: dynamic_slice requires slice_sizes to be statically known
-# at trace time, so `count` is a static argnum.  The destination offset is
-# passed as a runtime (jnp.int32) so it can vary per sender without
-# triggering re-compilation.
-# ---------------------------------------------------------------------------
-
-
-@compile(static_argnums=(2,))
-def _jit_write_at_offset(src, dst, count, offset):
-    """Write `count` rows of `src` (which may be capacity-padded) into `dst`
-    starting at row `offset`.  JIT-compiled; `count` is static."""
-    backend = get_backend()
-    ndim = len(backend.shape(src))
-    start = (0,) * ndim
-    sizes = (count,) + backend.shape(src)[1:]
-    trimmed = backend.dynamic_slice(src, start, sizes)
-    dst_start = (offset,) + (0,) * (ndim - 1)
-    return backend.dynamic_slice_update(dst, trimmed, dst_start)
-
-
-@compile(static_argnums=(2,))
-def _jit_write_at_zero(src, dst, count):
-    """Write `count` rows of `src` (which may be capacity-padded) into `dst`
-    starting at row 0.  JIT-compiled; `count` is static."""
-    backend = get_backend()
-    ndim = len(backend.shape(src))
-    start = (0,) * ndim
-    sizes = (count,) + backend.shape(src)[1:]
-    trimmed = backend.dynamic_slice(src, start, sizes)
-    return backend.dynamic_slice_update(dst, trimmed, (0,) * ndim)
-
-
-class TransportReceiver:
-    """Configurable receiver for zero-copy or buffered transport scenarios.
-
-    **Modes**:
-
-    Buffered (default):
-
-        Example::
-            receiver.register_per_sender_buffers({
-                0: [np.zeros((256, 64))],
-                1: [np.zeros((128, 64))],
-            })
-
-    **Actual written lengths**:
-        After receive_slices(), call get_written_counts() to retrieve
-        {source_rank: [count_payload_0, count_payload_1, ...]}.
-        This is the number of valid rows written (the tensor may arrive
-        capacity-padded, so the buffer holds more rows than were written).
-
-    **Completion**:
-
-    One-shot (default):  await receiver.wait()
-    Periodic:            async for count in receiver: ...  +  receiver.close()
-    """
-
-    def __init__(
-        self,
-        wait_for_n_slices: int = 1,
-        periodic: bool = False,
-        profiler_recorder: Any | None = None,
-    ):
-        from fluxway.common.sync import ArrivalBarrier
-
-        self._barrier = ArrivalBarrier(wait_for_n_slices, periodic=periodic)
-        self._periodic = periodic
-        self._wait_for_n_slices = wait_for_n_slices
-        self._profiler_recorder = profiler_recorder
-
-        # Shared-buffer zero-copy (offset mode)
-        self.target_buffers: list[Any] | None = None
-        self.expect_offsets: dict = {}
-
-        # Per-sender zero-copy (no-offset mode)
-        self._per_sender_buffers: dict | None = None  # {rank: [buf, ...]}
-
-        # Buffered mode
-        self._rx_buffers: list = []
-
-        # Actual written row counts: {source_rank: [count_per_payload_index]}
-        self._written_counts: dict = {}
-        _backend = get_backend()
-        self._is_torch = _backend.is_torch
-        self._is_jax = _backend.is_jax
-        # Whether to route writes through the @compile JIT kernels
-        # (_jit_write_at_offset / _jit_write_at_zero).  Pure eager
-        # backends (numpy / cupy / torch eager) skip the JIT path and
-        # use plain slice-assignment, which avoids capacity-padded
-        # buffers entirely.
-        self._requires_static_shapes = _backend.requires_static_shapes()
-
-    # ------------------------------------------------------------------
-    # Zero-copy registration
-    # ------------------------------------------------------------------
-
-    def register_zero_copy_buffers(
-        self, target_buffers: list[Any], expect_offsets: dict
-    ) -> None:
-        """
-        Offset mode: all senders write into a single shared buffer set.
-
-        Args:
-            target_buffers: List of destination tensors (one per payload index).
-            expect_offsets: {source_rank: row_offset_or_list_of_offsets}
-        """
-        self.target_buffers = target_buffers
-        self.expect_offsets = expect_offsets
-        self._per_sender_buffers = None
-        self._written_counts = {}
-        self._barrier.reset()
-
-    def register_per_sender_buffers(self, per_sender_buffers: dict) -> None:
-        """
-        No-offset mode: each sender has its own pre-allocated buffer list.
-
-        Data is written at row 0; actual written rows are tracked in
-        get_written_counts().
-
-        Args:
-            per_sender_buffers: {source_rank: [buf0, buf1, ...]}
-        """
-        self._per_sender_buffers = per_sender_buffers
-        self.target_buffers = None
-        self.expect_offsets = {}
-        self._written_counts = {}
-
-    # ------------------------------------------------------------------
-    # Slice reception
-    # ------------------------------------------------------------------
-
-    def receive_slices(
-        self, source_rank: int, tensors: list[Any], counts: list[int]
-    ) -> bool:
-        """Called by the network layer when a payload arrives.
-
-        All JAX write operations go through the module-level @compile kernels
-        (_jit_write_at_offset / _jit_write_at_zero) to avoid eager execution.
-        """
-        written = []
-
-        if self._per_sender_buffers is not None:
-            # No-offset zero-copy
-            sender_bufs = self._per_sender_buffers.get(source_rank)
-            if sender_bufs is not None:
-                for i, tensor in enumerate(tensors):
-                    if tensor is None or i >= len(sender_bufs):
-                        written.append(0)
-                        continue
-                    if i < len(counts):
-                        count = counts[i]
-                    else:
-                        raise RuntimeError(
-                            f"Missing shard count for bundle element {i} from rank {source_rank}"
-                        )
-                    if self._requires_static_shapes and get_backend().is_tensor(tensor):
-                        sender_bufs[i] = _jit_write_at_zero(
-                            tensor, sender_bufs[i], count
-                        )
-                    else:
-                        sender_bufs[i][:count] = tensor[:count]
-                    written.append(count)
-
-        elif self.target_buffers is not None:
-            # Offset zero-copy
-            if source_rank in self.expect_offsets:
-                offsets = self.expect_offsets[source_rank]
-                if not isinstance(offsets, list | tuple):
-                    offsets = [offsets]
-
-                for i, tensor in enumerate(tensors):
-                    if tensor is None or i >= len(self.target_buffers):
-                        written.append(0)
-                        continue
-                    count = counts[i] if i < len(counts) else counts[0]
-                    offset = int(offsets[i] if i < len(offsets) else offsets[0])
-
-                    # Bounds check (host-side, before JIT dispatch)
-                    try:
-                        buf_rows = np.shape(self.target_buffers[i])[0]
-                        if offset + count > buf_rows:
-                            raise RuntimeError(
-                                f"Zero-copy buffer [{i}] overflow: "
-                                f"offset={offset} + count={count} > buf_rows={buf_rows}"
-                            )
-                    except (TypeError, AttributeError):
-                        pass  # opaque buffer, skip check
-
-                    if self._requires_static_shapes and get_backend().is_tensor(tensor):
-                        self.target_buffers[i] = _jit_write_at_offset(
-                            tensor, self.target_buffers[i], count, offset
-                        )
-                    else:
-                        self.target_buffers[i][offset : offset + count] = tensor[:count]
-                    written.append(count)
-
-        else:
-            # Buffered mode: accumulate for later consumption.
-            self._rx_buffers.append((tensors, counts))
-            written = counts
-
-        if written:
-            self._written_counts[source_rank] = written
-        self._barrier.arrive()
-        return True
-
-    # ------------------------------------------------------------------
-    # Completion interface
-    # ------------------------------------------------------------------
-
-    async def wait(self) -> None:
-        """One-shot mode: block until all expected slices have arrived."""
-        if self._profiler_recorder is None:
-            await self._barrier.wait()
-            return
-        async with self._profiler_recorder.transport_receiver_wait(
-            expected_slice_count=self._wait_for_n_slices,
-            periodic=self._periodic,
-        ):
-            await self._barrier.wait()
-
-    async def wait_batch(self) -> int:
-        """Periodic mode: block until the next batch fires."""
-        return await self._barrier.wait_batch()
-
-    def close(self) -> bool:
-        """Periodic mode: flush remainder batch."""
-        return self._barrier.close()
-
-    def __aiter__(self):
-        return self._barrier.__aiter__()
-
-    def is_done(self) -> bool:
-        """Non-blocking: True if the one-shot barrier has fired."""
-        return self._barrier.is_done()
-
-    # ------------------------------------------------------------------
-    # Data retrieval
-    # ------------------------------------------------------------------
-
-    def get_buffered_slices(self) -> list:
-        """Consume and return all pending (tensors, counts) tuples."""
-        ret = self._rx_buffers
-        self._rx_buffers = []
-        return ret
-
-    def get_per_sender_buffers(self) -> dict | None:
-        """Return the per-sender buffer dict (no-offset zero-copy) or None."""
-        return self._per_sender_buffers
-
-    def get_written_counts(self) -> dict:
-        """Return {source_rank: [actual_row_count_per_payload_index]}.
-
-        Available after receive_slices() for both zero-copy modes.
-        Useful when tensors arrive capacity-padded: only the first
-        `count` rows of each buffer are valid data.
-        """
-        return dict(self._written_counts)
 
 
 def _build_routing_domain(
@@ -2659,7 +2485,7 @@ def _build_routing_domain(
     bk_static: bool,
     capacity: int,
     actual_req: int,
-    dst_global_shape: tuple[int, ...] | None = None,
+    dst_global_shape: tuple[int | None, ...] | None = None,
 ) -> RoutingDomain:
     """Build the RoutingDomain consumed by ``TransportPlanner``.
 
@@ -2759,6 +2585,37 @@ def _build_routing_domain(
                             valid_length=primary_valid_length,
                         )
                     )
+                elif not isinstance(src_spec, ConstantIndices):
+                    if src_spec.length != actual_req:
+                        raise ValueError(
+                            f"[Fluxway Static Sharding Error] Local shard extent "
+                            f"{actual_req} on dim {dim} disagrees with canonical "
+                            f"source shard extent {src_spec.length} for "
+                            f"global_shape={dst_global_shape}. Pass explicit "
+                            "origin_indices or routing_indices for non-canonical "
+                            "or unequal shards."
+                        )
+                    if padded:
+                        if isinstance(src_spec, RangeIndices):
+                            axis_indices_list.append(
+                                RangeIndices.strided(
+                                    start=src_spec.start,
+                                    length=primary_length,
+                                    stride=src_spec.stride,
+                                    valid_length=primary_valid_length,
+                                )
+                            )
+                        elif isinstance(src_spec, IdentityIndices):
+                            axis_indices_list.append(
+                                IdentityIndices(
+                                    length=primary_length,
+                                    valid_length=primary_valid_length,
+                                )
+                            )
+                        else:
+                            axis_indices_list.append(src_spec)
+                    else:
+                        axis_indices_list.append(src_spec)
                 else:
                     axis_indices_list.append(src_spec)
         else:
@@ -2811,24 +2668,6 @@ def _build_routing_domain(
     )
 
 
-def _apply_with_binding(data: Any, sort_indices: Any, axes: tuple[int, ...]) -> Any:
-    """Reorder ``data`` along ``axes`` using a 1-D ``sort_indices``.
-
-    The fast path (``axes == (0,)``) is handled by the caller. This fallback
-    is used by exotic layouts that bind the routing domain to a non-leading
-    axis or to multiple axes simultaneously.  Implementing it across all
-    three backends would require ``transpose`` / ``moveaxis`` ops that are
-    currently not part of the common backend surface; we therefore emit a
-    clear NotImplementedError here.  The default ``TransportTensor.routing_axes
-    = (0,)`` covers every shipped layout (DP/MP/EP/SP/CP/TP), so this branch
-    is only a contract placeholder.
-    """
-    raise NotImplementedError(
-        "Non-leading routing_axes binding is not yet supported across all "
-        f"backends. Got axes={axes}; only the default (0,) is implemented."
-    )
-
-
 def _ragged_project_rows_to_flat(
     backend,
     level_lengths: tuple[Any, ...],
@@ -2846,7 +2685,12 @@ def _ragged_project_rows_to_flat(
     deeper ragged topologies by repeatedly expanding sorted parent ids into
     child ids until the last level describes flat value segments.
     """
-    zero = backend.zeros((1,), dtype=backend.int32())
+    dev = (
+        backend.device_of(level_lengths[0])
+        if level_lengths
+        else backend.device_of(row_sort_indices)
+    )
+    zero = backend.zeros((1,), dtype=backend.int32(), device=dev)
     parent_ids = row_sort_indices
     reordered_levels = []
 
@@ -2859,11 +2703,13 @@ def _ragged_project_rows_to_flat(
         child_offsets = backend.cat([zero, backend.cumsum(reordered_lengths)], dim=0)
         child_count = backend.shape(reordered_lengths)[0]
         child_parent_ids = backend.repeat_interleave(
-            backend.arange(0, child_count, dtype=backend.int32()),
+            backend.arange(0, child_count, dtype=backend.int32(), device=dev),
             reordered_lengths,
             total_repeat_length=total_children,
         )
-        child_iota = backend.arange(0, total_children, dtype=backend.int32())
+        child_iota = backend.arange(
+            0, total_children, dtype=backend.int32(), device=dev
+        )
         child_starts = backend.take(child_offsets, child_parent_ids)
         child_inner_offsets = child_iota - child_starts
         parent_starts = backend.take(starts, child_parent_ids)
@@ -2882,20 +2728,12 @@ def _pack_payloads_by_plan(
     sort_indices: Any | None,
     send_counts: Any,
 ):
-    has_ragged_payload = any(levels is not None for levels in nested_length_list)
-    if sort_indices is not None:
-        sort_indices = backend.asarray(sort_indices, copy=True)
-
     cs = backend.cumsum(send_counts, dim=0)
     zero = send_counts[:1] * 0
     send_offsets = backend.cat([zero, cs[:-1]], dim=0)
-    packing_send_counts = (
-        backend.asarray(send_counts, copy=True) if has_ragged_payload else send_counts
-    )
-    packing_send_offsets = (
-        backend.asarray(send_offsets, copy=True) if has_ragged_payload else send_offsets
-    )
-    packing_zero = packing_send_counts[:1] * 0
+    packing_send_counts = send_counts
+    packing_send_offsets = send_offsets
+    packing_zero = zero
 
     # Reorder data per payload — O(N) flat reorder, no vmap padding.
     flat_buffers_lists: list[tuple[Any, tuple[Any, ...] | None]] = []
@@ -2904,14 +2742,7 @@ def _pack_payloads_by_plan(
 
     for i in range(len(payloads_tuple)):
         data = payloads_tuple[i]
-        raw_level_lengths = nested_length_list[i]
-        level_lengths = (
-            None
-            if raw_level_lengths is None
-            else tuple(
-                backend.asarray(lengths, copy=True) for lengths in raw_level_lengths
-            )
-        )
+        level_lengths = nested_length_list[i]
         is_ragged = level_lengths is not None
         axes = payload_routing_axes[i]
 
@@ -2921,7 +2752,10 @@ def _pack_payloads_by_plan(
             elif axes == (0,):
                 reordered_data = backend.take(data, sort_indices)
             else:
-                reordered_data = _apply_with_binding(data, sort_indices, axes)
+                raise NotImplementedError(
+                    "Non-leading routing_axes binding is not yet supported across "
+                    f"all backends. Got axes={axes}; only (0,) is supported."
+                )
             flat_buffers_lists.append((reordered_data, None))
             counts_per_payload.append(send_counts)
             offsets_per_payload.append(send_offsets)
@@ -2953,9 +2787,10 @@ def _pack_payloads_by_plan(
                     [packing_zero, backend.cumsum(reordered_lengths)], dim=0
                 )
                 child_offsets = backend.take(level_cs, parent_offsets)
-                child_counts = backend.take(
-                    level_cs, parent_offsets + parent_counts
-                ) - backend.take(level_cs, parent_offsets)
+                child_counts = (
+                    backend.take(level_cs, parent_offsets + parent_counts)
+                    - child_offsets
+                )
                 parent_offsets = child_offsets
                 parent_counts = child_counts
 
@@ -3027,6 +2862,7 @@ def _jit_plan_and_pack(
         plan.dest_devices,
         plan.replication_factor,
         plan.sort_indices,
+        plan.invalid_destination_count,
     )
 
 

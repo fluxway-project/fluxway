@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fluxway import OperatorSpec
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import (
     DriverEvent,
     DriverStatus,
@@ -17,8 +17,8 @@ from fluxway.common.types import (
     WorkerHeartbeat,
     WorkerStatus,
 )
-from fluxway.spmd.driver.driver import SPMDDriver
-from fluxway.spmd.driver.state_machine.driver_fsm import DriverStateMachine
+from fluxway.spmd_runtime.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.driver.state_machine.driver_fsm import DriverStateMachine
 from tests.compiled_graph_fixtures import single_spmd_config
 
 
@@ -368,7 +368,7 @@ def test_driver_initialization_timeout_is_a_named_structured_failure(
     driver.heartbeat_manager._heartbeat_running = True
     driver.heartbeat_manager._send_heartbeat = MagicMock()
     monkeypatch.setattr(
-        "fluxway.spmd.driver.heartbeat.time.sleep",
+        "fluxway.spmd_runtime.driver.heartbeat.time.sleep",
         lambda _interval: setattr(
             driver.heartbeat_manager, "_heartbeat_running", False
         ),

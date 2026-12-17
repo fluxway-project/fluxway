@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-from fluxway.common.mesh import DeviceMesh
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.sharding import IndexedModuloPartition
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.common.tensor.backend import use_backend
+from fluxway.common.tensor.sharding import IndexedModuloPartition
 
 _REFERENCE_VECTORS = (
     (

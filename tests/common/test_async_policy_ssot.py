@@ -5,8 +5,13 @@ from pydantic import ValidationError
 from ray import cloudpickle
 
 import fluxway as fw
-from fluxway.common.decorators import operator, spmd
-from fluxway.common.operator_policy import AsyncPolicy, SchedulePolicy, StatePolicy
+from fluxway.common.graph.decorators import operator, spmd
+from fluxway.common.graph.policy import (
+    AsyncPolicy,
+    GraphExecutionMode,
+    SchedulePolicy,
+    StatePolicy,
+)
 
 
 _ASYNC_POLICY = AsyncPolicy.bounded_stale(
@@ -61,8 +66,8 @@ def test_async_policy_is_the_only_operator_async_fact_source():
     assert runtime.max_async_lag == 2
     assert runtime.max_inflight_steps == 2
     assert runtime.commit_policy == "relaxed"
-    assert runtime.state_access == "thread_safe"
-    assert runtime.state_resource is None
+    assert runtime.state is _ASYNC_POLICY.state
+    assert runtime.state.resources == ()
     assert runtime.schedule is _ASYNC_POLICY.schedule
     assert runtime.priority == 7
     assert runtime.max_staleness == 2
@@ -79,7 +84,7 @@ def test_async_policy_and_nested_policies_are_immutable():
     with pytest.raises(ValidationError, match="frozen"):
         _ASYNC_POLICY.schedule.base_priority = 8  # type: ignore[misc]
     with pytest.raises(ValidationError, match="frozen"):
-        _ASYNC_POLICY.state.access = "exclusive"  # type: ignore[misc]
+        _ASYNC_POLICY.state.resources = ("cache",)  # type: ignore[misc]
 
 
 def test_compiled_graph_reuses_operator_spec_and_ray_preserves_semantics():
@@ -107,3 +112,24 @@ def test_compiled_graph_reuses_operator_spec_and_ray_preserves_semantics():
     assert restored_compiled.spec is restored_spec
     assert restored_spec.async_policy == runtime_spec.async_policy
     assert restored_spec.runtime_policy == runtime_spec.runtime_policy
+
+    strict_graph = builder.build(
+        "async-policy-strict-sync",
+        execution_mode=GraphExecutionMode.STRICT_SYNC,
+    )
+    compiled_strict = strict_graph.require_compiled_graph()
+    assert compiled_strict.execution_mode is GraphExecutionMode.STRICT_SYNC
+    assert compiled_strict.diagnostics == ()
+    step_spec = strict_graph.nodes["pipeline"].spmd_config.operator_specs["step"]
+    after_spec = strict_graph.nodes["pipeline"].spmd_config.operator_specs["after"]
+    assert step_spec.runtime_policy.mode == "sync"
+    assert step_spec.runtime_policy.pipeline_depth == 1
+    assert step_spec.runtime_policy.schedule.kind == "phase_graph"
+    assert ("step", "after", 0) in step_spec.runtime_policy.schedule.phase_dependencies
+    assert ("after", "step", 1) in step_spec.runtime_policy.schedule.phase_dependencies
+    assert after_spec.runtime_policy.mode == "sync"
+    restored_strict = cloudpickle.loads(cloudpickle.dumps(strict_graph))
+    assert (
+        restored_strict.require_compiled_graph().execution_mode
+        is GraphExecutionMode.STRICT_SYNC
+    )

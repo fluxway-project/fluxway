@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from fluxway.common.decorators import operator, operator_context
-from fluxway.common.operator_instances import OperatorInstanceContainer
+from fluxway.common.graph.context import OperatorInstanceContainer, operator_context
+from fluxway.common.graph.decorators import operator
 
 
 class SharedOwner:
+    rank: int
+
     def __init__(self, offset: int = 0) -> None:
         self.init_rank = self.rank
         self.offset = offset

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import heapq
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from fluxway.common.compiled_graph import OperatorKey
+from fluxway.common.graph import OperatorKey
 from fluxway.profiler.errors import GraphTraceSymbolConflict, MissingGraphTraceSymbol
 from fluxway.profiler.graph_symbols import (
     GraphTraceSymbols,
@@ -28,23 +29,24 @@ FLUXWAY_TRACE_PACKET_SEQUENCE_ID = 1
 
 INTERNED_PAYLOAD_FIELDS = frozenset(
     {
+        "action_id",
+        "callable_id",
         "checkpoint_id",
-        "control_names_id",
         "error_id",
         "event_id",
+        "execution_mode",
         "fence_id",
         "from_state_id",
-        "hook_id",
-        "execution_mode",
         "graph_id",
-        "method_id",
+        "hook_id",
         "op_id",
+        "phase_id",
+        "reason_id",
+        "resource_id",
         "spmd_id",
         "state_id",
-        "static_names_id",
         "status_id",
         "target_spmd_id",
-        "tensor_names_id",
         "to_state_id",
     }
 )
@@ -71,9 +73,9 @@ class _ResolvedTransferAnnotations:
 
 
 def _allocate_slice_lanes(records: np.ndarray) -> dict[int, int]:
-    intervals_by_track: dict[int, list[tuple[int, int, int]]] = {}
+    intervals_by_track: dict[int, list[tuple[int, int | float, int]]] = {}
     for row_index, row in enumerate(records):
-        if int(row[0]) != int(TraceEventKind.SLICE_BEGIN):
+        if int(row[0]) not in (TraceEventKind.SLICE_BEGIN, TraceEventKind.OPEN_SLICE):
             continue
         start = int(row[1])
         duration = int(row[2])
@@ -81,12 +83,16 @@ def _allocate_slice_lanes(records: np.ndarray) -> dict[int, int]:
             raise ValueError(f"trace slice duration must be non-negative: {duration}")
         track_uuid = int(row[3])
         intervals_by_track.setdefault(track_uuid, []).append(
-            (start, start + duration, row_index)
+            (
+                start,
+                math.inf if row[0] == TraceEventKind.OPEN_SLICE else start + duration,
+                row_index,
+            )
         )
 
     assignments: dict[int, int] = {}
     for intervals in intervals_by_track.values():
-        active: list[tuple[int, int]] = []
+        active: list[tuple[int | float, int]] = []
         available: list[int] = []
         lane_count = 0
         for start, end, row_index in sorted(intervals):
@@ -103,13 +109,30 @@ def _allocate_slice_lanes(records: np.ndarray) -> dict[int, int]:
     return assignments
 
 
+def decode_user_attrs_json(
+    attrs_json: str,
+) -> dict[str, str | int | float | bool | None]:
+    """Decode validated ``attrs_id`` JSON payload into native Python values."""
+    attrs = json.loads(attrs_json)
+    if not isinstance(attrs, dict):
+        raise ValueError("profiler attrs_id metadata must decode to a JSON object.")
+    decoded: dict[str, str | int | float | bool | None] = {}
+    for key, value in attrs.items():
+        if not isinstance(key, str):
+            raise ValueError("profiler attrs JSON object keys must be strings.")
+        if value is not None and not isinstance(value, (bool, int, float, str)):
+            raise ValueError(
+                "profiler attrs JSON values must be str, int, float, bool, or null."
+            )
+        decoded[key] = value
+    return decoded
+
+
 class PerfettoTraceWriter:
     def __init__(self) -> None:
         try:
-            # pyrefly: ignore [missing-import]
             from perfetto.protos.perfetto.trace import perfetto_trace_pb2 as proto
 
-            # pyrefly: ignore [missing-import]
             from perfetto.trace_builder.proto_builder import StreamingTraceProtoBuilder
         except ImportError as exc:
             raise ImportError(
@@ -133,11 +156,16 @@ class PerfettoTraceWriter:
             metadata=metadata,
             graph_symbols=graph_symbols,
         )
+        ordered_indices = sorted(
+            range(len(records)),
+            key=lambda i: (int(records[i, 1]), int(records[i, 2]), i),
+        )
         with output.open("wb") as f:
             builder = self._builder_cls(f)
             emitted_tracks: set[int] = set()
             emitted_descriptors: set[int] = set()
-            for row_index, row in enumerate(records):
+            for row_index in ordered_indices:
+                row = records[row_index]
                 self._write_record(
                     builder,
                     row,
@@ -194,7 +222,7 @@ class PerfettoTraceWriter:
             name_id=name_id,
             payload_values=payload_values,
         )
-        if kind == int(TraceEventKind.SLICE_BEGIN):
+        if kind in (TraceEventKind.SLICE_BEGIN, TraceEventKind.OPEN_SLICE):
             self._write_track_event(
                 builder,
                 ts_ns=int(row[1]),
@@ -207,6 +235,8 @@ class PerfettoTraceWriter:
                 metadata=metadata,
                 graph_annotations=graph_annotations,
             )
+            if kind == TraceEventKind.OPEN_SLICE:
+                return
             self._write_track_event(
                 builder,
                 ts_ns=int(row[1]) + int(row[2]),
@@ -335,17 +365,17 @@ class PerfettoTraceWriter:
             event.flow_ids.append(flow_id)
         if terminating_flow_id:
             event.terminating_flow_ids.append(terminating_flow_id)
-        for name, value in zip(payload_fields, payload_values, strict=True):
+        for field_name, value in zip(payload_fields, payload_values, strict=True):
             payload_value = int(value)
-            if name == "attrs_id":
+            if field_name == "attrs_id":
                 self._write_user_attrs(
                     event.debug_annotations,
                     metadata.name_for(payload_value),
                 )
                 continue
             annotation = event.debug_annotations.add()
-            annotation.name = name
-            if name in INTERNED_PAYLOAD_FIELDS:
+            annotation.name = field_name
+            if field_name in INTERNED_PAYLOAD_FIELDS:
                 annotation.string_value = metadata.name_for(payload_value)
             else:
                 annotation.int_value = payload_value
@@ -357,12 +387,7 @@ class PerfettoTraceWriter:
 
     @staticmethod
     def _write_user_attrs(debug_annotations: Any, attrs_json: str) -> None:
-        attrs = json.loads(attrs_json)
-        if not isinstance(attrs, dict):
-            raise ValueError("profiler attrs_id metadata must decode to a JSON object.")
-        for key, value in attrs.items():
-            if not isinstance(key, str):
-                raise ValueError("profiler attrs JSON object keys must be strings.")
+        for key, value in decode_user_attrs_json(attrs_json).items():
             annotation = debug_annotations.add()
             annotation.name = key
             if value is None:
@@ -373,12 +398,8 @@ class PerfettoTraceWriter:
                 annotation.int_value = value
             elif isinstance(value, float):
                 annotation.double_value = value
-            elif isinstance(value, str):
-                annotation.string_value = value
             else:
-                raise ValueError(
-                    "profiler attrs JSON values must be str, int, float, bool, or null."
-                )
+                annotation.string_value = value
 
 
 class _GraphAnnotationResolver:

@@ -1,33 +1,17 @@
 import pytest
 import pickle
-import jax.numpy as jnp
 import numpy as np
-from fluxway.common.allocation import AllocationRelation
-from fluxway.common.coherence import (
-    CoherenceStateTransitionError,
-    TensorAccessIntent,
-    UnsupportedAllocationHandoffError,
-)
-from fluxway.common.types.tensor import (
+from fluxway.common.tensor.transport_tensor import (
     SymmetryReceipt,
     TransportTensor,
-    runtime_allocation_relation,
 )
-from fluxway.common.tensor_backend import set_backend, get_backend
-from fluxway.common.index_descriptor import ContinuousIndex
+from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.index_descriptor import ContinuousIndex
+
+jnp = pytest.importorskip("jax.numpy")
 
 
-# Force JAX backend
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    set_backend("jax")
-    yield
-
-
-@pytest.fixture(autouse=False)
-def use_torch_backend():
-    set_backend("torch")
-    yield
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 
 def test_jax_zero_copy_construction():
@@ -374,7 +358,7 @@ def test_ragged_dynamic_slice_interface():
 
 def test_index_descriptor_chunk_materialize():
     """Chunk descriptor materializes to contiguous range."""
-    from fluxway.common.types.tensor import ContinuousIndex
+    from fluxway.common.tensor.transport_tensor import ContinuousIndex
 
     desc = ContinuousIndex.chunk(start=10, count=5)
     indices = desc.materialize()
@@ -386,7 +370,7 @@ def test_index_descriptor_chunk_materialize():
 
 def test_index_descriptor_cyclic_materialize():
     """Cyclic descriptor materializes to strided range."""
-    from fluxway.common.types.tensor import ContinuousIndex
+    from fluxway.common.tensor.transport_tensor import ContinuousIndex
 
     desc = ContinuousIndex.cyclic(start=1, step=4, count=3)
     indices = desc.materialize()
@@ -450,7 +434,7 @@ def test_slice_propagates_explicit_routing_indices():
 
 def test_slice_propagates_descriptor():
     """Slicing a tensor with ContinuousIndex derives O(1) sub-descriptor."""
-    from fluxway.common.types.tensor import ContinuousIndex
+    from fluxway.common.tensor.transport_tensor import ContinuousIndex
 
     backend = get_backend()
     data = backend.tensor([10.0, 20.0, 30.0, 40.0, 50.0])
@@ -469,7 +453,7 @@ def test_slice_propagates_descriptor():
 
 def test_dynamic_slice_propagates_descriptor():
     """dynamic_slice with tensor args also propagates descriptor."""
-    from fluxway.common.types.tensor import ContinuousIndex
+    from fluxway.common.tensor.transport_tensor import ContinuousIndex
 
     backend = get_backend()
     data = backend.tensor([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
@@ -487,7 +471,7 @@ def test_dynamic_slice_propagates_descriptor():
 
 def test_gather_propagates_routing_indices():
     """Gather reorders routing_indices correctly, destroys descriptor."""
-    from fluxway.common.types.tensor import ContinuousIndex
+    from fluxway.common.tensor.transport_tensor import ContinuousIndex
 
     backend = get_backend()
     data = backend.tensor([10.0, 20.0, 30.0, 40.0])
@@ -551,7 +535,7 @@ def test_descriptor_serialization():
 
 def test_slice_then_gather_chain():
     """Chain: slice (preserves descriptor) → gather (materializes)."""
-    from fluxway.common.types.tensor import ContinuousIndex
+    from fluxway.common.tensor.transport_tensor import ContinuousIndex
 
     backend = get_backend()
     data = backend.tensor([10.0, 20.0, 30.0, 40.0, 50.0, 60.0])
@@ -595,42 +579,9 @@ def test_from_tensor_and_slice():
     assert tensor_strided.routing_indices.count == 4
 
 
-def test_runtime_readonly_and_invalidation_fail_fast():
-    set_backend("numba_cpu")
-    tensor = TransportTensor(np.arange(4, dtype=np.int64))
-
-    tensor._set_runtime_access_intent(TensorAccessIntent.READONLY)
-    values = tensor.flat_values
-
-    assert not values.flags.writeable
-    with pytest.raises(ValueError):
-        values[0] = 9
-
-    tensor._invalidate_runtime_access()
-    with pytest.raises(CoherenceStateTransitionError, match="invalidated"):
-        _ = tensor.flat_values
-
-
-def test_runtime_allocation_relation_is_exact_overlap_or_disjoint():
-    set_backend("numba_cpu")
-    values = np.arange(8, dtype=np.int64)
-
-    assert (
-        runtime_allocation_relation(values, values.reshape(2, 4))
-        is AllocationRelation.EXACT
-    )
-    assert runtime_allocation_relation(values, values[2:]) is AllocationRelation.OVERLAP
-    assert (
-        runtime_allocation_relation(values, values.copy())
-        is AllocationRelation.DISJOINT
-    )
-    with pytest.raises(UnsupportedAllocationHandoffError):
-        runtime_allocation_relation(object(), object())
-
-
 def test_zero_copy_alias_has_independent_runtime_lifetime():
     import numpy as np
-    from fluxway.common.types.tensor import TransportTensor
+    from fluxway.common.tensor.transport_tensor import TransportTensor
 
     values = np.arange(6, dtype=np.float32)
     tensor = TransportTensor(values)
@@ -664,7 +615,7 @@ def test_zero_copy_alias_has_independent_coherence_ticket_lifetime():
 def test_zero_copy_readonly_alias_is_readonly_until_operator_grant():
     import numpy as np
     from fluxway.common.coherence import TensorAccessIntent
-    from fluxway.common.types.tensor import TransportTensor
+    from fluxway.common.tensor.transport_tensor import TransportTensor
 
     values = np.arange(6, dtype=np.float32)
     tensor = TransportTensor(values)
@@ -682,3 +633,45 @@ def test_zero_copy_readonly_alias_is_readonly_until_operator_grant():
     alias._set_runtime_access_intent(TensorAccessIntent.WRITABLE)
     alias.flat_values[0] = 99
     assert values[0] == 99
+
+
+@pytest.mark.parametrize(
+    "dtype_name,rows",
+    [
+        ("uint8", [[0, 255], [7], [1, 2, 3]]),
+        ("int8", [[-128, 127], [0], [-1, 2, 3]]),
+        ("uint16", [[0, 65535], [10], [1, 2, 3]]),
+        ("int16", [[-32768, 32767], [0], [-5, 5, 1]]),
+        ("complex64", [[1.0 + 2.0j, -3.0j], [4.0 + 0.0j], [0.5 - 0.5j]]),
+        ("complex128", [[1.0 + 2.0j, -3.0j], [4.0 + 0.0j], [0.5 - 0.5j]]),
+        ("bfloat16", [[1.0, 2.0], [4.0], [0.5, 1.5]]),
+        ("float8_e4m3fn", [[1.0, 2.0], [4.0], [0.5, 1.5]]),
+    ],
+)
+def test_transport_tensor_extended_dtypes_ragged_slice_and_gather(dtype_name, rows):
+    from fluxway.common.tensor.dtype import DTypeRegistry
+
+    spec = DTypeRegistry.resolve(dtype_name)
+    tt = TransportTensor.from_lists(rows, dtype=dtype_name)
+    backend = get_backend()
+
+    assert np.dtype(backend.dtype(tt.flat_values)) == spec.numpy_dtype
+    sliced = tt.slice(0, 2)
+    assert np.dtype(backend.dtype(sliced.flat_values)) == spec.numpy_dtype
+    assert len(sliced.to_lists()) == 2
+
+    gathered = tt.gather(backend.tensor([2, 0], dtype=backend.int32()))
+    assert np.dtype(backend.dtype(gathered.flat_values)) == spec.numpy_dtype
+    assert len(gathered.to_lists()) == 2
+
+
+def test_transport_tensor_from_lists_infers_complex_when_dtype_none():
+    tt_dense = TransportTensor.from_lists([[1.0 + 2.0j, 3.0 - 4.0j]])
+    tt_ragged = TransportTensor.from_lists([[1.0 + 2.0j], [3.0j, -1.0 + 0.0j]])
+    backend = get_backend()
+    assert np.dtype(backend.dtype(tt_dense.flat_values)) == np.dtype(np.complex64)
+    assert np.dtype(backend.dtype(tt_ragged.flat_values)) == np.dtype(np.complex64)
+
+    # Real lists without explicit dtype retain float32 default contract.
+    tt_real = TransportTensor.from_lists([[1, 2], [3]])
+    assert np.dtype(backend.dtype(tt_real.flat_values)) == np.dtype(np.float32)

@@ -1,19 +1,20 @@
 import asyncio
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from fluxway.common.mesh import DeviceMesh
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.coherence import CoherenceSubject, CoherenceInstance
-from fluxway.common.ragged import ragged_level_count
-from fluxway.common.tensor_backend import use_backend
-from fluxway.common.types.sharding import P, ShardingSpec
-from fluxway.common.types.tensor import TransportTensor
-from fluxway.spmd.worker.mailbox.mailbox import WorkerMailbox
+from fluxway.common.tensor.ragged import ragged_level_count
+from fluxway.common.tensor.sharding import P, ShardingSpec
+from fluxway.common.tensor.transport_tensor import TransportTensor
+from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 from fluxway.transport.communication import AsyncDataDistributor
-from fluxway.transport.coherence import entry_layout_state, entry_tensor_kind
+from fluxway.transport.coherence import (
+    LAYOUT_FLAG_NON_CANONICAL_PLACEMENT,
+    entry_layout_state,
+    entry_tensor_kind,
+)
 from fluxway.transport.manifest import (
     ENTRY_EXPECTED_COUNT,
     ENTRY_GLOBAL_SHAPE_BEGIN,
@@ -31,17 +32,17 @@ from fluxway.transport.manifest import (
     TensorEntryKind,
 )
 
+jnp = pytest.importorskip("jax.numpy")
 
-@pytest.fixture(autouse=True)
-def use_jax_backend():
-    with use_backend("jax"), jax.default_device(jax.devices("cpu")[0]):
-        yield
+
+pytestmark = pytest.mark.usefixtures("jax_cpu_backend")
 
 
 async def _capture_frame(distributor, **kwargs):
     captured = {}
 
     transfer_codes = kwargs.get("transfer_codes")
+    assert transfer_codes is not None
     codes = (
         tuple(transfer_codes)
         if isinstance(transfer_codes, list | tuple)
@@ -171,7 +172,10 @@ def test_async_distributor_batch_metadata_is_encoded_in_frame_rows():
         == 1
     )
     assert bool(entry_layout_state(int(entry_i32[1, ENTRY_STATE_FLAGS])) & 1)
-    assert entry_layout_state(int(entry_i32[2, ENTRY_STATE_FLAGS])) == 2
+    assert (
+        entry_layout_state(int(entry_i32[2, ENTRY_STATE_FLAGS]))
+        == 2 | LAYOUT_FLAG_NON_CANONICAL_PLACEMENT
+    )
     assert payload_i32[:, PAYLOAD_ROLE].tolist() == [
         int(PayloadRole.VALUES),
         int(PayloadRole.VALUES),
@@ -231,7 +235,9 @@ def test_late_aggregation_preserves_expected_count_per_transfer(order) -> None:
         sender_world_size=8,
     )[0]
     plain = plain_header.to_frame(plain_payloads)
-    template_cache = {}
+    from fluxway.transport.communication import TransportFrameTemplateCache
+
+    template_cache = TransportFrameTemplateCache()
     _target_id, template_cold_header, template_cold_payloads = (
         distributor.build_transport_frame_args(
             step=0,

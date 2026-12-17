@@ -1,15 +1,18 @@
 import asyncio
 from types import SimpleNamespace
+from typing import cast
 
-from fluxway.profiler.record import RECORD_WIDTH, TraceArena
+from fluxway.common.graph.ir import CompiledOperator
+
+from fluxway.profiler.record import RECORD_BYTES, TraceArena
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.profiler.user_api import activate_user_profiler
 from fluxway.resources import ResourceProfile
-from fluxway.common.operator_spec import OperatorSpec
-from fluxway.spmd.worker.operator_manager.dispatcher import ExecutionDispatcher
-from fluxway.common.execution_layout import compile_execution_layout
-from fluxway.common.mesh import DeviceMesh
-from fluxway.spmd.worker.operator_manager.operator_manager import (
+from fluxway.common.graph.spec import OperatorSpec
+from fluxway.spmd_runtime.worker.operator_manager.dispatcher import ExecutionDispatcher
+from fluxway.common.graph.execution_layout import compile_execution_layout
+from fluxway.common.tensor.mesh import DeviceMesh
+from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
     OperatorInstanceContainer,
     OperatorManager,
 )
@@ -18,7 +21,9 @@ from fluxway.spmd.worker.operator_manager.operator_manager import (
 def _bare_manager(name: str, fn, *, coroutine_function: bool) -> OperatorManager:
     manager = object.__new__(OperatorManager)
     manager._operators = {name: fn}
-    manager._compiled_operators = {name: SimpleNamespace(spec=OperatorSpec(name=name))}
+    manager._compiled_operators = {
+        name: cast(CompiledOperator, SimpleNamespace(spec=OperatorSpec(name=name)))
+    }
     manager._operator_is_coroutine_function = {name: coroutine_function}
     manager._dispatchers = {
         name: ExecutionDispatcher(
@@ -52,7 +57,7 @@ def _function_spans(recorder: TraceRecorder):
 
 def test_regular_operator_records_function_span() -> None:
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=16 * RECORD_WIDTH * 8),
+        TraceArena(buffer_bytes=16 * RECORD_BYTES),
         run_id="function-span",
         process_name="worker/test/rank:0",
     )
@@ -77,7 +82,7 @@ def test_regular_operator_records_function_span() -> None:
 
 def test_coroutine_operator_span_includes_await() -> None:
     recorder = TraceRecorder(
-        TraceArena(buffer_bytes=16 * RECORD_WIDTH * 8),
+        TraceArena(buffer_bytes=16 * RECORD_BYTES),
         run_id="function-span",
         process_name="worker/test/rank:0",
     )
