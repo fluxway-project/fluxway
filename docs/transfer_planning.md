@@ -188,6 +188,30 @@ For several routing axes, `combine="cartesian"` forms their Cartesian product.
 Runtime row binding uses `combine="zip"` to retain one routing decision per row.
 An optional `valid_length` marks the real prefix before capacity padding.
 
+## Reply routing
+
+Use `ShardingSpec.follow("lookup.ids")` to return rows by their input
+`SymmetryReceipt`. Outputs that follow the same request share its completion
+plan. When filtering or reordering rows, transform the receipt and origin
+indices with them.
+
+For a same-step round trip to the original group and layout, each requester
+waits only for shards that received its data. A shard must reply even if it
+filters out every row. An empty request gets one reply carrying the output
+schema. Replies to ranks outside the request are rejected.
+
+This optimization applies to unconditional, non-interleaved remote transfers
+with no replicas. All ranks must participate in physical order. The request
+must use its own layout, without whole-unit routing. Other receipt routes
+wait for the participating senders. Periodic barriers keep their configured count.
+
+Static shards can share a routing plan when their partitioned dimensions
+have the same global extents. Feature widths may differ.
+A dense shard with zero rows retains its dtype, trailing dimensions and
+global shape. Declare `global_shape` on partitioned inputs. An empty shard
+still runs the operator. Content-routed requests may leave any number of
+shards empty.
+
 ## Static coordinate projection and bounds
 
 Static partition strategies define both forward routing (`__call__`,
