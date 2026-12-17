@@ -7,6 +7,10 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from fluxway.common.core.frozen_mapping import freeze_mapping
+from fluxway.common.graph.receipt_completion import (
+    CompiledReceiptRouting,
+    ReceiptCompletion,
+)
 from fluxway.common.graph.diagnostics import GraphCompileDiagnostic
 from fluxway.common.graph.execution_layout import ExecutionLayout
 from fluxway.common.graph.policy import ArgumentType, GraphExecutionMode
@@ -332,6 +336,8 @@ class CompiledTensorTransfer:
     logical_tuuid: int
     source_sharding: ShardingSpec
     target_sharding: ShardingSpec
+    receipt_routing: CompiledReceiptRouting | None = None
+    completion: ReceiptCompletion | None = None
 
     def __post_init__(self) -> None:
         if self.transfer_code <= 0:
