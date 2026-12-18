@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 import threading
@@ -65,6 +66,22 @@ def _register_nixl_memory_pool(pool_bytes: int, device: Any) -> None:
     register_nixl_memory_pool(pool_bytes, device)
 
 
+def _validate_nixl_runtime(backend: str) -> None:
+    import_rdt_util().get_tensor_transport_manager(backend).get_nixl_agent()
+
+
+def _validate_cuda_ipc_runtime(backend: str) -> None:
+    import ray
+    import torch
+
+    if (
+        not ray.is_initialized()
+        or not ray.get_gpu_ids()
+        or not torch.cuda.is_available()
+    ):
+        raise RuntimeError(f"{backend} requires a CUDA device assigned by Ray.")
+
+
 @dataclass(frozen=True, slots=True)
 class RdtBackendCapabilities:
     """Declarative capability descriptor for one-sided Ray RDT backends (OCP)."""
@@ -74,6 +91,7 @@ class RdtBackendCapabilities:
     supports_memory_pool: bool = False
     bind_cuda_stream: Callable[[Any], None] | None = None
     register_memory_pool: Callable[[int, Any], None] | None = None
+    validate_runtime: Callable[[str], None] | None = None
 
 
 _RDT_CAPABILITIES_LOCK = threading.RLock()
@@ -84,14 +102,18 @@ _RDT_BACKEND_CAPABILITIES: dict[str, RdtBackendCapabilities] = {
         supports_memory_pool=True,
         bind_cuda_stream=_bind_nixl_cuda_stream,
         register_memory_pool=_register_nixl_memory_pool,
+        validate_runtime=_validate_nixl_runtime,
     ),
     "CUDA_IPC": RdtBackendCapabilities(
         preserve_host_payloads=False,
         supports_target_placement=False,
         supports_memory_pool=False,
+        validate_runtime=_validate_cuda_ipc_runtime,
     ),
 }
 _DEFAULT_RDT_CAPABILITIES = RdtBackendCapabilities()
+_RDT_RUNTIME_LOCK = threading.Lock()
+_VALIDATED_RDT_RUNTIMES: dict[str, Callable[[str], None]] = {}
 
 
 def register_rdt_backend_capabilities(
@@ -134,6 +156,26 @@ def validate_one_sided_rdt_backend(backend: str) -> str:
             "Collective RDT backends cannot be used with ray.put() on asynchronous Fluxway edges."
         )
     return normalized
+
+
+def _validate_runtime_once(backend: str, validate: Callable[[str], None]) -> None:
+    with _RDT_RUNTIME_LOCK:
+        if _VALIDATED_RDT_RUNTIMES.get(backend) is not validate:
+            validate(backend)
+            _VALIDATED_RDT_RUNTIMES[backend] = validate
+
+
+async def validate_rdt_runtime(backend: str, *, endpoint: str) -> None:
+    validate = get_rdt_backend_capabilities(backend).validate_runtime
+    if validate is None or _VALIDATED_RDT_RUNTIMES.get(backend) is validate:
+        return
+    try:
+        await asyncio.to_thread(_validate_runtime_once, backend, validate)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Ray RDT backend {backend!r} is unavailable {endpoint}. "
+            'Select transport_type="ray" to use the Ray object store.'
+        ) from exc
 
 
 __all__ = [

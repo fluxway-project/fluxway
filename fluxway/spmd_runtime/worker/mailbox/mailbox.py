@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, TYPE_CHECKING
 from collections.abc import Callable
 
@@ -23,6 +24,7 @@ from fluxway.common.tensor.backend import get_backend
 from fluxway.common.tensor.index_descriptor import ExplicitIndex
 from fluxway.common.tensor.ragged import ragged_level_count
 from fluxway.common.runtime import ArrivalBarrier
+from fluxway.spmd_runtime.worker.receipt import ReceiptSource
 from fluxway.common.graph.policy import BarrierConfig
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.spmd_runtime.worker.shard_primitives import (
@@ -48,6 +50,8 @@ from fluxway.transport.manifest import (
     FRAME_SENDER_WORLD_SIZE,
     FRAME_STEP,
     PAYLOAD_ROLE,
+    PAYLOAD_REPLY_COUNT,
+    ReceiptTargets,
     PAYLOAD_SEGMENT_ARG_INDEX,
     PAYLOAD_DTYPE,
     PAYLOAD_NDIM,
@@ -250,6 +254,7 @@ class StepBarrier:
         "_last_completion_skipped",
         "_dynamic_transfer_max",
         "_bound_transfer_counts",
+        "_reply_senders",
     )
 
     def __init__(
@@ -268,6 +273,7 @@ class StepBarrier:
         self._step = step
         self._periodic = periodic
         self._periodic_epoch = 0
+        self._reply_senders: dict[int, frozenset[int]] | None = None
         self._last_completion_skipped = False
         self._transfer_barriers: dict[int, ArrivalBarrier] = {
             transfer_code: ArrivalBarrier(count)
@@ -469,6 +475,19 @@ class StepBarrier:
             )
         return barrier.target
 
+    def bind_reply_senders(self, code: int, ranks: frozenset[int]) -> None:
+        if self._reply_senders is None:
+            self._reply_senders = {}
+        if code in self._reply_senders:
+            raise ValueError(f"duplicate request binding for transfer {code}")
+        self._set_transfer_count(code, len(ranks))
+        self._reply_senders[code] = ranks
+
+    def accepts_reply(self, code: int, rank: int) -> bool:
+        return self._reply_senders is not None and rank in self._reply_senders.get(
+            code, ()
+        )
+
     def validate_transfer_expected_count(
         self, transfer_code: int, expected_count: int, *, step: int | None = None
     ) -> None:
@@ -516,13 +535,16 @@ class StepBarrier:
                     f"step={self._step} frame={expected_count} declared={bound}."
                 )
             return
+        self._set_transfer_count(transfer_code, expected_count)
+        self._bound_transfer_counts[transfer_code] = expected_count
+
+    def _set_transfer_count(self, transfer_code: int, expected_count: int) -> None:
         existing = self._transfer_barriers[transfer_code]
         if existing.count != 0:
             raise ValueError(
                 f"[WorkerMailbox] Cannot rebind active transfer barrier "
                 f"op={self._op_name} transfer_code={transfer_code} step={self._step}."
             )
-        self._bound_transfer_counts[transfer_code] = expected_count
         if existing.target != expected_count:
             self._transfer_barriers[transfer_code] = ArrivalBarrier(expected_count)
 
@@ -699,6 +721,7 @@ class WorkerMailbox:
 
     def __init__(self) -> None:
         self._states: dict[str, dict[int, MailboxStepState]] = {}
+        self.receipt_sources: dict[int, ReceiptSource] = {}
 
         # Completion barriers: {op_name: {step: StepBarrier}}
         self._barriers: dict[str, dict[int, StepBarrier]] = {}
@@ -1079,6 +1102,72 @@ class WorkerMailbox:
         state = self._get_step_state(op_name, step)
         return state.transfer_arrivals.setdefault(transfer_code, {})
 
+    def bind_reply_senders(
+        self, op_name: str, step: int, code: int, ranks: frozenset[int]
+    ) -> None:
+        source = self.receipt_sources[code]
+        barrier = self._get_barrier(op_name, step)
+        if (
+            barrier is None
+            or source.op_name != op_name
+            or code == source.completion.request_code
+            or not ranks
+            or min(ranks) < 0
+            or max(ranks) >= source.world_size
+        ):
+            raise ValueError(
+                f"invalid request binding for {op_name}:{step} transfer {code}"
+            )
+        barrier.bind_reply_senders(code, ranks)
+
+    def validate_receipt_frame(
+        self,
+        sender_id: str,
+        frame: TransportFrame,
+        completed_steps: dict[str, int] | None = None,
+    ) -> None:
+        rank = int(frame.frame_i32[FRAME_SENDER_RANK])
+        world = int(frame.frame_i32[FRAME_SENDER_WORLD_SIZE])
+        step = int(frame.frame_i32[FRAME_STEP])
+        for entry in frame.entry_i32:
+            code = int(entry[ENTRY_ROUTE_CODE])
+            source = self.receipt_sources.get(code)
+            if source is None:
+                continue
+            if completed_steps is not None and step < completed_steps[source.op_name]:
+                raise ValueError(f"late receipt frame for {source.op_name}:{step}")
+            if (
+                sender_id != source.spmd_id
+                or world != source.world_size
+                or not 0 <= rank < world
+            ):
+                raise ValueError(
+                    f"unexpected receipt sender for transfer {code} from {sender_id}:{rank}"
+                )
+            count = int(
+                frame.payload_i32[entry[ENTRY_PAYLOAD_BEGIN], PAYLOAD_REPLY_COUNT]
+            )
+            if code == source.completion.request_code:
+                kind = entry_tensor_kind(int(entry[ENTRY_STATE_FLAGS]))
+                if kind == TensorEntryKind.TENSOR:
+                    valid = 0 < count <= source.completion.server_count
+                else:
+                    valid = count in (0, 1)
+                if not valid:
+                    raise ValueError(
+                        f"invalid reply count {count} for request transfer {code}"
+                    )
+                continue
+            barrier = self._get_barrier(source.op_name, step)
+            if barrier is None or not barrier.accepts_reply(code, rank):
+                raise ValueError(
+                    f"unbound reply sender {rank} for transfer {code} step {step}"
+                )
+            if count or int(
+                entry[ENTRY_EXPECTED_COUNT]
+            ) != barrier.transfer_expected_count(code):
+                raise ValueError(f"unexpected receipt count for transfer {code}")
+
     async def deposit_transport_frame(
         self,
         op_name: str,
@@ -1089,6 +1178,8 @@ class WorkerMailbox:
     ) -> int:
         if not validated:
             frame.validate()
+            if self.receipt_sources:
+                self.validate_receipt_frame(sender_id, frame)
         frame_flag = FrameFlag(int(frame.frame_i32[FRAME_FLAGS]))
         if frame_flag is not FrameFlag.TENSOR_TRANSFER:
             raise ValueError(
@@ -1232,6 +1323,9 @@ class WorkerMailbox:
                     "coherence_epoch": int(entry[ENTRY_AUX]),
                 }
 
+                reply_count = int(frame.payload_i32[payload_begin, PAYLOAD_REPLY_COUNT])
+                if reply_count:
+                    arrival_metadata["reply_count"] = reply_count
                 if tensor_kind is TensorEntryKind.TENSOR:
                     self._validate_tensor_shard_payloads(
                         op_name=op_name,
@@ -1740,6 +1834,37 @@ class WorkerMailbox:
         async with self._lock:
             state = self._states.get(op_name, {}).get(step)
             return dict(state.transfer_slots.get(transfer_code, {})) if state else {}
+
+    async def get_receipt_targets(
+        self, op_name: str, step: int, inputs: tuple[int, ...]
+    ) -> dict[int, ReceiptTargets] | None:
+        if not inputs:
+            return None
+        async with self._lock:
+            state = self._states.get(op_name, {}).get(step)
+            barrier = self._get_barrier(op_name, step)
+            if state is None or barrier is None:
+                raise ValueError(f"missing request state for {op_name}:{step}")
+            result = {}
+            for code in inputs:
+                arrivals = state.transfer_arrivals.get(code)
+                if arrivals is None or len(arrivals) != barrier.transfer_expected_count(
+                    code
+                ):
+                    raise ValueError(
+                        f"incomplete request arrivals for transfer {code} step {step}"
+                    )
+                counts = {}
+                requesters = set()
+                for (_, rank), meta in arrivals.items():
+                    if count := meta.get("reply_count"):
+                        counts[rank] = count
+                        if meta["tensor_kind"] == TensorEntryKind.TENSOR:
+                            requesters.add(rank)
+                result[code] = ReceiptTargets(
+                    MappingProxyType(counts), frozenset(requesters)
+                )
+            return result
 
     async def get_tensor_arrivals(
         self, op_name: str, transfer_code: int, step: int

@@ -341,6 +341,7 @@ async def test_batching_executor_coalesces_same_target_frames_for_axon_flat_batc
                             logical_tuuid=1,
                             target_spmd_id="succ",
                             child_slots=(0,),
+                            completion=None,
                         ),
                     ),
                 ),

@@ -35,7 +35,6 @@ from fluxway.spmd_runtime.worker.assembly.shard_ops import (
     describe_shard_flow_for_error,
     extract_origin_descriptor,
     normalize_global_shape,
-    normalize_routing_dim,
     slice_leading_valid,
     unwrap_payload,
     validate_layout_global_shape,
@@ -767,7 +766,7 @@ class IndexedScatterSink(PlacementSink):
             backend_name=backend_name,
         )
         self._lock = threading.Lock()
-        self._routing_dim = normalize_routing_dim(target_layout)
+        self._routing_dim = target_layout.primary_routing_dim
         self._layout_global_shape = target_layout.global_shape
         self._local_shape: tuple[int, ...] | None = None
         self._buffer_capacity: int | None = None

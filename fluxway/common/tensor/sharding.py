@@ -8,6 +8,7 @@ import heapq
 import operator
 import inspect
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Any, Literal, SupportsIndex
 from collections.abc import Callable, Mapping
@@ -578,15 +579,24 @@ class CyclicPartition(PartitionStrategy):
             shard_extent=extent,
         )
 
+    @staticmethod
+    @functools.lru_cache
+    def peer_ranks(
+        rank: int, world_size: int, peer_size: int, dim_size: int
+    ) -> range | frozenset[int]:
+        stride = math.gcd(world_size, peer_size)
+        if dim_size <= 0 or dim_size >= world_size * (peer_size // stride):
+            return range(rank % stride, peer_size, stride)
+        return frozenset(i % peer_size for i in range(rank, dim_size, world_size))
+
     def intersects(
         self, src_rank, src_world_size, dst_rank, dst_world_size, dim_size, dst_strategy
     ) -> bool:
         if not isinstance(dst_strategy, CyclicPartition):
             return True
-        import math
-
-        gcd = math.gcd(src_world_size, dst_world_size)
-        return (src_rank % gcd) == (dst_rank % gcd)
+        return dst_rank in self.peer_ranks(
+            src_rank, src_world_size, dst_world_size, dim_size
+        )
 
 
 class _IndexValuePartition(PartitionStrategy):
@@ -1532,6 +1542,17 @@ class PhysicalLayout(FluxwayBaseSchema):
                 return shape[dim]
         return 0
 
+    @property
+    def primary_routing_dim(self) -> int:
+        dim = self.routing_dim
+        return dim[0] if isinstance(dim, tuple) else dim
+
+    def replica_targets(self, source_rank: int, target_world: int) -> range:
+        source_world = self.mesh.size
+        start = (source_rank * target_world + source_world - 1) // source_world
+        end = ((source_rank + 1) * target_world + source_world - 1) // source_world
+        return range(start, end)
+
     def _resolve_peer_ranks(
         self,
         target_layout: PhysicalLayout,
@@ -1553,11 +1574,7 @@ class PhysicalLayout(FluxwayBaseSchema):
         ):
             if resolve_producers:
                 return [(fixed_rank * source_world) // target_world]
-            return [
-                tr
-                for tr in range(target_world)
-                if (tr * source_world) // target_world == fixed_rank
-            ]
+            return list(self.replica_targets(fixed_rank, target_world))
 
         s_strategy = self.spec.strategy
         d_strategy = target_layout.spec.strategy

@@ -37,7 +37,6 @@ from fluxway.transport.manifest import (
     FRAME_STEP,
     FRAME_WIDTH,
     PAYLOAD_DTYPE,
-    PAYLOAD_FLAGS,
     PAYLOAD_NDIM,
     PAYLOAD_ROLE,
     PAYLOAD_SEGMENT_ARG_INDEX,
@@ -164,7 +163,6 @@ def build_preallocated_frame(edge_count: int, rows: int, cols: int) -> Transport
     payload_i32[:, PAYLOAD_SHAPE_COUNT] = 2
     payload_i32[:, PAYLOAD_VALID_COUNT] = rows
     payload_i32[:, PAYLOAD_SEGMENT_ARG_INDEX] = idx
-    payload_i32[:, PAYLOAD_FLAGS] = 0
 
     shape_i32 = np.empty(edge_count * 2, dtype=np.int32)
     shape_i32[0::2] = rows

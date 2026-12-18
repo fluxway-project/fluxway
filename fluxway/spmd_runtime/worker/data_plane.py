@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 import inspect
@@ -23,11 +23,12 @@ from fluxway.common.coherence import (
     CoherenceInstance,
 )
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.graph.policy import ArgumentType
-from fluxway.common.tensor.sharding import (
-    PhysicalLayout,
-    ReferentialRouting,
+from fluxway.common.graph.receipt_completion import (
+    CompiledReceiptRouting,
+    ReceiptCompletion,
 )
+from fluxway.common.graph.policy import ArgumentType
+from fluxway.common.tensor.sharding import PhysicalLayout
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.transport.communication import (
     AsyncDataDistributor,
@@ -43,8 +44,10 @@ from fluxway.transport.routing import (
 )
 from fluxway.transport.kernels import FrameTableCapacity
 from fluxway.transport.manifest import (
+    UniformFanIn,
     DependencyDecision,
     FrameFlag,
+    ReceiptTargets,
     TransportFrameBuilder,
     TransportFrameHeader,
 )
@@ -55,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 FrameArg = tuple[int, TransportFrameHeader, tuple[Any, ...]]
 StepFrameGroup = tuple[int, FrameArg]
+type StepPeerTargets = Mapping[int, ReceiptTargets] | None
 type DependencyDecisions = Mapping[int, DependencyDecision] | None
 
 
@@ -158,21 +162,6 @@ class SuccessorRouteContext:
 
 
 @dataclass(frozen=True, slots=True)
-class CompiledReceiptRouting:
-    input_transfer_code: int
-    reference_path: str
-    rank_count: int
-
-    def __post_init__(self) -> None:
-        if self.input_transfer_code <= 0:
-            raise ValueError("Receipt input transfer code must be positive.")
-        if not self.reference_path:
-            raise ValueError("Receipt reference path must be non-empty.")
-        if self.rank_count <= 0:
-            raise ValueError("Receipt rank count must be positive.")
-
-
-@dataclass(frozen=True, slots=True)
 class CompiledTensorRoute:
     output_index: int
     transfer_code: int
@@ -189,6 +178,7 @@ class CompiledTensorRoute:
     child_slots: tuple[int, ...]
     direct_targets: tuple[int, ...] | None = None
     direct_targets_require_source_layout: bool = False
+    completion: ReceiptCompletion | None = None
 
     def __post_init__(self) -> None:
         if len(self.child_slots) != self.target_spec.mesh.size:
@@ -214,6 +204,24 @@ class CompiledTensorRoute:
         if self.receipt_routing is not None:
             return TransportRoutingMode.RECEIPT
         return TransportRoutingMode.ALGEBRAIC
+
+    def receipt_targets(self, peers: StepPeerTargets) -> ReceiptTargets | None:
+        if self.receipt_routing is None or self.completion is None:
+            return None
+        code = self.completion.request_code
+        if peers is None or code not in peers:
+            raise ValueError(f"missing receipt targets for input transfer {code}")
+        return peers[code]
+
+    def completed_targets(self, peers: StepPeerTargets) -> Iterable[tuple[int, int]]:
+        if self.receipt_routing is None:
+            return self.empty_targets
+        targets = self.receipt_targets(peers)
+        if targets is None:
+            targets = UniformFanIn(
+                self.source_spec.mesh.size, self.target_spec.mesh.size
+            )
+        return ((dst, targets.expected_count_for(dst)) for dst in targets.destinations)
 
     def effective_direct_targets(
         self, routing_source: SelectedRoutingSource
@@ -365,6 +373,8 @@ class CompiledSendPlan:
     successor_routes: tuple[CompiledSuccessorRoute, ...]
     output_count: int
     transfer_code_to_name: dict[int, str]
+    requests: Mapping[int, ReceiptCompletion]
+    reply_inputs: tuple[int, ...]
     _tensor_routes_by_code: Mapping[int, CompiledTensorRoute] = field(
         compare=False,
         repr=False,
@@ -398,7 +408,19 @@ class CompiledSendPlan:
         frame_template_cache: TransportFrameTemplateCache | None = None,
     ) -> CompiledSendPlan:
         routes_by_code, coherence_children = _build_send_plan_indices(successor_routes)
+        requests = {}
+        reply_inputs = set()
+        for route in routes_by_code.values():
+            completion = route.completion
+            if completion is None:
+                continue
+            if route.transfer_code == completion.request_code:
+                requests[completion.request_code] = completion
+            else:
+                reply_inputs.add(completion.request_code)
         return cls(
+            requests=MappingProxyType(requests),
+            reply_inputs=tuple(sorted(reply_inputs)),
             op_name=op_name,
             source_spmd_id=source_spmd_id,
             rank=rank,
@@ -599,10 +621,6 @@ def compile_send_plan(
         if context.effective_rank != group.logical_rank(rank):
             raise ValueError("sender logical rank disagrees with execution group")
     coherence_child_slots = _compile_coherence_child_slots(successor_contexts)
-    input_bindings = _index_input_bindings(
-        source_operator=source_operator,
-        incoming_dependencies=graph_view.incoming,
-    )
     output_names = tuple(source_operator.get_arguments(True, ArgumentType.DATA))
     output_uuids = source_operator.output_uuids
     if len(output_names) != len(output_uuids):
@@ -682,7 +700,6 @@ def compile_send_plan(
                         target_mesh=context.target_mesh,
                         output_uuids=output_uuids,
                         output_index_by_name=output_index_by_name,
-                        input_bindings=input_bindings,
                         effective_rank=context.effective_rank,
                         coherence_child_slots=coherence_child_slots,
                     )
@@ -833,42 +850,6 @@ def skipped_dependency_decisions(
     }
 
 
-type _InputBinding = tuple[CompiledDependency, CompiledTensorTransfer]
-
-
-def _index_input_bindings(
-    *,
-    source_operator: CompiledOperator,
-    incoming_dependencies: tuple[CompiledDependency, ...],
-) -> dict[str, _InputBinding]:
-    allowed_paths = {
-        f"{source_operator.key.op_id}.{name}"
-        for name in source_operator.get_arguments(False, ArgumentType.DATA)
-    }
-    bindings: dict[str, _InputBinding] = {}
-    codes: set[int] = set()
-    for dependency in incoming_dependencies:
-        if dependency.target_operator.key != source_operator.key:
-            continue
-        for transfer in dependency.transfers:
-            path = f"{source_operator.key.op_id}.{transfer.spec.target.name}"
-            if path not in allowed_paths:
-                raise ValueError(
-                    f"Input transfer path {path!r} is not an exact input path of "
-                    f"operator {source_operator.key.op_id!r}; expected one of "
-                    f"{sorted(allowed_paths)!r}."
-                )
-            if path in bindings:
-                raise ValueError(f"Duplicate input transfer path {path!r}.")
-            if transfer.transfer_code in codes:
-                raise ValueError(
-                    f"Duplicate input transfer code {transfer.transfer_code}."
-                )
-            bindings[path] = (dependency, transfer)
-            codes.add(transfer.transfer_code)
-    return bindings
-
-
 def _compile_tensor_route(
     *,
     dependency: CompiledDependency,
@@ -879,7 +860,6 @@ def _compile_tensor_route(
     target_mesh: DeviceMesh,
     output_uuids: tuple[int, ...],
     output_index_by_name: Mapping[str, int],
-    input_bindings: Mapping[str, _InputBinding],
     effective_rank: int,
     coherence_child_slots: Mapping[tuple[int, str, int], int],
 ) -> CompiledTensorRoute:
@@ -919,16 +899,19 @@ def _compile_tensor_route(
         if identity_target is not None:
             direct_targets = (identity_target,)
             direct_targets_require_source_layout = True
-    empty_targets = (
-        tuple((target_rank, 1) for target_rank in direct_targets)
-        if direct_targets is not None
-        else tuple(
-            (target_rank, len(source_spec.resolve_producers(target_spec, target_rank)))
-            for target_rank in source_spec.resolve_consumers(
-                target_spec, effective_rank
+    empty_targets = ()
+    if transfer.uses_receipt_routing:
+        if transfer.receipt_routing is None:
+            raise ValueError(
+                f"Receipt transfer {transfer.transfer_code} has no exact input binding"
             )
+    elif direct_targets is not None:
+        empty_targets = tuple((rank, 1) for rank in direct_targets)
+    else:
+        empty_targets = tuple(
+            (rank, len(source_spec.resolve_producers(target_spec, rank)))
+            for rank in source_spec.resolve_consumers(target_spec, effective_rank)
         )
-    )
     for target_rank, expected_count in empty_targets:
         if expected_count <= 0:
             raise ValueError(
@@ -937,11 +920,6 @@ def _compile_tensor_route(
                 f"successor={dependency.spec.target.spmd_id} "
                 f"transfer_code={transfer.transfer_code}."
             )
-    receipt_routing = _compile_receipt_routing(
-        transfer=transfer,
-        input_bindings=input_bindings,
-        target_rank_count=dependency.target_world_size,
-    )
     target_op = dependency.spec.target.op_id
     target_port = transfer.spec.target.name
     tensor_name = (
@@ -958,9 +936,10 @@ def _compile_tensor_route(
         target_port=target_port,
         source_spec=source_spec,
         target_spec=target_spec,
-        receipt_routing=receipt_routing,
+        receipt_routing=transfer.receipt_routing,
         tensor_name=tensor_name,
         empty_targets=empty_targets,
+        completion=transfer.completion,
         direct_targets=direct_targets,
         direct_targets_require_source_layout=direct_targets_require_source_layout,
         child_slots=tuple(
@@ -973,35 +952,6 @@ def _compile_tensor_route(
             ]
             for target_rank in range(dependency.target_world_size)
         ),
-    )
-
-
-def _compile_receipt_routing(
-    *,
-    transfer: CompiledTensorTransfer,
-    input_bindings: Mapping[str, _InputBinding],
-    target_rank_count: int,
-) -> CompiledReceiptRouting | None:
-    routing = transfer.source_sharding.routing
-    if not transfer.uses_receipt_routing:
-        return None
-    assert isinstance(routing, ReferentialRouting)
-    if routing.tuuid is None:
-        raise ValueError(
-            f"Transfer code {transfer.transfer_code} has unresolved referential "
-            f"routing path {routing.path!r}."
-        )
-    try:
-        _, input_transfer = input_bindings[routing.path]
-    except KeyError as exc:
-        raise ValueError(
-            f"Transfer code {transfer.transfer_code} referential routing path "
-            f"{routing.path!r} has no exact input binding."
-        ) from exc
-    return CompiledReceiptRouting(
-        input_transfer_code=input_transfer.transfer_code,
-        reference_path=routing.path,
-        rank_count=target_rank_count,
     )
 
 
@@ -1036,6 +986,7 @@ def build_step_frame_groups(
     compiled_plan: CompiledSendPlan,
     flat_results: list[Any],
     step_transfer_cache: Mapping[int, Any],
+    peer_targets: StepPeerTargets = None,
     exec_step: int,
     dependency_decisions: DependencyDecisions = None,
     profiler_recorder: TraceRecorder | None = None,
@@ -1055,6 +1006,7 @@ def build_step_frame_groups(
                 )
             )
         batches = build_successor_batches(
+            peer_targets=peer_targets,
             compiled_plan=compiled_plan,
             flat_results=flat_results,
             context=context,
@@ -1078,7 +1030,13 @@ def build_step_frame_groups(
                 list[tuple[int, TransportTensor, SelectedRoutingSource]],
             ],
         ) -> None:
-            for (source_spec, target_spec, _, direct_targets), batch in batches.items():
+            for (
+                source_spec,
+                target_spec,
+                _,
+                direct_targets,
+                receipt_targets,
+            ), batch in batches.items():
                 batch_transfer_codes = [item[0] for item in batch]
                 batch_transport_tensors = [item[1] for item in batch]
                 routing_source = batch[0][2]
@@ -1105,6 +1063,11 @@ def build_step_frame_groups(
                     transfer_codes=batch_transfer_codes,
                     transfer_code_to_name=compiled_plan.transfer_code_to_name,
                     direct_targets=direct_targets,
+                    receipt_targets=receipt_targets,
+                    requires_reply=bool(compiled_plan.requests)
+                    and not compiled_plan.requests.keys().isdisjoint(
+                        batch_transfer_codes
+                    ),
                 )
 
         if profiler_recorder is None:
@@ -1143,6 +1106,7 @@ def build_completed_without_tensor_step_frame_groups(
     *,
     compiled_plan: CompiledSendPlan,
     empty_values: Any,
+    peer_targets: StepPeerTargets = None,
     exec_step: int,
     dependency_decisions: DependencyDecisions = None,
 ) -> list[StepFrameGroup]:
@@ -1166,17 +1130,21 @@ def build_completed_without_tensor_step_frame_groups(
                 is DependencyDecision.SKIP
             ):
                 continue
-            for target_rank, expected_count in route.empty_targets:
+            instance = _output_coherence_instance(
+                compiled_plan, route.logical_tuuid, exec_step
+            )
+            targets = (
+                ((compiled_plan.rank, 1),)
+                if context.local_only
+                else route.completed_targets(peer_targets)
+            )
+            for target_rank, expected_count in targets:
                 distributor.plan_completed_without_tensor(
                     target_rank=target_rank,
                     expected_count=expected_count,
                     transfer_code=route.transfer_code,
                     payload=empty_values,
-                    coherence_instance=_output_coherence_instance(
-                        compiled_plan,
-                        route.logical_tuuid,
-                        exec_step,
-                    ),
+                    coherence_instance=instance,
                 )
         for frame_arg in distributor.build_transport_frame_args(
             step=exec_step,
@@ -1340,6 +1308,7 @@ def build_successor_batches(
     flat_results: list[Any],
     context: CompiledSuccessorRoute,
     step_transfer_cache: Mapping[int, Any],
+    peer_targets: StepPeerTargets = None,
     exec_step: int,
     wrapped_results: dict[int, TransportTensor],
     dependency_decisions: DependencyDecisions,
@@ -1384,6 +1353,7 @@ def build_successor_batches(
                 route.target_spec,
                 routing_source.batch_key,
                 route.effective_direct_targets(routing_source),
+                route.receipt_targets(peer_targets),
             )
         ].append((route.transfer_code, leaf_tensor, routing_source))
     return batches

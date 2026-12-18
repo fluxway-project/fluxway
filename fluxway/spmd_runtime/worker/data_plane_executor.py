@@ -16,14 +16,17 @@ from fluxway.spmd_runtime.worker.data_plane import (
     CompiledSendPlan,
     DependencyDecisions,
     StepFrameGroup,
+    StepPeerTargets,
     build_dependency_decision_only_frame_groups,
     build_completed_without_tensor_step_frame_groups,
     build_step_frame_groups,
 )
-from fluxway.transport.communication import TransportBatchPlan, TransportFrameBatch
+from fluxway.spmd_runtime.worker.receipt import ReplyBinding, prepare_frame_batches
+from fluxway.transport.communication import TransportFrameBatch
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.spmd_runtime.worker.runtime import ScheduleKey
 
+BindReply = Callable[[int, ReplyBinding], None]
 SubmitDelivery = Callable[[Awaitable[Any]], Awaitable[asyncio.Task[Any]]]
 BatchEnqueue = Callable[[TransportFrameBatch], Awaitable[Any]]
 BatchSubmit = Callable[
@@ -253,6 +256,7 @@ async def _build_and_send_frame_groups(
     profiler_recorder: TraceRecorder | None = None,
     delivery_schedule_key: ScheduleKey,
     measure_bytes: bool = False,
+    bind_reply: BindReply | None = None,
 ) -> list[asyncio.Task[Any]]:
     if len(successor_handlers) != len(compiled_plan.successor_routes):
         raise ValueError(
@@ -277,10 +281,12 @@ async def _build_and_send_frame_groups(
 
     prepared: dict[int, tuple[tuple[TransportFrameEnvelope, ...], int]] = {}
 
-    def build_and_fence() -> tuple[list[TransportFrameBatch], int]:
+    def build_and_fence() -> tuple[
+        list[TransportFrameBatch], int, tuple[ReplyBinding, ...]
+    ]:
         groups = build_frame_groups_sync()
-        batches = TransportBatchPlan.from_frame_groups(groups).batches(
-            batch_max_frames=batch_max_frames,
+        batches, bindings = prepare_frame_batches(
+            compiled_plan, groups, batch_max_frames=batch_max_frames
         )
         for batch in batches:
             envelopes = []
@@ -296,9 +302,14 @@ async def _build_and_send_frame_groups(
                     )
                 )
             prepared[id(batch)] = tuple(envelopes), size
-        return batches, len(groups)
+        return batches, len(groups), bindings
 
-    batches, frame_count = await asyncio.to_thread(build_and_fence)
+    batches, frame_count, bindings = await asyncio.to_thread(build_and_fence)
+    if bindings:
+        if bind_reply is None:
+            raise ValueError("symmetric requests require a reply barrier")
+        for binding in bindings:
+            bind_reply(exec_step, binding)
     if not batches:
         return []
 
@@ -503,7 +514,13 @@ async def _send_transport_frame_batch_profiled(
 
 
 class BatchingDataPlaneExecutor:
-    def __init__(self, *, monitor_accumulator: Any | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        monitor_accumulator: Any | None = None,
+        bind_reply: BindReply | None = None,
+    ) -> None:
+        self._bind_reply = bind_reply
         self._queues: dict[tuple[str, int, str, int, str, int], _TargetBatchQueue] = {}
         self._monitor_accumulator = monitor_accumulator
 
@@ -519,6 +536,7 @@ class BatchingDataPlaneExecutor:
         compiled_plan: CompiledSendPlan,
         flat_results: list[Any],
         step_transfer_cache: dict[int, Any],
+        peer_targets: StepPeerTargets = None,
         exec_step: int,
         successor_handlers: tuple[dict[int, Any], ...],
         source_spmd_id: str,
@@ -535,6 +553,7 @@ class BatchingDataPlaneExecutor:
                 compiled_plan=compiled_plan,
                 flat_results=flat_results,
                 step_transfer_cache=step_transfer_cache,
+                peer_targets=peer_targets,
                 exec_step=exec_step,
                 dependency_decisions=dependency_decisions,
                 profiler_recorder=recorder,
@@ -559,6 +578,7 @@ class BatchingDataPlaneExecutor:
         *,
         compiled_plan: CompiledSendPlan,
         empty_values: Any,
+        peer_targets: StepPeerTargets = None,
         exec_step: int,
         successor_handlers: tuple[dict[int, Any], ...],
         source_spmd_id: str,
@@ -574,6 +594,7 @@ class BatchingDataPlaneExecutor:
             return build_completed_without_tensor_step_frame_groups(
                 compiled_plan=compiled_plan,
                 empty_values=empty_values,
+                peer_targets=peer_targets,
                 exec_step=exec_step,
                 dependency_decisions=dependency_decisions,
             )
@@ -657,6 +678,7 @@ class BatchingDataPlaneExecutor:
             batch_max_frames=batch_max_frames,
             submit_delivery=submit_delivery,
             measure_bytes=self._monitor_accumulator is not None,
+            bind_reply=self._bind_reply,
             batch_delivery_factory=lambda **kwargs: self._enqueue_batch_delivery(
                 batch_max_frames=batch_max_frames,
                 batch_flush_us=batch_flush_us,

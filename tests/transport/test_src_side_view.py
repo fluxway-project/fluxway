@@ -1,14 +1,4 @@
-"""Unit tests for the ``SrcSideView`` derivation (Patch K-1).
-
-``derive_src_side_view`` is a pure function consumed by the L1 transport
-layer to seal the src-side reasoning that used to leak into the call
-stack. These tests pin its three structural responsibilities:
-
-  F: per-routed-dim LOCAL ``IndicesSpec`` derivation (multi-axis).
-  G: ``is_sender_active`` owner-gating on src-replicated mesh axes.
-  J: ``expected_senders_per_dst`` static feasibility (None for data-driven
-     routing, concrete tuple for static Chunk/Cyclic).
-"""
+"""Source geometry, replica ownership and per-target sender counts."""
 
 import pytest
 
@@ -248,15 +238,6 @@ def test_view_rejects_non_indicesspec_value():
         )
 
 
-# ------------------------------------------------------------------
-# K-5/K-7: distributor-level integration of SrcSideView (last_src_view
-# and expected_n_for_dst). These verify that ``derive_src_side_view`` is
-# wired through ``_plan_single_tensor_group`` and that upper layers can
-# discover the per-dst expected sender count without re-implementing the
-# derivation.
-# ------------------------------------------------------------------
-
-
 def _build_chunked_tensor(local_shape, global_shape):
     jnp = pytest.importorskip("jax.numpy")
     from fluxway.common.tensor.transport_tensor import TransportTensor
@@ -335,12 +316,11 @@ def test_distributor_expected_n_for_dst_static_chunk():
         transfer_codes=2,
     )
 
-    src_world = src_mesh.size
     for d in range(dst_mesh.size):
-        assert dist.expected_n_for_dst(d, src_world) == 1
+        assert dist.expected_n_for_dst(d) == 1
 
 
-def test_distributor_expected_n_for_dst_data_driven_falls_back():
+def test_distributor_hash_requests_expect_all_senders():
     """Hash routing -> expected_senders_per_dst is None -> always-full SPMD.
 
     The helper must return ``src_world_size`` so the receiver schedules
@@ -380,15 +360,44 @@ def test_distributor_expected_n_for_dst_data_driven_falls_back():
 
     src_world = src_mesh.size
     for d in range(dst_mesh.size):
-        assert dist.expected_n_for_dst(d, src_world) == src_world
+        assert dist.expected_n_for_dst(d) == src_world
 
 
 def test_distributor_expected_n_for_dst_no_plan_yet():
-    """Before any plan: helper returns the always-full fallback."""
     from fluxway.transport.communication import AsyncDataDistributor
 
     dist = AsyncDataDistributor(local_rank=0)
-    assert dist.last_src_view is None
-    # Any positive src_world_size must be returned verbatim.
-    assert dist.expected_n_for_dst(0, 4) == 4
-    assert dist.expected_n_for_dst(3, 4) == 4
+    with pytest.raises(ValueError, match="no transfer planned"):
+        dist.expected_n_for_dst(0)
+
+
+def test_empty_physical_target_gets_one_schema_even_with_replicas():
+    from fluxway.transport.communication import AsyncDataDistributor
+
+    src = ShardingSpec.chunk(P("x")).bind(DeviceMesh(("x",), (2,)))
+    dst = ShardingSpec.chunk(P("x")).bind(DeviceMesh(("x", "replica"), (2, 2)))
+    received = []
+    for rank in range(2):
+        data = _build_chunked_tensor((1 - rank, 4), (1, 4))
+        dist = AsyncDataDistributor(local_rank=rank)
+        dist.plan_and_shard(
+            data,
+            src,
+            dst,
+            routing_source=select_routing_source(
+                tensor=data, source=src, target=dst, mode=TransportRoutingMode.ALGEBRAIC
+            ),
+            transfer_codes=1,
+        )
+        for target, _, segments in dist.build_transport_frame_args(
+            step=0, sender_spmd_code=1, sender_rank=rank, sender_world_size=2
+        ):
+            received.append((target, segments[0].shape))
+    assert sorted(received) == [(0, (1, 4)), (1, (1, 4)), (2, (0, 4)), (3, (0, 4))]
+
+
+@pytest.mark.parametrize("shape", [(), (None,), (-1,)])
+def test_static_routing_requires_known_extents(shape):
+    layout = ShardingSpec.chunk(P("x")).bind(DeviceMesh(("x",), (3,)))
+    with pytest.raises(ValueError, match="dimension 0"):
+        derive_src_side_view(layout, 0, layout, shape)

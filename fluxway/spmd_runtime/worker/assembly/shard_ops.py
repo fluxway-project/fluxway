@@ -38,13 +38,6 @@ class AssemblyMetadataConsensus:
     source_arrivals: dict[tuple[str, int], dict[str, Any]]
 
 
-def normalize_routing_dim(target_layout: PhysicalLayout) -> int:
-    routing_dim = target_layout.routing_dim
-    if isinstance(routing_dim, list | tuple):
-        return routing_dim[0]
-    return routing_dim
-
-
 def normalize_global_shape(raw_shape: Any) -> tuple[int, ...] | None:
     if raw_shape is None:
         return None
@@ -532,7 +525,6 @@ __all__ = [
     "merge_nested_splits",
     "normalize_and_cat_shards",
     "normalize_global_shape",
-    "normalize_routing_dim",
     "require_shard_key",
     "routing_entity_count",
     "slice_leading_valid",

@@ -29,6 +29,7 @@ from fluxway.rpc.transports.ray.rdt.config import (
     RayRdtConfig,
     get_rdt_backend_capabilities,
     validate_one_sided_rdt_backend,
+    validate_rdt_runtime,
 )
 
 
@@ -42,7 +43,14 @@ class RayRdtServerEndpoint(RayRpcServerEndpoint):
         worker_ctx: WorkerTransportContext,
         config: RayRdtConfig,
     ) -> None:
-        normalized = validate_one_sided_rdt_backend(config.rdt_backend)
+        try:
+            normalized = validate_one_sided_rdt_backend(config.rdt_backend)
+        except (RuntimeError, ValueError) as exc:
+            exc.add_note(
+                f"Ray RDT receiver spmd_id={worker_ctx.spmd_id!r}, "
+                f"rank={worker_ctx.rank}, backend={config.rdt_backend!r}."
+            )
+            raise
         super().__init__(
             "ray_rdt",
             worker_ctx,
@@ -62,6 +70,13 @@ class RayRdtServerEndpoint(RayRpcServerEndpoint):
         ],
         on_control: Callable[[str, int, list[str], list[Any]], Awaitable[Any]],
     ) -> None:
+        await validate_rdt_runtime(
+            self._normalized_backend,
+            endpoint=(
+                f"on receiver spmd_id={self._worker_ctx.spmd_id!r}, "
+                f"rank={self._worker_ctx.rank}"
+            ),
+        )
         await super().start(on_raw_frames=on_raw_frames, on_control=on_control)
         pool_bytes = self._config.register_memory_pool_bytes
         if not pool_bytes:
@@ -92,7 +107,7 @@ class RayRdtServerEndpoint(RayRpcServerEndpoint):
 class RayRdtDataPlane(RayRpcDataPlane):
     """Community One-Sided Ray Direct Transport DataPlaneCallable."""
 
-    __slots__ = ("_rdt_config", "_rdt_codec", "preserve_host_payloads")
+    __slots__ = ("_rdt_codec", "preserve_host_payloads")
 
     @classmethod
     def from_config(
@@ -134,8 +149,7 @@ class RayRdtDataPlane(RayRpcDataPlane):
         *,
         config: RayRdtConfig | None = None,
     ) -> None:
-        self._rdt_config = config if config is not None else RayRdtConfig()
-        self._rdt_codec = RayRdtCodec(self._rdt_config)
+        self._rdt_codec = RayRdtCodec(config if config is not None else RayRdtConfig())
         self.preserve_host_payloads = get_rdt_backend_capabilities(
             self._rdt_codec.backend
         ).preserve_host_payloads
@@ -143,10 +157,14 @@ class RayRdtDataPlane(RayRpcDataPlane):
             handle, sender_spmd_code=sender_spmd_code, codec=self._rdt_codec
         )
 
+    @property
+    def backend(self) -> str:
+        return self._rdt_codec.backend
+
     def __repr__(self) -> str:
         return (
             f"RayRdtDataPlane(handle={self._handle}, "
-            f"backend={self._rdt_codec.backend}, min_bytes={self._rdt_codec.min_bytes})"
+            f"backend={self.backend}, min_bytes={self._rdt_codec.min_bytes})"
         )
 
 
@@ -196,20 +214,25 @@ class RayRdtTransportPlugin(DataPlaneTransportPlugin):
             raise TypeError(
                 f"RayRdtTransportPlugin requires RayRdtConfig, got {type(config).__name__}."
             )
+        link = RayRdtDataPlane(
+            peer.control_handle,
+            sender_spmd_code=sender_spmd_code,
+            config=config,
+        )
+        local_backend = link.backend
         peer_backend = peer.endpoint_meta.get("rdt_backend")
         if peer_backend is not None:
-            local_backend = validate_one_sided_rdt_backend(config.rdt_backend)
             normalized_peer = validate_one_sided_rdt_backend(str(peer_backend))
             if normalized_peer != local_backend:
                 raise ValueError(
                     f"Ray RDT backend mismatch: local={local_backend!r} vs "
                     f"peer(spmd_id={peer.spmd_id!r}, rank={peer.rank})={normalized_peer!r}."
                 )
-        return RayRdtDataPlane(
-            peer.control_handle,
-            sender_spmd_code=sender_spmd_code,
-            config=config,
+        await validate_rdt_runtime(
+            local_backend,
+            endpoint=f"on sender to peer spmd_id={peer.spmd_id!r}, rank={peer.rank}",
         )
+        return link
 
 
 __all__ = [

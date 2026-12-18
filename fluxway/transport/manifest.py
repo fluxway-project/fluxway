@@ -7,7 +7,7 @@ from enum import IntEnum
 import math
 import struct
 from typing import Any, cast
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 
 import numpy as np
 
@@ -56,11 +56,6 @@ class PayloadRole(IntEnum):
     ORIGIN = 2
 
 
-class SenderEmissionMode(IntEnum):
-    STATIC_PRODUCERS_ONLY = 0
-    ALL_EXPECTED_SENDERS = 1
-
-
 class FrameFlag(IntEnum):
     TENSOR_TRANSFER = 0
     ORDERING_COMPLETION = 1
@@ -96,54 +91,57 @@ PAYLOAD_SHAPE_BEGIN = 3
 PAYLOAD_SHAPE_COUNT = 4
 PAYLOAD_VALID_COUNT = 5
 PAYLOAD_SEGMENT_ARG_INDEX = 6
-PAYLOAD_FLAGS = 7
+PAYLOAD_REPLY_COUNT = 7
 PAYLOAD_WIDTH = 8
 
 COMPACT_PARAM_COUNT = 4
 
 
 @dataclass(frozen=True, slots=True)
-class TransportPlanManifest:
-    expected_senders_per_dst: tuple[int, ...]
-    sender_has_data_per_dst: tuple[bool, ...]
-    emission_mode: SenderEmissionMode
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.expected_senders_per_dst, tuple):
-            raise TypeError("expected_senders_per_dst must be a tuple")
-        if not isinstance(self.sender_has_data_per_dst, tuple):
-            raise TypeError("sender_has_data_per_dst must be a tuple")
-        if len(self.expected_senders_per_dst) != len(self.sender_has_data_per_dst):
-            raise ValueError(
-                "TransportPlanManifest expected_senders_per_dst and "
-                "sender_has_data_per_dst must have the same length."
-            )
-        for value in self.expected_senders_per_dst:
-            _as_i32(value, "expected_senders_per_dst entry")
-        if not isinstance(self.emission_mode, SenderEmissionMode):
-            raise TypeError("emission_mode must be a SenderEmissionMode")
+class UniformFanIn:
+    sender_count: int
+    target_count: int
 
     @property
-    def target_world_size(self) -> int:
-        return len(self.expected_senders_per_dst)
+    def destinations(self) -> range:
+        return range(self.target_count)
 
     def expected_count_for(self, dst_rank: int) -> int:
-        if dst_rank < 0 or dst_rank >= self.target_world_size:
+        if dst_rank not in self.destinations:
             raise IndexError(
-                f"dst_rank={dst_rank} is outside manifest target world size {self.target_world_size}."
+                f"target rank {dst_rank} outside {self.target_count} destinations"
             )
-        return self.expected_senders_per_dst[dst_rank]
+        return self.sender_count
 
-    def should_emit_to(self, dst_rank: int) -> bool:
-        if dst_rank < 0 or dst_rank >= self.target_world_size:
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ReceiptTargets:
+    counts: Mapping[int, int]
+    requesters: frozenset[int]
+
+    @property
+    def destinations(self) -> Iterable[int]:
+        return self.counts
+
+    def expected_count_for(self, dst_rank: int) -> int:
+        return self.counts[dst_rank]
+
+    def validate_counts(self, counts: np.ndarray) -> None:
+        if not self.requesters.issuperset(counts.nonzero()[0]):
+            raise ValueError("receipt targets a rank outside the original request")
+
+
+@dataclass(frozen=True, slots=True)
+class StaticTargets:
+    counts: tuple[int, ...]
+    destinations: tuple[int, ...]
+
+    def expected_count_for(self, dst_rank: int) -> int:
+        if not 0 <= dst_rank < len(self.counts):
             raise IndexError(
-                f"dst_rank={dst_rank} is outside manifest target world size {self.target_world_size}."
+                f"target rank {dst_rank} outside {len(self.counts)} destinations"
             )
-        if self.expected_senders_per_dst[dst_rank] <= 0:
-            return False
-        if self.emission_mode is SenderEmissionMode.ALL_EXPECTED_SENDERS:
-            return True
-        return self.sender_has_data_per_dst[dst_rank]
+        return self.counts[dst_rank]
 
 
 def _as_integral(value: int, field: str) -> int:

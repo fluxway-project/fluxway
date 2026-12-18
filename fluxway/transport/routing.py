@@ -35,10 +35,11 @@ class SelectedRoutingSource:
     kind: RoutingSourceKind
     value: Any | None
     entity_count: int
+    extents: tuple[int, ...] = ()
 
     @property
     def batch_key(self) -> Hashable:
-        identity = (self.kind, self.entity_count)
+        identity = (self.kind, self.entity_count, self.extents)
         if self.value is None:
             return identity
         if self.kind is RoutingSourceKind.RECEIPT:
@@ -55,6 +56,18 @@ class SelectedRoutingSource:
                     int(receipt.sender_rank_tags),
                 )
         return (*identity, id(self.value))
+
+
+def routing_extents(
+    target: PhysicalLayout, shape: tuple[int | None, ...]
+) -> tuple[int, ...]:
+    extents = []
+    for dim in target.partitions:
+        extent = shape[dim] if dim < len(shape) else None
+        if extent is None or extent < 0:
+            raise ValueError(f"routing requires a known extent for dimension {dim}")
+        extents.append(extent)
+    return tuple(extents)
 
 
 def select_routing_source(
@@ -107,14 +120,25 @@ def select_routing_source(
         target_is_content_addressable=target_is_content_addressable,
         target_is_partitioned=target_is_partitioned,
     )
+    extents = ()
+    if target is not None and (
+        target_is_partitioned or (source is not None and source.mesh.size > 1)
+    ):
+        shape = tensor.global_shape
+        if shape is None and source is not None and source.mesh.size == 1:
+            shape = tensor.logical_shape
+        if shape:
+            extents = routing_extents(target, shape)
     if source_indices is not None:
         kind = (
             RoutingSourceKind.ORIGIN_INDICES
             if source_name == "origin_indices"
             else RoutingSourceKind.ROUTING_INDICES
         )
-        return SelectedRoutingSource(kind, source_indices, entity_count)
-    return SelectedRoutingSource(RoutingSourceKind.SOURCE_LAYOUT, None, entity_count)
+        return SelectedRoutingSource(kind, source_indices, entity_count, extents)
+    return SelectedRoutingSource(
+        RoutingSourceKind.SOURCE_LAYOUT, None, entity_count, extents
+    )
 
 
 def receipt_destination_assignment(

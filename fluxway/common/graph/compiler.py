@@ -16,6 +16,7 @@ from fluxway.common.core.frozen_mapping import freeze_mapping
 from fluxway.common.graph.canonical_lanes import (
     apply_canonical_lane_presets,
 )
+from fluxway.common.graph.receipt_completion import bind_receipt_completions
 from fluxway.common.graph.diagnostics import diagnose_compiled_spmds
 from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.graph.ir import (
@@ -1016,7 +1017,7 @@ def _compile_dependencies(
                 target_mesh=target_spmd.mesh,
             )
         )
-    return tuple(compiled)
+    return bind_receipt_completions(compiled)
 
 
 def _compile_transfer(

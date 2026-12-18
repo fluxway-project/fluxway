@@ -136,6 +136,22 @@ target "dev" {
   tags = ["${IMAGE_PREFIX}:dev-${TAG}"]
 }
 
+target "_sparse" {
+  args = {
+    SPARSE_EMBEDDING_TAG       = SPARSE_EMBEDDING_TAG
+    SPARSE_EMBEDDING_WHEEL_URL = SPARSE_EMBEDDING_WHEEL_URL
+  }
+}
+
+target "ci" {
+  inherits = ["dev", "_sparse"]
+  target   = "ci"
+  args = {
+    INSTALL_PERFETTO_CLI = "false"
+  }
+  tags = ["${IMAGE_PREFIX}:ci-${TAG}"]
+}
+
 target "jax" {
   inherits   = ["_oci-metadata"]
   context    = "."
@@ -159,14 +175,10 @@ target "torch" {
 }
 
 target "recommendation" {
-  inherits   = ["_oci-metadata"]
+  inherits   = ["_oci-metadata", "_sparse"]
   context    = "."
   dockerfile = "docker/Dockerfile.recommendation"
   target     = "recommendation"
-  args = {
-    SPARSE_EMBEDDING_TAG       = SPARSE_EMBEDDING_TAG
-    SPARSE_EMBEDDING_WHEEL_URL = SPARSE_EMBEDDING_WHEEL_URL
-  }
   contexts = {
     fluxway-jax-deps = "target:jax-deps"
   }

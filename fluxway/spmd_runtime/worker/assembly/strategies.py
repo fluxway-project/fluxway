@@ -19,6 +19,7 @@ from fluxway.common.tensor.dlpack import device_str_of
 from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.tensor.execution import compile
 from fluxway.common.tensor.index_descriptor import ContinuousIndex
+from fluxway.common.tensor.ragged import ragged_level_count
 from fluxway.common.tensor.sharding import PhysicalLayout
 from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.profiler.recorder import (
@@ -502,6 +503,16 @@ def assemble_routing_miss_tensor(
             f"transfer_code={transfer_code} {tensor_identity} "
             f"step={step}; got {len(value_schema)}."
         )
+    lengths = [
+        entry
+        for entry in first_schema
+        if int(entry["role"]) == int(PayloadRole.RAGGED_LENGTHS)
+    ]
+    if any(
+        ragged_level_count(int(meta["meta_state"])) != len(lengths)
+        for meta in routing_miss_arrivals.values()
+    ):
+        raise ValueError(f"routing-miss ragged schema mismatch for {tensor_identity}")
     shape = list(value_schema[0]["shape"])
     if not shape:
         shape = [0]
@@ -534,6 +545,10 @@ def assemble_routing_miss_tensor(
     )
     return TransportTensor(
         values,
+        nested_splits=[
+            backend.zeros((1,), dtype=backend.resolve_dtype(entry["dtype"]))
+            for entry in lengths
+        ],
         global_shape=consensus.global_shape,
         receipt=receipt,
     )
@@ -561,6 +576,24 @@ def assemble_static_to_static(
         shards=shards,
         arrivals=arrivals,
     )
+
+    if (
+        not shards
+        and arrivals
+        and consensus.global_shape
+        and input_layout.shard_extent(
+            worker_rank, input_layout.primary_routing_dim, consensus.global_shape
+        )
+        == 0
+    ):
+        return assemble_routing_miss_tensor(
+            op_name=op_name,
+            transfer_code=transfer_code,
+            step=step,
+            arrivals=arrivals,
+            assemble_plan=assemble_plan,
+            consensus=consensus,
+        )
 
     is_non_canonical_or_receipt = assemble_plan.transfer.uses_receipt_routing or any(
         TensorEntryKind(int(meta["tensor_kind"])) is TensorEntryKind.ROUTING_MISS
@@ -1287,6 +1320,15 @@ def assemble_tensor_sync(
             worker_rank=worker_rank,
             step=step,
             shards=shards,
+        )
+
+    if not shards and arrivals and assemble_plan.transfer.uses_receipt_routing:
+        return assemble_routing_miss_tensor(
+            op_name=op_name,
+            transfer_code=transfer_code,
+            step=step,
+            arrivals=arrivals,
+            assemble_plan=assemble_plan,
         )
 
     if assemble_plan.assembles_to_dynamic:
