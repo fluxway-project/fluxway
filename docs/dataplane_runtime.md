@@ -565,7 +565,12 @@ flowchart TD
   qualifying tensors in a coalesced frame batch into one
   `ray.put(..., _tensor_transport=...)` referenced by `RayRdtSegmentSlice`,
   requires one-sided backends (such as `nixl` or `cuda_ipc`), fails fast on
-  collective backends or non-contiguous tensors, supports NIXL
+  collective backends or non-contiguous tensors, and checks backend runtime
+  availability on the receiver at endpoint startup and on the sender at peer
+  connection. NIXL initializes its Ray transport agent, and CUDA IPC requires
+  a Ray-assigned CUDA device. Unavailable backends fail topology registration.
+  Select `transport_type="ray"` to use Ray Actor RPC with the Plasma object
+  store. For NIXL, the RDT plugin supports
   `set_target_for_ref` direct placement with strong pinning governed by the
   `RdtBackendCapabilities` registry in `fluxway/rpc/transports/ray/rdt/config.py`
   (exposing stream-binding and memory-pool hooks offloaded off the event loop, with

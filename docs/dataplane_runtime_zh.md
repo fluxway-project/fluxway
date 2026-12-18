@@ -466,7 +466,9 @@ flowchart TD
   `DataPlaneRegistry.register_lazy_plugin` 按需延迟加载，未启用时零 RDT 模块导入与运行时开销。图边插件与
   `RayActorDataPlane` 共享 `RayRpcDataPlane`（`fluxway/rpc/transports/ray/base.py`），将整批合格张量打包进单次
   `ray.put(..., _tensor_transport=...)` 的共享 `RayRdtSegmentSlice`，仅允许单边后端（如 `nixl`、`cuda_ipc`），
-  对集合后端与非连续张量立即抛错；对 NIXL 支持带强引用锚定的 `set_target_for_ref` 直接落地，后端能力由
+  对集合后端与非连续张量立即抛错。接收端启动时与发送端建链时都会检查后端运行时。NIXL 初始化 Ray 的传输 agent，
+  CUDA IPC 要求 Ray 分配可用的 CUDA 设备。后端不可用时拓扑注册失败。使用普通 Ray Actor RPC 和 Plasma 对象存储时，
+  请指定 `transport_type="ray"`。NIXL 支持带强引用锚定的 `set_target_for_ref` 直接落地，后端能力由
   `fluxway/rpc/transports/ray/rdt/config.py` 的 `RdtBackendCapabilities` 注册表统一描述（提供流绑定与工作线程卸载的内存池注册钩子，接收失败时通过 `TargetPlacementProvider.release_reservations` 事务性回滚预留），只要 RPC 已提交即通过独立有界线程池上的
   `ProducerRetentionGuard` 确认发送端释放（提交后取消同样保障 RDMA 显存安全且不遮蔽原始异常）。
   `dataplane.py` 与 `bridge.py` 共用 `codec.py` 中基于 `dlpack.torch_cpu_tensor_to_numpy_zerocopy` 的

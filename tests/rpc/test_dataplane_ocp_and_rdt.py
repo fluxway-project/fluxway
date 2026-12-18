@@ -8,7 +8,9 @@ from enum import IntEnum
 import gc
 import subprocess
 import sys
+from threading import get_ident
 from typing import Any, cast
+from unittest.mock import AsyncMock, Mock
 import weakref
 
 import numpy as np
@@ -23,6 +25,7 @@ from fluxway.rpc.contracts import (
     DataPlaneCallable,
     DeferredPayloadHandle,
     PayloadDeviceClass,
+    PeerEndpointDescriptor,
     ReceiverIngressCompletion,
     TransportFrameEnvelope,
     TransportTelemetryAdapter,
@@ -638,6 +641,74 @@ def test_ray_rdt_strict_fail_fast_no_fallback():
         )
         with pytest.raises(RuntimeError, match="Ray to be initialized"):
             codec.encode_batch((env,), sender_events=())
+
+
+@pytest.mark.asyncio
+async def test_ray_rdt_topology_validates_runtime_on_both_ends(monkeypatch):
+    pytest.importorskip("torch")
+    from fluxway.rpc.transports.ray.rdt import config as rdt_config
+    from fluxway.rpc.transports.ray.rdt.dataplane import RayRdtDataPlane
+
+    monkeypatch.setattr(rdt_config, "_VALIDATED_RDT_RUNTIMES", {})
+    manager = rdt_config.import_rdt_util().get_tensor_transport_manager("NIXL")
+    failure = ModuleNotFoundError("No module named 'nixl'", name="nixl")
+    initialize = Mock(side_effect=failure)
+    monkeypatch.setattr(manager, "get_nixl_agent", initialize)
+
+    config = RayRdtConfig()
+    endpoint = DataPlaneRegistry.create_server_endpoint(
+        "ray_rdt", WorkerTransportContext("receiver", 2, 0, "cpu"), config
+    )
+    peer = PeerEndpointDescriptor(
+        "ray_rdt", "receiver", 2, object(), endpoint_meta={"rdt_backend": "NIXL"}
+    )
+    callbacks = {"on_raw_frames": AsyncMock(), "on_control": AsyncMock()}
+
+    with pytest.raises(RuntimeError, match=r"NIXL.*receiver.*rank=2") as receive:
+        await endpoint.start(**callbacks)
+    assert receive.value.__cause__ is failure
+
+    with pytest.raises(RuntimeError, match=r"NIXL.*sender to peer.*rank=2") as send:
+        await DataPlaneRegistry.connect_peer(
+            None, peer, sender_spmd_code=1, config=config
+        )
+    assert send.value.__cause__ is failure
+    assert initialize.call_count == 2
+
+    probe_threads = []
+    monkeypatch.setattr(
+        manager, "get_nixl_agent", lambda: probe_threads.append(get_ident())
+    )
+    links = await asyncio.gather(
+        *(
+            DataPlaneRegistry.connect_peer(
+                None, peer, sender_spmd_code=code, config=config
+            )
+            for code in range(8)
+        )
+    )
+    await endpoint.start(**callbacks)
+    for link in links:
+        assert isinstance(link, RayRdtDataPlane)
+        assert link.backend == "NIXL"
+    assert len(probe_threads) == 1
+    assert probe_threads[0] != get_ident()
+
+
+@pytest.mark.asyncio
+async def test_ray_rdt_cuda_ipc_requires_a_ray_gpu(monkeypatch):
+    pytest.importorskip("torch")
+    monkeypatch.setattr(ray, "is_initialized", lambda: True)
+    monkeypatch.setattr(ray, "get_gpu_ids", list)
+    endpoint = DataPlaneRegistry.create_server_endpoint(
+        "ray_rdt",
+        WorkerTransportContext("receiver", 0, 0, "cpu"),
+        RayRdtConfig(rdt_backend="cuda_ipc"),
+    )
+
+    with pytest.raises(RuntimeError, match="CUDA_IPC.*receiver") as error:
+        await endpoint.start(on_raw_frames=AsyncMock(), on_control=AsyncMock())
+    assert "requires a CUDA device assigned by Ray" in str(error.value.__cause__)
 
 
 def test_unified_resolver_batches_plasma_and_rdt_in_single_get():

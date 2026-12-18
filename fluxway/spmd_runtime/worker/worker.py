@@ -1442,6 +1442,11 @@ class SPMDWorker:
                 raise
             except BaseException as exc:
                 peer_links.pop(link_key, None)
+                exc.add_note(
+                    f"Data-plane sender spmd_id={self.spmd_id!r}, rank={self.rank} "
+                    f"connecting to spmd_id={peer_id!r}, rank={peer_rank} "
+                    f"with transport={desc.transport_type!r}."
+                )
                 if not fut.done():
                     fut.set_exception(exc)
                 raise
