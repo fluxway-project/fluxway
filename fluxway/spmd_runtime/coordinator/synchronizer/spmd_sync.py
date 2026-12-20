@@ -558,13 +558,13 @@ class SPMDSynchronizer:
 
     def block_all_ops(self) -> None:
         with self._lock:
-            ops = list(self._spmd_completed_count.keys())
+            ops = sorted(self._expected_ops | set(self._spmd_completed_count.keys()))
         for op_name in ops:
             self.block_spmd_op(op_name)
 
     def unblock_all_ops(self) -> None:
         with self._lock:
-            ops = list(self._spmd_completed_count.keys())
+            ops = sorted(self._expected_ops | set(self._spmd_completed_count.keys()))
         for op_name in ops:
             self.unblock_spmd_op(op_name)
 

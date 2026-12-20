@@ -6,11 +6,9 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 from fluxway.common.types import ExecutionWaitState, WorkerHeartbeat, WorkerStatus
+from fluxway.spmd_runtime.worker.diagnostics import classify_execution_wait_state
 from fluxway.spmd_runtime.worker.lifecycle import WorkerExecutionLifecycle, WorkerPhase
-from fluxway.spmd_runtime.worker.worker import (
-    SPMDWorker,
-    _classify_execution_wait_state,
-)
+from fluxway.spmd_runtime.worker.worker import SPMDWorker
 
 
 def _worker() -> SPMDWorker:
@@ -69,7 +67,7 @@ def test_execution_phase_is_opaque_and_sequence_is_monotonic() -> None:
 
 def test_wait_classification_separates_active_operator_from_empty_barrier() -> None:
     assert (
-        _classify_execution_wait_state(
+        classify_execution_wait_state(
             execution_phase="operator.invocation.begin",
             execution_phase_active=True,
             active_plan_steps=True,
@@ -82,7 +80,7 @@ def test_wait_classification_separates_active_operator_from_empty_barrier() -> N
         is ExecutionWaitState.OPERATOR_EXECUTION_ACTIVE
     )
     assert (
-        _classify_execution_wait_state(
+        classify_execution_wait_state(
             execution_phase=None,
             execution_phase_active=False,
             active_plan_steps=False,
@@ -92,7 +90,7 @@ def test_wait_classification_separates_active_operator_from_empty_barrier() -> N
             queued_work=False,
             pending_admission=False,
         )
-        is ExecutionWaitState.COMPLETION_BARRIER_OR_DRIVER_WAIT
+        is ExecutionWaitState.COMPLETION_BARRIER_OR_COORDINATOR_WAIT
     )
 
 

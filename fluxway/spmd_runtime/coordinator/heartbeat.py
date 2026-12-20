@@ -1,25 +1,26 @@
-import threading
-import time
-import asyncio
-from typing import Any
-from collections.abc import Callable
+from __future__ import annotations
 
+import time
+from collections.abc import Callable
+from typing import Any
+
+from fluxway.common.core.logging import get_logger
+from fluxway.common.runtime.async_utils import PeriodicAsyncLoop
 from fluxway.common.types import (
-    DriverEvent,
-    DriverState,
-    DriverStatus,
-    DriverHeartbeat,
+    DEFAULT_INACTIVITY_TIMEOUT_SECS,
+    CoordinatorEvent,
+    CoordinatorHeartbeat,
+    CoordinatorState,
+    CoordinatorStatus,
     ExecutionFailure,
     HeartbeatConfig,
-    DEFAULT_INACTIVITY_TIMEOUT_SECS,
 )
-from fluxway.common.core.logging import get_logger
 
 logger = get_logger(__name__)
 
 
 class HeartbeatManager:
-    """Manages heartbeat loop for the SPMD Driver."""
+    """Manages the non-blocking async heartbeat loop for the SPMD Coordinator."""
 
     def __init__(
         self,
@@ -27,13 +28,13 @@ class HeartbeatManager:
         num_workers: int,
         heartbeat_config: HeartbeatConfig,
         profile_heartbeat: bool,
-        get_driver_state: Callable[[], DriverState],
-        get_driver_failure: Callable[[], ExecutionFailure | None],
+        get_coordinator_state: Callable[[], CoordinatorState],
+        get_coordinator_failure: Callable[[], ExecutionFailure | None],
         get_workers_ready: Callable[[], bool],
         get_topology_ready: Callable[[], bool],
         get_worker_heartbeat_times: Callable[[], dict[int, float]],
         controller_handle: Any | None,
-        trigger_state_event: Callable[[DriverEvent, Any], Any],
+        trigger_state_event: Callable[[CoordinatorEvent, Any], Any],
         receive_worker_failure: Callable[[int, ExecutionFailure], Any],
         profiler_runtime: Any = None,
         get_worker_heartbeats: Callable[[], dict[int, Any]] | None = None,
@@ -44,8 +45,8 @@ class HeartbeatManager:
         self.num_workers = num_workers
         self._heartbeat_config = heartbeat_config
         self._profile_heartbeat = profile_heartbeat
-        self.get_driver_state = get_driver_state
-        self.get_driver_failure = get_driver_failure
+        self.get_coordinator_state = get_coordinator_state
+        self.get_coordinator_failure = get_coordinator_failure
         self.get_workers_ready = get_workers_ready
         self.get_topology_ready = get_topology_ready
         self.get_worker_heartbeat_times = get_worker_heartbeat_times
@@ -57,86 +58,71 @@ class HeartbeatManager:
         self._inactivity_timeout_s = inactivity_timeout_s
         self._build_telemetry_summary = build_telemetry_summary
 
-        self._heartbeat_running = False
-        self._heartbeat_thread: threading.Thread | None = None
+        self._loop = PeriodicAsyncLoop(
+            self._heartbeat_config.heartbeat_interval,
+            self._tick,
+            on_error=self._on_tick_error,
+        )
         self._init_timeout = 120.0
         self._init_start_time = 0.0
 
-    def start(self, init_start_time: float) -> None:
-        if self._heartbeat_running:
-            return
+    @property
+    def is_running(self) -> bool:
+        return self._loop.is_running
 
+    def start(self, init_start_time: float) -> None:
+        if self._loop.is_running:
+            return
         self._init_start_time = init_start_time
-        self._heartbeat_running = True
-        self._heartbeat_thread = threading.Thread(
-            target=self._heartbeat_loop, daemon=True
-        )
-        self._heartbeat_thread.start()
+        self._loop.start()
 
     async def stop(self) -> None:
-        self._heartbeat_running = False
-        heartbeat_thread = self._heartbeat_thread
+        if not self._loop.is_running:
+            await self._loop.stop()
+            return
+        if self._profile_heartbeat and self._profiler_runtime:
+            async with self._profiler_runtime.recorder.coordinator_heartbeat_stop():
+                await self._loop.stop()
+        else:
+            await self._loop.stop()
+
+    def _on_tick_error(self, error: Exception) -> None:
+        logger.error(f"Error sending heartbeat error={error} spmd_id={self.spmd_id}")
+
+    def _tick(self) -> None:
+        self._send_heartbeat()
+
+        coordinator_state = self.get_coordinator_state()
         if (
-            heartbeat_thread is not None
-            and heartbeat_thread.is_alive()
-            and heartbeat_thread is not threading.current_thread()
+            coordinator_state == CoordinatorState.INITIALIZING
+            and self._init_start_time > 0
         ):
-            timeout = self._heartbeat_config.heartbeat_interval + 1.0
-            if self._profile_heartbeat and self._profiler_runtime:
-                async with self._profiler_runtime.recorder.driver_heartbeat_thread_join(
-                    timeout_ms=int(timeout * 1000),
-                ):
-                    await asyncio.to_thread(heartbeat_thread.join, timeout)
-            else:
-                await asyncio.to_thread(heartbeat_thread.join, timeout)
-            if heartbeat_thread.is_alive():
-                logger.warning(
-                    f"Heartbeat thread did not terminate within timeout spmd_id={self.spmd_id}"
-                )
-        self._heartbeat_thread = None
-
-    def _heartbeat_loop(self) -> None:
-        while self._heartbeat_running:
-            try:
-                self._send_heartbeat()
-
-                driver_state = self.get_driver_state()
-                if (
-                    driver_state == DriverState.INITIALIZING
-                    and self._init_start_time > 0
-                ):
-                    elapsed = time.time() - self._init_start_time
-                    if elapsed > self._init_timeout:
-                        reported = len(self.get_worker_heartbeat_times())
-                        logger.error(
-                            f"Worker init timeout spmd_id={self.spmd_id} "
-                            f"elapsed={elapsed:.1f}s "
-                            f"reported_workers={reported}/{self.num_workers}"
-                        )
-                        self.trigger_state_event(
-                            DriverEvent.INIT_FAILED,
-                            ExecutionFailure(
-                                spmd_id=self.spmd_id,
-                                rank=None,
-                                op_name=None,
-                                step=None,
-                                phase="DRIVER_INITIALIZATION",
-                                exception_type="WorkerInitializationTimeout",
-                                message=(
-                                    f"Worker initialization timed out after "
-                                    f"{elapsed:.3f}s; "
-                                    f"{reported}/"
-                                    f"{self.num_workers} workers reported."
-                                ),
-                                traceback=None,
-                            ),
-                        )
-            except Exception as e:
+            elapsed = time.time() - self._init_start_time
+            if elapsed > self._init_timeout:
+                reported = len(self.get_worker_heartbeat_times())
                 logger.error(
-                    f"Error sending heartbeat error={e} spmd_id={self.spmd_id}"
+                    f"Worker init timeout spmd_id={self.spmd_id} "
+                    f"elapsed={elapsed:.1f}s "
+                    f"reported_workers={reported}/{self.num_workers}"
                 )
-
-            time.sleep(self._heartbeat_config.heartbeat_interval)
+                self.trigger_state_event(
+                    CoordinatorEvent.INIT_FAILED,
+                    ExecutionFailure(
+                        spmd_id=self.spmd_id,
+                        rank=None,
+                        op_name=None,
+                        step=None,
+                        phase="COORDINATOR_INITIALIZATION",
+                        exception_type="WorkerInitializationTimeout",
+                        message=(
+                            f"Worker initialization timed out after "
+                            f"{elapsed:.3f}s; "
+                            f"{reported}/"
+                            f"{self.num_workers} workers reported."
+                        ),
+                        traceback=None,
+                    ),
+                )
 
     def _send_heartbeat(self) -> None:
         if self.controller_handle is None:
@@ -147,10 +133,10 @@ class HeartbeatManager:
         timed_out_rank: int | None = None
         timed_out_elapsed = 0.0
 
-        driver_state = self.get_driver_state()
+        coordinator_state = self.get_coordinator_state()
         timeout_limit = (
             self._inactivity_timeout_s
-            if driver_state is DriverState.SNAPSHOTTING
+            if coordinator_state is CoordinatorState.SNAPSHOTTING
             else self._heartbeat_config.heartbeat_timeout
         )
 
@@ -165,10 +151,13 @@ class HeartbeatManager:
                 timed_out_rank = rank
                 timed_out_elapsed = elapsed
 
-        if timed_out_rank is not None and driver_state is not DriverState.INITIALIZING:
+        if (
+            timed_out_rank is not None
+            and coordinator_state is not CoordinatorState.INITIALIZING
+        ):
             phase = (
                 "CHECKPOINT"
-                if driver_state is DriverState.SNAPSHOTTING
+                if coordinator_state is CoordinatorState.SNAPSHOTTING
                 else "WORKER_HEARTBEAT"
             )
             self.receive_worker_failure(
@@ -187,10 +176,10 @@ class HeartbeatManager:
                     traceback=None,
                 ),
             )
-            driver_state = self.get_driver_state()
+            coordinator_state = self.get_coordinator_state()
 
         if (
-            driver_state == DriverState.SNAPSHOTTING
+            coordinator_state == CoordinatorState.SNAPSHOTTING
             and self.get_worker_heartbeats is not None
         ):
             worker_hbs = self.get_worker_heartbeats()
@@ -221,28 +210,30 @@ class HeartbeatManager:
                                 traceback=None,
                             ),
                         )
-                        driver_state = self.get_driver_state()
+                        coordinator_state = self.get_coordinator_state()
                         break
 
-        if driver_state is DriverState.ERROR:
-            status = DriverStatus.ERROR
+        if coordinator_state is CoordinatorState.ERROR:
+            status = CoordinatorStatus.ERROR
         elif healthy_count < self.num_workers:
-            status = DriverStatus.WARNING
+            status = CoordinatorStatus.WARNING
         else:
-            status = DriverStatus.HEALTHY
+            status = CoordinatorStatus.HEALTHY
 
         telemetry_summary = (
             self._build_telemetry_summary()
             if self._build_telemetry_summary is not None
             else None
         )
-        heartbeat = DriverHeartbeat(
+        heartbeat = CoordinatorHeartbeat(
             spmd_id=self.spmd_id,
             timestamp=time.time(),
             status=status,
-            state=driver_state,
+            state=coordinator_state,
             failure=(
-                self.get_driver_failure() if driver_state is DriverState.ERROR else None
+                self.get_coordinator_failure()
+                if coordinator_state is CoordinatorState.ERROR
+                else None
             ),
             num_workers=self.num_workers,
             healthy_num_workers=healthy_count,
@@ -252,9 +243,9 @@ class HeartbeatManager:
         )
 
         try:
-            self.controller_handle.receive_driver_heartbeat.remote(heartbeat)
+            self.controller_handle.receive_coordinator_heartbeat.remote(heartbeat)
             logger.heartbeat(
-                f"Driver heartbeat sent status={status.name} "
+                f"Coordinator heartbeat sent status={status.name} "
                 f"state={heartbeat.state.name} "
                 f"healthy_workers={healthy_count}/{self.num_workers} "
                 f"spmd_id={self.spmd_id}"

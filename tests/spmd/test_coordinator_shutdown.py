@@ -1,4 +1,4 @@
-import threading
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -6,9 +6,9 @@ import pytest
 from fluxway import OperatorSpec
 from fluxway.common.graph import compile_graph
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.types import SPMDConfig, DriverEvent
-from fluxway.spmd_runtime.driver.driver import SPMDDriver
-from fluxway.spmd_runtime.driver.executor import ray_executor
+from fluxway.common.types import SPMDConfig, CoordinatorEvent
+from fluxway.spmd_runtime.coordinator.coordinator import SPMDCoordinator
+from fluxway.spmd_runtime.coordinator.executor import ray_executor
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 
@@ -23,7 +23,7 @@ def _config(spmd_id: str, operator_id: str, world_size: int) -> SPMDConfig:
     mesh = DeviceMesh(axis_names=("worker",), device_shape=(world_size,))
     operator = OperatorSpec(name=operator_id)
     compiled_graph = compile_graph(
-        name="driver-shutdown-test",
+        name="coordinator-shutdown-test",
         spmds=(
             compiled_spmd_spec(
                 spmd_id=spmd_id,
@@ -42,9 +42,9 @@ def _config(spmd_id: str, operator_id: str, world_size: int) -> SPMDConfig:
 
 
 @pytest.mark.asyncio
-async def test_driver_stop_waits_for_worker_shutdown():
+async def test_coordinator_stop_waits_for_worker_shutdown():
     # pyrefly: ignore [missing-attribute]
-    driver = SPMDDriver.__ray_actor_class__(
+    coordinator = SPMDCoordinator.__ray_actor_class__(
         spmd_id="dense",
         config=_config("dense", "compute", 2),
         placement_group=object(),
@@ -57,28 +57,28 @@ async def test_driver_stop_waits_for_worker_shutdown():
 
     worker0 = MagicMock()
     worker0.stop.remote = AsyncMock(return_value=None)
-    worker0.set_driver_handle.remote = AsyncMock(return_value=None)
+    worker0.set_coordinator_handle.remote = AsyncMock(return_value=None)
     worker1 = MagicMock()
     worker1.stop.remote = AsyncMock(return_value=None)
-    worker1.set_driver_handle.remote = AsyncMock(return_value=None)
+    worker1.set_coordinator_handle.remote = AsyncMock(return_value=None)
 
-    driver.executor._worker_handles = {0: worker0, 1: worker1}
-    driver.heartbeat_manager.stop = AsyncMock()
+    coordinator.executor._worker_handles = {0: worker0, 1: worker1}
+    coordinator.heartbeat_manager.stop = AsyncMock()
 
-    await driver.stop()
+    await coordinator.stop()
 
-    driver.heartbeat_manager.stop.assert_awaited_once_with()
+    coordinator.heartbeat_manager.stop.assert_awaited_once_with()
     worker0.stop.remote.assert_awaited_once_with()
     worker1.stop.remote.assert_awaited_once_with()
-    worker0.set_driver_handle.remote.assert_awaited_once_with(None)
-    worker1.set_driver_handle.remote.assert_awaited_once_with(None)
-    assert driver.executor._worker_handles == {}
+    worker0.set_coordinator_handle.remote.assert_awaited_once_with(None)
+    worker1.set_coordinator_handle.remote.assert_awaited_once_with(None)
+    assert coordinator.executor._worker_handles == {}
 
 
 @pytest.mark.asyncio
-async def test_driver_stop_propagates_worker_shutdown_failure_after_detach():
+async def test_coordinator_stop_propagates_worker_shutdown_failure_after_detach():
     # pyrefly: ignore [missing-attribute]
-    driver = SPMDDriver.__ray_actor_class__(
+    coordinator = SPMDCoordinator.__ray_actor_class__(
         spmd_id="metrics",
         config=_config("metrics", "step", 1),
         placement_group=object(),
@@ -90,22 +90,22 @@ async def test_driver_stop_propagates_worker_shutdown_failure_after_detach():
     )
     worker = MagicMock()
     worker.stop.remote = AsyncMock(side_effect=RuntimeError("drain failed"))
-    worker.set_driver_handle.remote = AsyncMock(return_value=None)
-    driver.executor._worker_handles = {0: worker}
-    driver.heartbeat_manager.stop = AsyncMock()
+    worker.set_coordinator_handle.remote = AsyncMock(return_value=None)
+    coordinator.executor._worker_handles = {0: worker}
+    coordinator.heartbeat_manager.stop = AsyncMock()
 
     with pytest.raises(ExceptionGroup, match="SPMD .* shutdown failed") as raised:
-        await driver.stop()
+        await coordinator.stop()
 
     assert str(raised.value.exceptions[0]) == "drain failed"
-    worker.set_driver_handle.remote.assert_awaited_once_with(None)
-    assert driver.executor._worker_handles == {}
+    worker.set_coordinator_handle.remote.assert_awaited_once_with(None)
+    assert coordinator.executor._worker_handles == {}
 
 
 @pytest.mark.asyncio
-async def test_driver_stop_reports_submission_and_detach_failures():
+async def test_coordinator_stop_reports_submission_and_detach_failures():
     # pyrefly: ignore [missing-attribute]
-    driver = SPMDDriver.__ray_actor_class__(
+    coordinator = SPMDCoordinator.__ray_actor_class__(
         spmd_id="metrics",
         config=_config("metrics", "step", 2),
         placement_group=object(),
@@ -117,31 +117,31 @@ async def test_driver_stop_reports_submission_and_detach_failures():
     )
     failed = MagicMock()
     failed.stop.remote = MagicMock(side_effect=RuntimeError("submit failed"))
-    failed.set_driver_handle.remote = AsyncMock(
+    failed.set_coordinator_handle.remote = AsyncMock(
         side_effect=RuntimeError("detach failed")
     )
     healthy = MagicMock()
     healthy.stop.remote = AsyncMock(return_value=None)
-    healthy.set_driver_handle.remote = AsyncMock(return_value=None)
-    driver.executor._worker_handles = {0: failed, 1: healthy}
-    driver.heartbeat_manager.stop = AsyncMock()
+    healthy.set_coordinator_handle.remote = AsyncMock(return_value=None)
+    coordinator.executor._worker_handles = {0: failed, 1: healthy}
+    coordinator.heartbeat_manager.stop = AsyncMock()
 
     with pytest.raises(ExceptionGroup, match="SPMD .* shutdown failed") as raised:
-        await driver.stop()
+        await coordinator.stop()
 
     assert {str(error) for error in raised.value.exceptions} == {
         "submit failed",
         "detach failed",
     }
     healthy.stop.remote.assert_awaited_once_with()
-    healthy.set_driver_handle.remote.assert_awaited_once_with(None)
-    assert driver.executor._worker_handles == {}
+    healthy.set_coordinator_handle.remote.assert_awaited_once_with(None)
+    assert coordinator.executor._worker_handles == {}
 
 
 @pytest.mark.asyncio
-async def test_driver_stop_shuts_down_workers_when_heartbeat_stop_fails():
+async def test_coordinator_stop_shuts_down_workers_when_heartbeat_stop_fails():
     # pyrefly: ignore [missing-attribute]
-    driver = SPMDDriver.__ray_actor_class__(
+    coordinator = SPMDCoordinator.__ray_actor_class__(
         spmd_id="metrics",
         config=_config("metrics", "step", 1),
         placement_group=object(),
@@ -153,27 +153,29 @@ async def test_driver_stop_shuts_down_workers_when_heartbeat_stop_fails():
     )
     worker = MagicMock()
     worker.stop.remote = AsyncMock(return_value=None)
-    worker.set_driver_handle.remote = AsyncMock(return_value=None)
-    driver.executor._worker_handles = {0: worker}
-    driver.heartbeat_manager.stop = AsyncMock(
+    worker.set_coordinator_handle.remote = AsyncMock(return_value=None)
+    coordinator.executor._worker_handles = {0: worker}
+    coordinator.heartbeat_manager.stop = AsyncMock(
         side_effect=RuntimeError("heartbeat stop failed")
     )
 
     with pytest.raises(ExceptionGroup, match="SPMD .* shutdown failed") as raised:
-        await driver.stop()
+        await coordinator.stop()
 
     assert str(raised.value.exceptions[0]) == "heartbeat stop failed"
     worker.stop.remote.assert_awaited_once_with()
-    worker.set_driver_handle.remote.assert_awaited_once_with(None)
-    assert driver.executor._worker_handles == {}
+    worker.set_coordinator_handle.remote.assert_awaited_once_with(None)
+    assert coordinator.executor._worker_handles == {}
 
 
 @pytest.mark.asyncio
-async def test_stop_heartbeat_joins_background_thread():
+async def test_stop_heartbeat_cancels_async_task():
+    config = _config("dense", "compute", 1)
+    config.heartbeat_interval_s = 60.0
     # pyrefly: ignore [missing-attribute]
-    driver = SPMDDriver.__ray_actor_class__(
+    coordinator = SPMDCoordinator.__ray_actor_class__(
         spmd_id="dense",
-        config=_config("dense", "compute", 1),
+        config=config,
         placement_group=object(),
         worker_bundle_indices=[1],
         controller_handle=None,
@@ -182,23 +184,20 @@ async def test_stop_heartbeat_joins_background_thread():
         expected_node_ids=["node-a"],
     )
 
-    join_mock = MagicMock()
-    fake_thread = MagicMock(spec=threading.Thread)
-    fake_thread.is_alive.return_value = True
-    fake_thread.join = join_mock
+    coordinator.heartbeat_manager.start(time.time())
+    assert coordinator.heartbeat_manager.is_running
 
-    driver.heartbeat_manager._heartbeat_running = True
-    driver.heartbeat_manager._heartbeat_thread = fake_thread
+    started = time.monotonic()
+    await coordinator.heartbeat_manager.stop()
+    elapsed = time.monotonic() - started
 
-    await driver.heartbeat_manager.stop()
-
-    join_mock.assert_called_once()
-    assert driver.heartbeat_manager._heartbeat_thread is None
+    assert not coordinator.heartbeat_manager.is_running
+    assert elapsed < 0.5
 
 
-def test_driver_ignores_worker_callbacks_while_stopping():
+def test_coordinator_ignores_worker_callbacks_while_stopping():
     # pyrefly: ignore [missing-attribute]
-    driver = SPMDDriver.__ray_actor_class__(
+    coordinator = SPMDCoordinator.__ray_actor_class__(
         spmd_id="dense",
         config=_config("dense", "compute", 1),
         placement_group=object(),
@@ -211,14 +210,14 @@ def test_driver_ignores_worker_callbacks_while_stopping():
 
     heartbeat = MagicMock()
 
-    driver.state_machine.require_transition(DriverEvent.STOP)
-    driver.spmd_synchronizer.report_worker_op_completed = MagicMock()
+    coordinator.state_machine.require_transition(CoordinatorEvent.STOP)
+    coordinator.spmd_synchronizer.report_worker_op_completed = MagicMock()
 
-    driver.receive_worker_heartbeat(0, heartbeat)
-    driver.report_worker_op_completed(0, "step", 1)
-    driver.routing_control_argument_to_controller("target", "op", ["x"], 1, [1])
+    coordinator.receive_worker_heartbeat(0, heartbeat)
+    coordinator.report_worker_op_completed(0, "step", 1)
+    coordinator.routing_control_argument_to_controller("target", "op", ["x"], 1, [1])
 
-    assert driver._worker_heartbeats == {}
-    assert driver._worker_heartbeat_times == {}
-    driver.spmd_synchronizer.report_worker_op_completed.assert_not_called()
-    driver.controller_handle.receive_control_argument.remote.assert_not_called()
+    assert coordinator._worker_heartbeats == {}
+    assert coordinator._worker_heartbeat_times == {}
+    coordinator.spmd_synchronizer.report_worker_op_completed.assert_not_called()
+    coordinator.controller_handle.receive_control_argument.remote.assert_not_called()
