@@ -3,7 +3,7 @@ from decimal import Decimal
 from collections.abc import Mapping
 from typing import Any
 
-from .planner import PlacementAttestationError
+from .models import PlacementAttestationError
 
 
 def ray_actor_options(resources: Mapping[str, Decimal]) -> dict[str, Any]:

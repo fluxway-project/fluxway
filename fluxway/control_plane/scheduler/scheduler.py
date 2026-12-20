@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 from decimal import Decimal
@@ -15,7 +17,6 @@ from fluxway.placement import (
     ClusterSnapshot,
     PlacementAttestationError,
     PlacementContractError,
-    PlacementPlanner,
     PlacementRuntimeConfig,
     ResolvedPlacementPlan,
     PlacementRecipe,
@@ -24,6 +25,7 @@ from fluxway.placement.inventory import PlacementInventory
 
 if TYPE_CHECKING:
     from fluxway.control_plane.spmd_manager import SPMDManager
+    from fluxway.placement.planner import PlacementPlanner
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +47,7 @@ def build_topology(graph: CompiledGraph) -> dict[str, list[str]]:
 class Scheduler:
     def __init__(
         self,
-        spmd_manager: "SPMDManager | None" = None,
+        spmd_manager: SPMDManager | None = None,
         *,
         graph: Graph,
         placement_recipe: PlacementRecipe,
@@ -67,11 +69,11 @@ class Scheduler:
         self._cluster_snapshot: ClusterSnapshot | None = None
         self._allocation_report: AllocationReport | None = None
 
-    def set_spmd_manager(self, spmd_manager: "SPMDManager") -> None:
+    def set_spmd_manager(self, spmd_manager: SPMDManager) -> None:
         self._spmd_manager = spmd_manager
 
     @property
-    def spmd_manager(self) -> "SPMDManager | None":
+    def spmd_manager(self) -> SPMDManager | None:
         return self._spmd_manager
 
     @property
@@ -259,6 +261,8 @@ class Scheduler:
         )
 
     def _planner(self) -> PlacementPlanner:
+        from fluxway.placement.planner import PlacementPlanner
+
         return PlacementPlanner(
             solve_timeout_s=self._placement_runtime.solve_timeout_s,
             coordinator_resources=self._placement_runtime.coordinator_resources,
