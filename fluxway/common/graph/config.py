@@ -1,9 +1,13 @@
 """SPMD and task graph declaration configuration models."""
 
-from enum import StrEnum
-from typing import Any
+from __future__ import annotations
 
-from pydantic import ConfigDict, Field
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any, TypedDict
+
+from pydantic import ConfigDict, Field, field_validator
 
 from fluxway.common.core.schema import FluxwayBaseSchema
 from fluxway.common.graph.ir import CompiledGraph, DependencySpec, SPMDGraphView
@@ -11,11 +15,183 @@ from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.runtime.transport import (
     DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
     DEFAULT_TRANSPORT_TYPE,
+    validate_ray_object_store_threshold_bytes,
 )
-from fluxway.common.runtime.worker_env import WorkerEnvMode
+from fluxway.common.runtime.worker_env import WorkerEnvMode, coerce_worker_env_mode
+from fluxway.common.tensor.backend.registry import TensorBackendRegistry
 from fluxway.resources import ResourceProfile
 
 DEFAULT_INACTIVITY_TIMEOUT_SECS: float = 600.0
+DEFAULT_TENSOR_BACKEND: str = "hybrid"
+DEFAULT_HEARTBEAT_INTERVAL_S: float = 5.0
+DEFAULT_EXECUTION_PROGRESS_WARNING_S: float = 90.0
+DEFAULT_HEARTBEAT_TIMEOUT_S: float = 90.0
+DEFAULT_MAX_RANK_STEP_SKEW: int = 0
+
+
+def validate_checkpoint_components(value: Any) -> tuple[Any, ...]:
+    from fluxway.common.types.checkpoint_component import (
+        CheckpointComponentRegistration,
+    )
+
+    if not isinstance(value, tuple):
+        raise TypeError("checkpoint_components must be a tuple")
+    invalid = [
+        component
+        for component in value
+        if not isinstance(component, CheckpointComponentRegistration)
+    ]
+    if invalid:
+        raise TypeError(
+            "checkpoint_components must contain CheckpointComponentRegistration instances"
+        )
+    component_ids = [component.descriptor.component_id for component in value]
+    if len(component_ids) != len(set(component_ids)):
+        raise ValueError("checkpoint_components must have unique component IDs")
+    return value
+
+
+def normalize_transport_type(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"transport_type must be a non-empty str, got {value!r}.")
+    return value.strip().lower()
+
+
+def normalize_transport_options(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise TypeError(
+            f"transport_options must be a mapping or None, got {type(value).__name__}."
+        )
+    return dict(value)
+
+
+class SPMDDeclarationKwargs(TypedDict, total=False):
+    """Single source of truth for keyword options shared by @spmd, @spmd_source, and bind_spmd."""
+
+    resource_profile: ResourceProfile | None
+    runtime_env: dict[str, Any] | None
+    coordinator_runtime_env: dict[str, Any] | None
+    mesh_axis_names: tuple[str, ...] | None
+    mesh_axis_shapes: tuple[int, ...] | None
+    checkpoint_components: tuple[Any, ...]
+    heartbeat_interval_s: float
+    execution_progress_warning_s: float
+    heartbeat_timeout_s: float
+    max_rank_step_skew: int
+    worker_env_mode: WorkerEnvMode | str
+    tensor_backend: str
+    transport_type: str
+    transport_options: dict[str, Any] | None
+    data_plane_ray_object_store_threshold_bytes: int
+
+
+SPMD_DECLARATION_KEYS: frozenset[str] = frozenset(SPMDDeclarationKwargs.__annotations__)
+
+
+@dataclass(frozen=True, slots=True)
+class SPMDDeclaration:
+    """Validated immutable SPMD declaration stored once on decorated SPMD classes."""
+
+    resource_profile: ResourceProfile | None
+    mesh: Any
+    runtime_env: dict[str, Any] | None
+    coordinator_runtime_env: dict[str, Any] | None
+    worker_env_mode: WorkerEnvMode
+    tensor_backend: str
+    transport_type: str
+    transport_options: dict[str, Any]
+    data_plane_ray_object_store_threshold_bytes: int
+    max_rank_step_skew: int
+    checkpoint_components: tuple[Any, ...]
+    heartbeat_interval_s: float
+    execution_progress_warning_s: float
+    heartbeat_timeout_s: float
+
+    @classmethod
+    def from_kwargs(cls, kwargs: Mapping[str, Any]) -> SPMDDeclaration:
+        from fluxway.common.tensor.mesh import DeviceMesh
+
+        unknown = set(kwargs) - SPMD_DECLARATION_KEYS
+        if unknown:
+            raise TypeError(
+                f"Unexpected SPMD declaration option(s): {sorted(unknown)!r}."
+            )
+        resource_profile = kwargs.get("resource_profile")
+        if resource_profile is not None and not isinstance(
+            resource_profile, ResourceProfile
+        ):
+            raise TypeError("resource_profile must be a ResourceProfile")
+
+        checkpoint_components = validate_checkpoint_components(
+            kwargs.get("checkpoint_components", ())
+        )
+        worker_env_mode = coerce_worker_env_mode(
+            kwargs.get("worker_env_mode", WorkerEnvMode.FLUXWAY_ONLY)
+        )
+        tensor_backend = TensorBackendRegistry.normalize_worker_backend_name(
+            kwargs.get("tensor_backend", DEFAULT_TENSOR_BACKEND)
+        )
+        transport_type = normalize_transport_type(
+            kwargs.get("transport_type", DEFAULT_TRANSPORT_TYPE)
+        )
+        transport_options = normalize_transport_options(kwargs.get("transport_options"))
+        ray_threshold = validate_ray_object_store_threshold_bytes(
+            kwargs.get(
+                "data_plane_ray_object_store_threshold_bytes",
+                DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
+            )
+        )
+        mesh_axis_names = kwargs.get("mesh_axis_names")
+        mesh_axis_shapes = kwargs.get("mesh_axis_shapes")
+        mesh = (
+            DeviceMesh(axis_names=mesh_axis_names, device_shape=mesh_axis_shapes)
+            if mesh_axis_names and mesh_axis_shapes
+            else None
+        )
+        return cls(
+            resource_profile=resource_profile,
+            mesh=mesh,
+            runtime_env=kwargs.get("runtime_env"),
+            coordinator_runtime_env=kwargs.get("coordinator_runtime_env"),
+            worker_env_mode=worker_env_mode,
+            tensor_backend=tensor_backend,
+            transport_type=transport_type,
+            transport_options=transport_options,
+            data_plane_ray_object_store_threshold_bytes=ray_threshold,
+            max_rank_step_skew=kwargs.get(
+                "max_rank_step_skew", DEFAULT_MAX_RANK_STEP_SKEW
+            ),
+            checkpoint_components=checkpoint_components,
+            heartbeat_interval_s=kwargs.get(
+                "heartbeat_interval_s", DEFAULT_HEARTBEAT_INTERVAL_S
+            ),
+            execution_progress_warning_s=kwargs.get(
+                "execution_progress_warning_s", DEFAULT_EXECUTION_PROGRESS_WARNING_S
+            ),
+            heartbeat_timeout_s=kwargs.get(
+                "heartbeat_timeout_s", DEFAULT_HEARTBEAT_TIMEOUT_S
+            ),
+        )
+
+    def to_spmd_config(self, *, operator_specs: dict[str, OperatorSpec]) -> SPMDConfig:
+        return SPMDConfig(
+            mesh=self.mesh,
+            operator_specs=operator_specs,
+            max_rank_step_skew=self.max_rank_step_skew,
+            runtime_env=self.runtime_env,
+            coordinator_runtime_env=self.coordinator_runtime_env,
+            worker_env_mode=self.worker_env_mode,
+            tensor_backend=self.tensor_backend,
+            transport_type=self.transport_type,
+            transport_options=dict(self.transport_options),
+            data_plane_ray_object_store_threshold_bytes=self.data_plane_ray_object_store_threshold_bytes,
+            checkpoint_components=self.checkpoint_components,
+            heartbeat_interval_s=self.heartbeat_interval_s,
+            execution_progress_warning_s=self.execution_progress_warning_s,
+            heartbeat_timeout_s=self.heartbeat_timeout_s,
+        )
 
 
 class TensorProxy(FluxwayBaseSchema):
@@ -73,7 +249,7 @@ class SPMDConfig(FluxwayBaseSchema):
     static_args: dict[str, Any] = Field(default_factory=dict)
 
     max_rank_step_skew: int = Field(
-        default=0,
+        default=DEFAULT_MAX_RANK_STEP_SKEW,
         ge=0,
         strict=True,
         description=(
@@ -106,28 +282,55 @@ class SPMDConfig(FluxwayBaseSchema):
             )
         return self.graph_view
 
-    # Per-node Ray runtime_env for Driver/Worker actors.
-    # Passed through to .options(runtime_env=...) when creating actors.
+    # Per-node Ray runtime_env for SPMDWorker actors.
+    # Passed through to .options(runtime_env=...) when creating worker actors.
     # Example: {"env_vars": {"JAX_PLATFORMS": "gpu"}}
     runtime_env: dict[str, Any] | None = None
 
-    # Dedicated runtime_env for the SPMDDriver actor.
-    # The driver is a control-plane actor and MUST NOT inherit GPU-related
-    # env_vars (CUDA_VISIBLE_DEVICES / JAX_PLATFORMS=cuda,...) from the
-    # worker side, otherwise pickle.loads of jax.Array on the driver will
-    # eagerly initialize a CUDA backend in a process that holds no GPU.
-    # When None, SPMDManager applies a safe default that explicitly hides
-    # GPUs from the driver actor.
-    driver_runtime_env: dict[str, Any] | None = None
+    # Dedicated Ray runtime_env for the SPMDCoordinator actor.
+    # When None, SPMDCoordinator does NOT inherit worker ``runtime_env``
+    # (preventing worker GPU env vars such as JAX_PLATFORMS=cuda from leaking
+    # into the coordinator process) and leaves Ray's default actor environment
+    # untouched so child GPU workers do not inherit poisoned CPU-only env vars
+    # or masked CUDA_VISIBLE_DEVICES.
+    coordinator_runtime_env: dict[str, Any] | None = None
 
     # Controls automatic rank/topology process environment variable injection
     # for SPMDWorker Ray actors (pre-spawn runtime_env + early setup_and_start).
     worker_env_mode: WorkerEnvMode = WorkerEnvMode.FLUXWAY_ONLY
 
+    # Tensor backend initialized inside SPMDWorker actors (validated via TensorBackendRegistry).
+    tensor_backend: str = DEFAULT_TENSOR_BACKEND
+
     # Transport backend for data plane RPC (e.g. "axon", "ray", "ray_rdt", "local")
     transport_type: str = DEFAULT_TRANSPORT_TYPE
     # Transport-specific options passed to DataPlaneRegistry.build_link_config (OCP)
     transport_options: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("worker_env_mode", mode="before")
+    @classmethod
+    def _validate_worker_env_mode(cls, value: Any) -> WorkerEnvMode:
+        return coerce_worker_env_mode(value)
+
+    @field_validator("tensor_backend", mode="before")
+    @classmethod
+    def _validate_tensor_backend(cls, value: Any) -> str:
+        return TensorBackendRegistry.normalize_worker_backend_name(value)
+
+    @field_validator("transport_type", mode="before")
+    @classmethod
+    def _validate_transport_type(cls, value: Any) -> str:
+        return normalize_transport_type(value)
+
+    @field_validator("transport_options", mode="before")
+    @classmethod
+    def _validate_transport_options(cls, value: Any) -> dict[str, Any]:
+        return normalize_transport_options(value)
+
+    @field_validator("checkpoint_components", mode="before")
+    @classmethod
+    def _validate_checkpoint_components(cls, value: Any) -> tuple[Any, ...]:
+        return validate_checkpoint_components(value)
 
     data_plane_batch_max_frames: int = 8
     data_plane_batch_flush_us: int = 100
@@ -142,10 +345,10 @@ class SPMDConfig(FluxwayBaseSchema):
         ),
     )
 
-    heartbeat_interval_s: float = 5.0
+    heartbeat_interval_s: float = DEFAULT_HEARTBEAT_INTERVAL_S
     # Diagnostic only. A quiet progress interval must not affect liveness.
-    execution_progress_warning_s: float = 90.0
-    heartbeat_timeout_s: float = 90.0
+    execution_progress_warning_s: float = DEFAULT_EXECUTION_PROGRESS_WARNING_S
+    heartbeat_timeout_s: float = DEFAULT_HEARTBEAT_TIMEOUT_S
 
     # Optional profiler runtime configuration. ``None`` is the zero-overhead path:
     # workers construct the original executors and data-plane handlers directly.

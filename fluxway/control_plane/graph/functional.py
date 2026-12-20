@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from contextvars import ContextVar, Token
+from contextvars import Token
 from typing import Any
 
+from fluxway.common.graph.context import (
+    get_current_functional_graph,
+    reset_current_functional_graph,
+    set_current_functional_graph,
+)
 from fluxway.common.graph.policy import ArgumentType, GraphExecutionMode
 from fluxway.common.graph.transfer import UnitRouting
 from fluxway.common.types import Graph
@@ -197,10 +202,6 @@ class FunctionalGraph:
             task_graph = graph.build()
     """
 
-    _current: ContextVar[FunctionalGraph | None] = ContextVar(
-        "FunctionalGraph._current", default=None
-    )
-
     def __init__(self, name: str = "functional_graph"):
         self._builder = Builder()
         self.name = name
@@ -208,14 +209,14 @@ class FunctionalGraph:
 
     @classmethod
     def current(cls) -> FunctionalGraph | None:
-        return cls._current.get()
+        return get_current_functional_graph()
 
     def __enter__(self):
-        self._tokens.append(self._current.set(self))
+        self._tokens.append(set_current_functional_graph(self))
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        self._current.reset(self._tokens.pop())
+        reset_current_functional_graph(self._tokens.pop())
 
     def node(
         self, name: str, spmd_class: type, description: str = "", *args, **kwargs

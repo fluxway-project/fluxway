@@ -374,6 +374,29 @@ _STATIC_CONTEXT_ATTR_NAMES: frozenset[str] = frozenset(
 )
 _DYNAMIC_CONTEXT_ATTR_NAMES: frozenset[str] = frozenset({"ctx"})
 _WORKER_PROCESS_PROTOCOL_ATTR = "__fluxway_process_affine__"
+_READER_CLASS_PROTOCOL_ATTR = "_fluxway_is_reader_class"
+_CURRENT_FUNCTIONAL_GRAPH: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
+    "fluxway_current_functional_graph", default=None
+)
+
+
+def is_reader_class(cls: Any) -> bool:
+    """Return True if *cls* is a Fluxway Reader class without importing fluxway.reader."""
+    return isinstance(cls, type) and bool(
+        getattr(cls, _READER_CLASS_PROTOCOL_ATTR, False)
+    )
+
+
+def get_current_functional_graph() -> Any | None:
+    return _CURRENT_FUNCTIONAL_GRAPH.get()
+
+
+def set_current_functional_graph(graph: Any) -> Any:
+    return _CURRENT_FUNCTIONAL_GRAPH.set(graph)
+
+
+def reset_current_functional_graph(token: Any) -> None:
+    _CURRENT_FUNCTIONAL_GRAPH.reset(token)
 
 
 def requires_worker_process(cls: type) -> type:

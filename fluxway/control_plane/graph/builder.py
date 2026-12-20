@@ -40,7 +40,7 @@ from fluxway.common.tensor.sharding import (
 from fluxway.common.graph.policy import ArgumentType, GraphExecutionMode
 from fluxway.common.runtime.transport import validate_ray_object_store_threshold_bytes
 from fluxway.common.runtime.worker_env import coerce_worker_env_mode
-from fluxway.control_plane.checkpointer.component import CheckpointComponentBinding
+from fluxway.common.types.checkpoint_component import CheckpointComponentBinding
 
 
 class Builder:
