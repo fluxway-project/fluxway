@@ -28,11 +28,12 @@ import logging
 
 import numpy as np
 
-from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.backend import get_backend, infer_common_device
 from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.tensor.sharding import (
     ConstantIndices,
     IndicesSpec,
+    LiteralIndices,
     RoutingDomain,
     RoutingParadigm,
 )
@@ -115,6 +116,8 @@ class TransportPlanner:
     def compute_plan(
         src_local_rank: int,
         domain: RoutingDomain,
+        *,
+        target_device: str | None = None,
     ) -> TransportPlan:
         """Compute the transport plan for `src_local_rank` over `domain`.
 
@@ -125,6 +128,8 @@ class TransportPlanner:
             domain: Pure routing space — independent of any tensor data
                 shape. Carries one `RoutingAxis` per routed mesh group,
                 plus an optional `ReplicaSpec`.
+            target_device: Optional device override for symbolic index
+                allocations so routing plans stay co-located with GPU payloads.
 
         Returns:
             A `TransportPlan` whose `sort_indices` length equals
@@ -137,7 +142,9 @@ class TransportPlanner:
             target_num_workers,
             replica_size,
             invalid_destination_count,
-        ) = TransportPlanner._compute_plan_internal(domain, src_local_rank)
+        ) = TransportPlanner._compute_plan_internal(
+            domain, src_local_rank, target_device=target_device
+        )
 
         return TransportPlan(
             sort_indices=sort_indices,
@@ -256,6 +263,8 @@ class TransportPlanner:
     def _compute_plan_internal(
         domain: RoutingDomain,
         src_local_rank: int,
+        *,
+        target_device: str | None = None,
     ) -> tuple[Any, Any, Any, int, int, Any | None]:
         """JIT-friendly core. See `compute_plan` for the contract.
 
@@ -312,6 +321,29 @@ class TransportPlanner:
         #     tensor and broadcasts via ``coordinate_to_device`` — zero
         #     materialisation cost for the constant axis.
         zip_mode = domain.combine == "zip"
+        literal_tensors = [
+            axis.indices.values
+            for axis in domain.axes
+            if isinstance(axis.indices, LiteralIndices)
+        ]
+        inferred_literal_dev = (
+            infer_common_device(literal_tensors, backend) if literal_tensors else "cpu"
+        )
+        if (
+            target_device is not None
+            and target_device != "cpu"
+            and inferred_literal_dev != "cpu"
+            and target_device != inferred_literal_dev
+        ):
+            raise ValueError(
+                f"Conflicting planner devices: literal_indices={inferred_literal_dev!r} "
+                f"vs target_device={target_device!r}."
+            )
+        plan_device = (
+            inferred_literal_dev
+            if inferred_literal_dev != "cpu"
+            else (target_device or "cpu")
+        )
 
         for axis_pos, axis in enumerate(domain.axes):
             spec = axis.indices
@@ -348,10 +380,10 @@ class TransportPlanner:
                     )
                 if eff_len == 0:
                     ranks_axis = backend.zeros(
-                        (0,), dtype=backend.int32(), device="cpu"
+                        (0,), dtype=backend.int32(), device=plan_device
                     )
                     valid_axis = backend.zeros(
-                        (0,), dtype=backend.int32(), device="cpu"
+                        (0,), dtype=backend.int32(), device=plan_device
                     )
                 else:
                     if isinstance(spec.value, bool) or not isinstance(
@@ -370,14 +402,16 @@ class TransportPlanner:
                     const_dtype = (
                         backend.resolve_dtype("int64") if needs_i64 else backend.int32()
                     )
-                    safe = backend.tensor([const_val], dtype=const_dtype, device="cpu")
+                    safe = backend.tensor(
+                        [const_val], dtype=const_dtype, device=plan_device
+                    )
                     if spec.valid_length is not None and spec.valid_length == 0:
                         valid_axis = backend.zeros(
-                            (1,), dtype=backend.int32(), device="cpu"
+                            (1,), dtype=backend.int32(), device=plan_device
                         )
                     else:
                         valid_axis = backend.ones(
-                            (1,), dtype=backend.int32(), device="cpu"
+                            (1,), dtype=backend.int32(), device=plan_device
                         )
                     if axis.strategy.routing_paradigm is RoutingParadigm.STATIC:
                         in_bounds = (safe >= 0) & (safe < axis.size)
@@ -399,14 +433,19 @@ class TransportPlanner:
                     )
             elif eff_len == 0:
                 # Empty axis — short-circuit to avoid arange(0) edge cases.
-                ranks_axis = backend.zeros((0,), dtype=backend.int32(), device="cpu")
-                valid_axis = backend.zeros((0,), dtype=backend.int32(), device="cpu")
+                ranks_axis = backend.zeros(
+                    (0,), dtype=backend.int32(), device=plan_device
+                )
+                valid_axis = backend.zeros(
+                    (0,), dtype=backend.int32(), device=plan_device
+                )
             else:
                 ranks_axis, valid_axis, axis_invalid = axis.strategy.plan_indices_spec(
                     spec,
                     dim_size=axis.size,
                     num_workers=axis.num_workers,
                     index_desc=axis.index_descriptor,
+                    device=plan_device,
                 )
                 if axis_invalid is not None:
                     invalid_coordinate_count = (
@@ -461,15 +500,7 @@ class TransportPlanner:
         for v in valid_axis_tensors[1:]:
             combined_valid = combined_valid * v
 
-        # Infer coordinate device from already-computed routed coordinates so
-        # GPU LiteralIndices never mix with CPU placeholders.
-        coord_device = "cpu"
-        for coord_tensor in mesh_coords:
-            if coord_tensor is not None:
-                dev = backend.device_of(coord_tensor)
-                if dev != "cpu":
-                    coord_device = dev
-                    break
+        coord_device = infer_common_device(mesh_coords, backend, default=plan_device)
 
         # Fill mesh axes that are neither routed nor replica-bound with 0.
         # Replica axes (if any) get rewritten by the replication step below.

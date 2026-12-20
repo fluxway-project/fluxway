@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
+import weakref
 
 import numpy as np
 
@@ -15,8 +16,10 @@ from fluxway.common.coherence.types import (
     TensorAccessIntent,
 )
 from fluxway.common.tensor.backend.base import (
+    DeviceMemoryStats,
     TensorBackend,
     _unwrap_ragged,
+    infer_common_device,
     torch_allocation_descriptor,
     torch_readonly_view,
 )
@@ -24,19 +27,20 @@ from fluxway.common.tensor.cuda_lease import resolve_cuda_stream_pointer
 from fluxway.common.tensor.dlpack import (
     DLPackObject,
     ensure_cpu_serializable,
+    normalize_device_str,
     numpy_to_torch_cpu_zerocopy,
+    resolve_visible_cuda_device_index,
     torch_from_dlpack,
     torch_to_dlpack,
 )
 from fluxway.common.tensor.dtype import DLDeviceType, DTypeRegistry
-from fluxway.common.tensor.backend.base import DeviceMemoryStats
 
 
 _torch_host_scope: ContextVar[bool] = ContextVar("torch_host_scope", default=False)
 
 
 class TorchBackend(TensorBackend):
-    def __init__(self, compile: bool = False):
+    def __init__(self, compile: bool = False, default_device: str | None = None):
         import torch
 
         self._torch = torch
@@ -45,6 +49,32 @@ class TorchBackend(TensorBackend):
         # send/receive shapes to capacity so the compiled graph is
         # reused across batches.  Default is False (pure eager).
         self._compile_enabled = compile
+        normalized_device: str | None = None
+        if default_device is not None:
+            try:
+                normalized_device = normalize_device_str(default_device)
+            except ValueError as exc:
+                raise ValueError(
+                    f"TorchBackend.default_device is invalid ({default_device!r}): {exc}"
+                ) from exc
+            if (
+                normalized_device.startswith("cuda")
+                and not self._torch.cuda.is_available()
+            ):
+                raise RuntimeError(
+                    f"TorchBackend(default_device={default_device!r}) requested "
+                    "but torch.cuda is not available."
+                )
+        self._default_device: str | None = normalized_device
+        self._cpu_torch_device = self._torch.device("cpu")
+        self._default_torch_device = (
+            self._resolve_target_device(normalized_device)
+            if normalized_device is not None
+            else None
+        )
+        self._mesh_table_cache: weakref.WeakKeyDictionary[Any, dict[str, Any]] = (
+            weakref.WeakKeyDictionary()
+        )
 
     def name(self) -> str:
         return "torch"
@@ -53,6 +83,8 @@ class TorchBackend(TensorBackend):
     def default_device(self) -> str:
         if _torch_host_scope.get():
             return "cpu"
+        if self._default_device is not None:
+            return self._default_device
         get_default = getattr(self._torch, "get_default_device", None)
         if callable(get_default):
             dev = get_default()
@@ -60,6 +92,13 @@ class TorchBackend(TensorBackend):
                 idx = getattr(dev, "index", None)
                 return f"cuda:{int(idx)}" if idx is not None else "cuda"
         return "cpu"
+
+    def initialize_worker_runtime(self) -> None:
+        if self._default_device is not None and self._default_device.startswith("cuda"):
+            self._torch.cuda.init()
+            self._torch.cuda.set_device(
+                resolve_visible_cuda_device_index(self._default_device)
+            )
 
     @contextmanager
     def host_scope(self):
@@ -178,9 +217,42 @@ class TorchBackend(TensorBackend):
     def resolve_dtype(self, dtype: Any) -> Any:
         return DTypeRegistry.to_torch_dtype(dtype, self._torch)
 
-    @property
-    def is_torch(self) -> bool:
-        return True
+    def compile_cache_key(self) -> tuple[Any, ...]:
+        return ("torch", self._compile_enabled)
+
+    def compile_callable(
+        self, func: Callable[..., Any], **kwargs: Any
+    ) -> Callable[..., Any]:
+        if not self._compile_enabled:
+            return func
+        torch_kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if key in {"backend", "disable", "dynamic", "fullgraph", "mode", "options"}
+        }
+        if "mode" not in torch_kwargs:
+            torch_kwargs["mode"] = "reduce-overhead"
+        return self._torch.compile(func, **torch_kwargs)
+
+    def lookup_mesh_devices(self, mesh: Any, coords: tuple[Any, ...]) -> Any:
+        target_dev = infer_common_device(coords, self, default="cpu")
+        for coord in coords:
+            if isinstance(coord, self._torch.Tensor):
+                coord_dev = normalize_device_str(self.device_of(coord))
+                if coord_dev != target_dev:
+                    raise ValueError(
+                        f"Mixed coordinate devices in DeviceMesh lookup: "
+                        f"expected {target_dev!r}, got {coord_dev!r}."
+                    )
+        by_dev = self._mesh_table_cache.get(mesh)
+        if by_dev is None:
+            by_dev = {}
+            self._mesh_table_cache[mesh] = by_dev
+        table = by_dev.get(target_dev)
+        if table is None:
+            table = self.as_tensor(mesh.device_ids, device=target_dev)
+            by_dev[target_dev] = table
+        return table[coords]
 
     def requires_static_shapes(self) -> bool:
         return self._compile_enabled
@@ -188,7 +260,10 @@ class TorchBackend(TensorBackend):
     def _resolve_target_device(self, device: str | None) -> Any:
         if device is None:
             return None
-        target = self._torch.device(device)
+        normalized = normalize_device_str(device)
+        if normalized == "cpu":
+            return self._cpu_torch_device
+        target = self._torch.device(normalized)
         if target.type == "cuda" and target.index is None:
             if not self._torch.cuda.is_available():
                 raise RuntimeError(
@@ -196,6 +271,20 @@ class TorchBackend(TensorBackend):
                 )
             return self._torch.device("cuda", self._torch.cuda.current_device())
         return target
+
+    def _resolve_factory_device(self, device: str | None) -> Any:
+        if device is not None:
+            return self._resolve_target_device(device)
+        if _torch_host_scope.get():
+            return self._cpu_torch_device
+        if self._default_torch_device is not None:
+            return self._default_torch_device
+        get_default = getattr(self._torch, "get_default_device", None)
+        if callable(get_default):
+            dev = get_default()
+            if getattr(dev, "type", None) == "cuda":
+                return dev
+        return self._cpu_torch_device
 
     def _from_numpy(
         self, data: np.ndarray, *, copy: bool | None, device: Any, dtype: Any = None
@@ -263,31 +352,44 @@ class TorchBackend(TensorBackend):
             return result.to(device=target)
         return result.clone() if copy else result
 
-    def tensor(self, data: Any, dtype: Any = None, device: str | None = None) -> Any:
+    def _coerce_tensor(
+        self,
+        data: Any,
+        *,
+        dtype: Any,
+        device: str | None,
+        copy_always: bool,
+    ) -> Any:
         resolved_dtype = self.resolve_dtype(dtype)
         if isinstance(data, self._torch.Tensor):
-            return data.to(dtype=resolved_dtype, device=device, copy=True)
+            target = self._resolve_target_device(device) if device is not None else None
+            if copy_always:
+                return data.to(dtype=resolved_dtype, device=target, copy=True)
+            return data.to(dtype=resolved_dtype, device=target)
         if isinstance(data, np.ndarray):
+            target = (
+                self._resolve_factory_device(device)
+                if copy_always
+                else (
+                    self._resolve_target_device(device) if device is not None else None
+                )
+            )
             return self._from_numpy(
                 data,
-                copy=True,
-                device=self._resolve_target_device(device),
+                copy=True if copy_always else None,
+                device=target,
                 dtype=resolved_dtype,
             )
-        return self._torch.tensor(data, dtype=resolved_dtype, device=device)
+        target = self._resolve_factory_device(device)
+        if copy_always:
+            return self._torch.tensor(data, dtype=resolved_dtype, device=target)
+        return self._torch.as_tensor(data, dtype=resolved_dtype, device=target)
+
+    def tensor(self, data: Any, dtype: Any = None, device: str | None = None) -> Any:
+        return self._coerce_tensor(data, dtype=dtype, device=device, copy_always=True)
 
     def as_tensor(self, data: Any, dtype: Any = None, device: str | None = None) -> Any:
-        resolved_dtype = self.resolve_dtype(dtype)
-        if isinstance(data, self._torch.Tensor):
-            return data.to(dtype=resolved_dtype, device=device)
-        if isinstance(data, np.ndarray):
-            return self._from_numpy(
-                data,
-                copy=None,
-                device=self._resolve_target_device(device),
-                dtype=resolved_dtype,
-            )
-        return self._torch.as_tensor(data, dtype=resolved_dtype, device=device)
+        return self._coerce_tensor(data, dtype=dtype, device=device, copy_always=False)
 
     def to_numpy(self, tensor: Any) -> Any:
         if isinstance(tensor, list):
@@ -295,16 +397,27 @@ class TorchBackend(TensorBackend):
         return ensure_cpu_serializable(tensor)
 
     def zeros(self, shape: Any, dtype: Any = None, device: str | None = None) -> Any:
-        return self._torch.zeros(shape, dtype=self.resolve_dtype(dtype), device=device)
+        return self._torch.zeros(
+            shape,
+            dtype=self.resolve_dtype(dtype),
+            device=self._resolve_factory_device(device),
+        )
 
     def ones(self, shape: Any, dtype: Any = None, device: str | None = None) -> Any:
-        return self._torch.ones(shape, dtype=self.resolve_dtype(dtype), device=device)
+        return self._torch.ones(
+            shape,
+            dtype=self.resolve_dtype(dtype),
+            device=self._resolve_factory_device(device),
+        )
 
     def full(
         self, shape: Any, fill_value: Any, dtype: Any = None, device: str | None = None
     ) -> Any:
         return self._torch.full(
-            shape, fill_value, dtype=self.resolve_dtype(dtype), device=device
+            shape,
+            fill_value,
+            dtype=self.resolve_dtype(dtype),
+            device=self._resolve_factory_device(device),
         )
 
     def arange(
@@ -316,17 +429,24 @@ class TorchBackend(TensorBackend):
         device: str | None = None,
     ) -> Any:
         return self._torch.arange(
-            start, end, step, dtype=self.resolve_dtype(dtype), device=device
+            start,
+            end,
+            step,
+            dtype=self.resolve_dtype(dtype),
+            device=self._resolve_factory_device(device),
         )
 
+    def _ensure_tensor(self, x: Any) -> Any:
+        return x if isinstance(x, self._torch.Tensor) else self.as_tensor(x)
+
     def cat(self, tensors: list[Any], dim: int = 0) -> Any:
-        return self._torch.cat(tensors, dim=dim)
+        return self._torch.cat([self._ensure_tensor(t) for t in tensors], dim=dim)
 
     def stack(self, tensors: list[Any], dim: int = 0) -> Any:
-        return self._torch.stack(tensors, dim=dim)
+        return self._torch.stack([self._ensure_tensor(t) for t in tensors], dim=dim)
 
     def equal(self, x: Any, y: Any) -> bool:
-        return self._torch.equal(x, y)
+        return self._torch.equal(self._ensure_tensor(x), self._ensure_tensor(y))
 
     def float32(self) -> Any:
         return self._torch.float32
@@ -382,7 +502,7 @@ class TorchBackend(TensorBackend):
         return self._torch.gather(x, dim, index)
 
     def take(self, x: Any, indices: Any) -> Any:
-        return x[indices]  # Torch supports indexing by tensor
+        return x[indices]
 
     def select(self, x: Any, dim: int, index: int) -> Any:
         return x.select(dim, index)
@@ -413,6 +533,9 @@ class TorchBackend(TensorBackend):
     def where(self, condition: Any, x: Any, y: Any) -> Any:
         return self._torch.where(condition, x, y)
 
+    def clip(self, x: Any, min_value: Any, max_value: Any) -> Any:
+        return self._torch.clamp(x, min=min_value, max=max_value)
+
     def repeat_interleave(
         self,
         x: Any,
@@ -420,15 +543,27 @@ class TorchBackend(TensorBackend):
         dim: int | None = None,
         total_repeat_length: int | None = None,
     ) -> Any:
+        x_t = self._ensure_tensor(x)
+        rep = (
+            self._ensure_tensor(repeats) if isinstance(repeats, np.ndarray) else repeats
+        )
         return self._torch.repeat_interleave(
-            x, repeats, dim=dim, output_size=total_repeat_length
+            x_t, rep, dim=dim, output_size=total_repeat_length
         )
 
     def cumsum(self, x: Any, dim: int = 0) -> Any:
-        return self._torch.cumsum(x, dim=dim)
+        return self._torch.cumsum(self._ensure_tensor(x), dim=dim)
 
     def nonzero(self, x: Any, *, size: Any = None, fill_value: Any = None) -> Any:
-        return self._torch.nonzero(x, as_tuple=False)
+        return self._torch.nonzero(self._ensure_tensor(x), as_tuple=False)
+
+    def nonzero_1d(
+        self, mask: Any, *, static_size: int | None = None, fill_value: int = -1
+    ) -> Any:
+        del static_size, fill_value
+        return self._torch.nonzero(self._ensure_tensor(mask), as_tuple=False).reshape(
+            -1
+        )
 
     def dynamic_slice(self, x: Any, start: Any, size: Any) -> Any:
         """Simulates dynamic slicing using index_select."""
@@ -440,7 +575,10 @@ class TorchBackend(TensorBackend):
         return x
 
     def bincount(self, x: Any, weights: Any | None = None, minlength: int = 0) -> Any:
-        return self._torch.bincount(x, weights=weights, minlength=minlength)
+        w = self._ensure_tensor(weights) if weights is not None else None
+        return self._torch.bincount(
+            self._ensure_tensor(x), weights=w, minlength=minlength
+        )
 
     def unique(
         self,

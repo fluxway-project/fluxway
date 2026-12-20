@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import threading
 from typing import Any
+import weakref
 
 import numpy as np
 
@@ -123,19 +124,21 @@ class HybridBackend(TensorBackend):
     """
 
     def __init__(self, default_device: str = "cpu", enable_numba_jit: bool = True):
-        if default_device not in ("cpu", "cuda", "gpu"):
+        try:
+            normalized_device = normalize_device_str(default_device)
+        except ValueError as exc:
             raise ValueError(
-                "HybridBackend.default_device must be 'cpu' or 'cuda', "
-                f"got {default_device!r}."
-            )
-        if default_device == "gpu":
-            default_device = "cuda"
+                f"HybridBackend.default_device is invalid ({default_device!r}): {exc}"
+            ) from exc
         self._cp = None
         self._torch: Any | None = None
         self._use_jit = enable_numba_jit and _NUMBA_AVAILABLE
-        self._default_device = default_device
+        self._default_device = normalized_device
         self._worker_runtime_initialization_lock = threading.Lock()
         self._worker_runtime_initialized = False
+        self._mesh_table_cache: weakref.WeakKeyDictionary[Any, dict[str, Any]] = (
+            weakref.WeakKeyDictionary()
+        )
 
         try:
             import cupy as cp
@@ -143,7 +146,7 @@ class HybridBackend(TensorBackend):
             cp.cuda.runtime.getDeviceCount()
             self._cp = cp
         except Exception as exc:
-            if default_device == "cuda":
+            if normalized_device.startswith("cuda"):
                 raise RuntimeError(
                     f"HybridBackend(default_device={default_device!r}) requested "
                     f"but CuPy/CUDA is not available: {exc}"
@@ -185,7 +188,7 @@ class HybridBackend(TensorBackend):
         with self._worker_runtime_initialization_lock:
             if self._worker_runtime_initialized:
                 return
-            if self._default_device == "cuda":
+            if self._default_device.startswith("cuda"):
                 self._initialize_cuda_worker_runtime()
             if self._use_jit:
                 self._initialize_numba_worker_runtime()
@@ -552,6 +555,30 @@ class HybridBackend(TensorBackend):
                     _numba_modulo_loop(plain_x, divisor, out)
                     return out
         return self._wrap_cpu_result(lib.mod(x, y))
+
+    def lookup_mesh_devices(self, mesh: Any, coords: tuple[Any, ...]) -> Any:
+        cp_mod = self._cp
+        if cp_mod is not None and any(isinstance(c, cp_mod.ndarray) for c in coords):
+            dev_key = "cuda"
+            by_dev = self._mesh_table_cache.get(mesh)
+            if by_dev is None:
+                by_dev = {}
+                self._mesh_table_cache[mesh] = by_dev
+            table = by_dev.get(dev_key)
+            if table is None:
+                table = cp_mod.asarray(mesh.device_ids)
+                by_dev[dev_key] = table
+            gpu_coords = tuple(
+                cp_mod.asarray(c) if isinstance(c, np.ndarray) else c for c in coords
+            )
+            return table[gpu_coords]
+        np_coords = tuple(
+            self.to_numpy(c) if hasattr(c, "shape") else c for c in coords
+        )
+        return self.tensor(mesh.device_ids[np_coords], device="cpu")
+
+    def clip(self, x: Any, min_value: Any, max_value: Any) -> Any:
+        return self._wrap_cpu_result(self._lib_for(x).clip(x, min_value, max_value))
 
     def where(self, condition: Any, x: Any, y: Any) -> Any:
         if self._cp is not None and (

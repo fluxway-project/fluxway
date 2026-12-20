@@ -217,31 +217,7 @@ class DeviceMesh:
         """Vectorized get_rank. coords elements can be tensors or numpy arrays."""
         from fluxway.common.tensor.backend import get_backend
 
-        backend = get_backend()
-
-        if backend.is_jax:
-            return backend.as_tensor(self.device_ids)[coords]
-        if backend.is_torch:
-            coord_device: str | None = None
-            for c in coords:
-                if hasattr(c, "device"):
-                    dev_str = backend.device_of(c)
-                    if dev_str != "cpu":
-                        coord_device = dev_str
-                        break
-            table = (
-                backend.as_tensor(self.device_ids, device=coord_device)
-                if coord_device is not None
-                else backend.as_tensor(self.device_ids)
-            )
-            return table[coords]
-
-        # device_ids is a small NumPy lookup table — always index on CPU,
-        # then transfer result to device if the backend is on GPU.
-        np_coords = tuple(
-            backend.to_numpy(c) if hasattr(c, "shape") else c for c in coords
-        )
-        return backend.tensor(self.device_ids[np_coords], device="cpu")
+        return get_backend().lookup_mesh_devices(self, coords)
 
     def unravel_index(self, ranks: Any) -> tuple[Any, ...]:
         """Convert physical ranks to multi-dimensional logical coordinates."""

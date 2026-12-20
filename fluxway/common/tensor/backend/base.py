@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any
@@ -172,18 +173,29 @@ class TensorBackend(ABC):
         """Resolve any framework dtype representation into this backend's native dtype."""
         pass
 
-    # ------------------------------------------------------------------
-    # Capability flags (used to avoid string-based backend dispatch)
-    # ------------------------------------------------------------------
-    @property
-    def is_jax(self) -> bool:
-        """True if this backend uses JAX tracing semantics (JIT, static shapes)."""
-        return False
+    def initialize_worker_runtime(self) -> None:
+        """Warm up or validate worker-local runtime state prior to backend publication."""
+        return None
 
-    @property
-    def is_torch(self) -> bool:
-        """True if this backend uses PyTorch (eager / torch.compile)."""
-        return False
+    def compile_cache_key(self) -> tuple[Any, ...]:
+        """Cache key identifying this backend's compilation mode."""
+        return (self.name(),)
+
+    def compile_callable(
+        self, func: Callable[..., Any], **kwargs: Any
+    ) -> Callable[..., Any]:
+        """Optionally compile *func* according to this backend's execution policy."""
+        del kwargs
+        return func
+
+    @abstractmethod
+    def lookup_mesh_devices(self, mesh: Any, coords: tuple[Any, ...]) -> Any:
+        """Vectorized DeviceMesh coordinate -> physical rank lookup."""
+        pass
+
+    def finalize_mutable_buffer(self, buf: Any) -> Any:
+        """Transfer ownership of a mutable staging buffer to this compute backend."""
+        return buf
 
     def requires_static_shapes(self) -> bool:
         """Whether downstream pipelines must produce static-shape buffers.
@@ -398,6 +410,11 @@ class TensorBackend(ABC):
         pass
 
     @abstractmethod
+    def clip(self, x: Any, min_value: Any, max_value: Any) -> Any:
+        """Clamp tensor elements into [min_value, max_value] without full temporary buffers."""
+        pass
+
+    @abstractmethod
     def repeat_interleave(
         self,
         x: Any,
@@ -414,6 +431,15 @@ class TensorBackend(ABC):
     @abstractmethod
     def nonzero(self, x: Any, *, size: Any = None, fill_value: Any = None) -> Any:
         pass
+
+    def nonzero_1d(
+        self, mask: Any, *, static_size: int | None = None, fill_value: int = -1
+    ) -> Any:
+        """Return a 1-D index tensor for truthy entries in *mask*."""
+        del static_size, fill_value
+        nz = self.nonzero(mask)
+        idx = nz[0] if isinstance(nz, list | tuple) else nz
+        return self.reshape(idx, (-1,))
 
     @abstractmethod
     def dynamic_slice(self, x: Any, start: Any, size: Any) -> Any:
@@ -449,20 +475,44 @@ class TensorBackend(ABC):
         return tensor[offset : offset + count]
 
 
+def infer_common_device(
+    tensors: Iterable[Any],
+    backend: TensorBackend,
+    *,
+    default: str | None = None,
+) -> str:
+    """Resolve the single coherent device across *tensors*, rejecting mixed non-CPU devices."""
+    non_cpu: str | None = None
+    saw_tensor = False
+    for item in tensors:
+        if item is None:
+            continue
+        if not (
+            hasattr(item, "shape")
+            or hasattr(item, "device")
+            or hasattr(item, "__dlpack__")
+        ):
+            continue
+        saw_tensor = True
+        dev = normalize_device_str(backend.device_of(item))
+        if dev != "cpu":
+            if non_cpu is not None and non_cpu != dev:
+                raise ValueError(
+                    f"Mixed accelerator devices are not supported: {non_cpu!r} vs {dev!r}."
+                )
+            non_cpu = dev
+    if non_cpu is not None:
+        return non_cpu
+    if not saw_tensor and default is not None:
+        return normalize_device_str(default)
+    return "cpu"
+
+
 def normalize_backend_family(backend_name: str) -> str:
-    """Normalize backend names (e.g. 'hybrid_cpu_only', 'hybrid_gpu_avail') to family."""
-    lower = backend_name.strip().lower()
-    if lower in ("torch", "pytorch"):
-        return "torch"
-    if lower == "jax":
-        return "jax"
-    if (
-        lower == "hybrid"
-        or lower.startswith("hybrid_")
-        or lower in ("cupy", "numba", "numba_cpu")
-    ):
-        return "hybrid"
-    raise ValueError(f"Unsupported backend_name {backend_name!r}.")
+    """Normalize backend names (e.g. 'hybrid_cpu_only', 'hybrid_gpu_avail') to family via SSOT."""
+    from fluxway.common.tensor.backend.registry import TensorBackendRegistry
+
+    return TensorBackendRegistry.normalize_family(backend_name)
 
 
 def target_domain_for_backend(backend_name: str, device_str: str) -> str:

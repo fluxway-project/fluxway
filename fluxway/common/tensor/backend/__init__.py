@@ -7,11 +7,16 @@ import contextlib
 from fluxway.common.tensor.backend.base import (
     TensorBackend,
     allocate_mutable_buffer,
+    infer_common_device,
     normalize_backend_family,
     target_domain_for_backend,
 )
 from fluxway.common.tensor.backend.hybrid import HybridBackend
 from fluxway.common.tensor.backend.jax import JAXViewWrapper, JaxBackend
+from fluxway.common.tensor.backend.registry import (
+    TensorBackendRegistration,
+    TensorBackendRegistry,
+)
 from fluxway.common.tensor.backend.torch import TorchBackend
 from fluxway.common.tensor.dlpack import (
     DLPackCompatibleNDArray,
@@ -35,30 +40,20 @@ def get_backend() -> TensorBackend:
     return _BACKEND
 
 
-def set_backend(name: str):
+def set_backend(name: str) -> TensorBackend:
     global _BACKEND
-    if name.lower() == "jax":
-        _BACKEND = JaxBackend()
-    elif name.lower() in ["torch", "pytorch"]:
-        _BACKEND = TorchBackend()
-    elif name.lower() == "cupy":
-        _BACKEND = HybridBackend(default_device="gpu")
-    elif name.lower() in ("numba", "numba_cpu"):
-        _BACKEND = HybridBackend(default_device="cpu", enable_numba_jit=True)
-    elif name.lower() == "hybrid":
-        _BACKEND = HybridBackend()
-    else:
-        raise ValueError(f"Unknown backend: {name}")
+    backend = TensorBackendRegistry.create(name)
+    _BACKEND = backend
+    return backend
 
 
-def set_hybrid_device(device: str) -> None:
+def configure_worker_backend(name: str, device: str) -> TensorBackend:
+    """Single-source-of-truth worker tensor backend initializer backed by TensorBackendRegistry."""
     global _BACKEND
-    backend = HybridBackend(
-        default_device=device,
-        enable_numba_jit=device == "cpu",
-    )
+    backend = TensorBackendRegistry.create_for_worker(name, device)
     backend.initialize_worker_runtime()
     _BACKEND = backend
+    return backend
 
 
 @contextlib.contextmanager
@@ -79,18 +74,21 @@ __all__ = [
     "JAXViewWrapper",
     "JaxBackend",
     "TensorBackend",
+    "TensorBackendRegistration",
+    "TensorBackendRegistry",
     "TorchBackend",
     "allocate_mutable_buffer",
     "as_native_zerocopy",
+    "configure_worker_backend",
     "ensure_cpu_serializable",
     "ensure_dlpack_compatible_ndarray",
     "force_writable",
     "get_backend",
+    "infer_common_device",
     "normalize_backend_family",
     "prepare_cpu_view_for_object_store",
     "prepare_dlpack_input",
     "set_backend",
-    "set_hybrid_device",
     "target_domain_for_backend",
     "use_backend",
 ]

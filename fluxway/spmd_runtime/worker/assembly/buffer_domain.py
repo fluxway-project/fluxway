@@ -22,7 +22,6 @@ from fluxway.common.tensor.dlpack import (
     is_torch_tensor,
     normalize_device_str,
     numpy_to_torch_cpu_zerocopy,
-    prepare_torch_for_dlpack,
     resolve_visible_cuda_device_index,
     torch_cpu_tensor_to_numpy_zerocopy,
     torch_from_dlpack,
@@ -415,19 +414,7 @@ def copy_into_slice(dst_slice: Any, src_payload: Any) -> bool:
 
 def finalize_mutable_buffer_to_backend(buf: Any, *, backend: Any) -> Any:
     """Transfer ownership of a mutable staging buffer to the active compute backend."""
-    family = normalize_backend_family(backend.name())
-    if family == "jax":
-        if is_torch_tensor(buf):
-            import jax.dlpack as jdlpack
-
-            prepared = prepare_torch_for_dlpack(
-                buf, operation="DirectPlacement JAX finalize"
-            )
-            return jdlpack.from_dlpack(prepared)
-        return backend.as_tensor(buf)
-    if family in ("torch", "hybrid"):
-        return buf
-    return backend.as_tensor(buf)
+    return backend.finalize_mutable_buffer(buf)
 
 
 def has_duplicate_slots(slots: Any) -> bool:

@@ -15,7 +15,7 @@ import threading
 import asyncio
 import numpy as np
 
-from fluxway.common.tensor.backend import get_backend
+from fluxway.common.tensor.backend import get_backend, infer_common_device
 from fluxway.common.tensor.dlpack import is_gpu_payload
 from fluxway.common.coherence import CoherenceInstance
 from fluxway.transport.planner import DestinationAssignment, TransportPlanner
@@ -2408,7 +2408,12 @@ def _jit_plan_and_pack(
         for ax, dyn in zip(domain_static.axes, indices_dyn, strict=True)
     )
     domain = dataclasses.replace(domain_static, axes=merged_axes)
-    plan = TransportPlanner.compute_plan(src_local_rank, domain)
+    payload_dev = infer_common_device(payloads_tuple, backend, default="cpu")
+    plan = TransportPlanner.compute_plan(
+        src_local_rank,
+        domain,
+        target_device=payload_dev if payload_dev != "cpu" else None,
+    )
     (
         flat_buffers_lists,
         counts_per_payload,

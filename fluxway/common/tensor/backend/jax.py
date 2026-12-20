@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from math import prod
 import sys
@@ -13,6 +14,7 @@ import numpy as np
 from fluxway.common.coherence.allocation import AllocationDescriptor
 from fluxway.common.coherence.types import PhysicalMutability
 from fluxway.common.tensor.backend.base import (
+    DeviceMemoryStats,
     TensorBackend,
     _unwrap_ragged,
     jax_allocation_descriptor,
@@ -22,27 +24,47 @@ from fluxway.common.tensor.dlpack import (
     _get_cupy_module,
     ensure_dlpack_compatible_ndarray,
     is_torch_tensor,
+    normalize_device_str,
     prepare_torch_for_dlpack,
 )
 from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.common.tensor.protocol import is_transport_tensor
-from fluxway.common.tensor.backend.base import DeviceMemoryStats
 
 
 class JaxBackend(TensorBackend):
-    def __init__(self):
+    _default_device: str | None = None
+
+    def __init__(self, default_device: str | None = None):
         import jax
         import jax.numpy as jnp
 
         self._jnp = jnp
         self._jax = jax
         self._enable_x64 = jax.enable_x64
+        if default_device is not None:
+            try:
+                self._default_device: str | None = normalize_device_str(default_device)
+            except ValueError as exc:
+                raise ValueError(
+                    f"JaxBackend.default_device is invalid ({default_device!r}): {exc}"
+                ) from exc
+        else:
+            self._default_device = None
         _register_jax_view_pytree()
         from fluxway.common.tensor.transport_tensor import (
             register_transport_tensor_jax_pytree,
         )
 
         register_transport_tensor_jax_pytree()
+
+    def initialize_worker_runtime(self) -> None:
+        if self._default_device is not None and self._default_device.startswith("cuda"):
+            devices = [d for d in self._jax.devices() if d.platform in ("cuda", "gpu")]
+            if not devices:
+                raise RuntimeError(
+                    f"JaxBackend(default_device={self._default_device!r}) requested "
+                    "but no JAX GPU devices are available."
+                )
 
     def _x64_scope(self):
         return self._enable_x64()
@@ -91,6 +113,8 @@ class JaxBackend(TensorBackend):
             if preferred.platform in ("cuda", "gpu"):
                 return f"cuda:{int(preferred.id)}"
             return "cpu"
+        if self._default_device is not None:
+            return self._default_device
         default_platform = self._jax.default_backend()
         if default_platform in ("cuda", "gpu"):
             return "cuda"
@@ -147,9 +171,21 @@ class JaxBackend(TensorBackend):
     def resolve_dtype(self, dtype: Any) -> Any:
         return DTypeRegistry.to_numpy_dtype(dtype)
 
-    @property
-    def is_jax(self) -> bool:
-        return True
+    def compile_callable(
+        self, func: Callable[..., Any], **kwargs: Any
+    ) -> Callable[..., Any]:
+        return self._jax.jit(func, **kwargs)
+
+    def lookup_mesh_devices(self, mesh: Any, coords: tuple[Any, ...]) -> Any:
+        return self.as_tensor(mesh.device_ids)[coords]
+
+    def finalize_mutable_buffer(self, buf: Any) -> Any:
+        if is_torch_tensor(buf):
+            prepared = prepare_torch_for_dlpack(
+                buf, operation="DirectPlacement JAX finalize"
+            )
+            return self._jax.dlpack.from_dlpack(prepared)
+        return self.as_tensor(buf)
 
     def requires_static_shapes(self) -> bool:
         # JaxBackend always traces through ``jax.jit``; capacity
@@ -443,6 +479,10 @@ class JaxBackend(TensorBackend):
         with self._x64_scope():
             return self._jnp.where(condition, x, y)
 
+    def clip(self, x: Any, min_value: Any, max_value: Any) -> Any:
+        with self._x64_scope():
+            return self._jnp.clip(x, min_value, max_value)
+
     def repeat_interleave(
         self,
         x: Any,
@@ -461,6 +501,15 @@ class JaxBackend(TensorBackend):
 
     def nonzero(self, x: Any, *, size: Any = None, fill_value: Any = None) -> Any:
         return self._jnp.nonzero(x, size=size, fill_value=fill_value)
+
+    def nonzero_1d(
+        self, mask: Any, *, static_size: int | None = None, fill_value: int = -1
+    ) -> Any:
+        if static_size is not None:
+            nz = self.nonzero(mask, size=static_size, fill_value=fill_value)
+        else:
+            nz = self.nonzero(mask)
+        return self.reshape(nz[0], (-1,))
 
     def dynamic_slice(self, x: Any, start: Any, size: Any) -> Any:
         if isinstance(x, JAXViewWrapper):

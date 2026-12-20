@@ -108,7 +108,7 @@ def test_function_partition_resource_handle_cloudpickle_roundtrip() -> None:
     with bind_resource_registry(registry):
         spec = config.to_spec()
 
-    # Serialization across process boundary (e.g., Driver -> Worker)
+    # Serialization across process boundary (e.g., Coordinator -> Worker)
     restored_spec = ray.cloudpickle.loads(ray.cloudpickle.dumps(spec))
     assert restored_spec.partition == P("shard")
     assert restored_spec.is_dynamic

@@ -9,7 +9,7 @@ from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.tensor.backend import (
     HybridBackend,
     get_backend,
-    set_hybrid_device,
+    configure_worker_backend,
 )
 from fluxway.common.tensor.sharding import P, ShardingSpec
 from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
@@ -182,7 +182,7 @@ def test_cuda_ragged_pack_adopts_numpy_receipt_plan_once():
 def test_cuda_frame_retentions_header_on_host_and_all_payloads_on_device():
     cp = pytest.importorskip("cupy")
     try:
-        set_hybrid_device("cuda")
+        configure_worker_backend("hybrid", "cuda")
     except RuntimeError as exc:
         pytest.skip(str(exc))
     source_mesh = DeviceMesh(("source",), (1,), [0])
