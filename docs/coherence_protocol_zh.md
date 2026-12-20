@@ -9,9 +9,9 @@ Fluxway 用 MESI 状态控制张量存储的访问权限。这是软件权限协
 ## 身份与状态责任者
 
 ```text
-Subject           = (owner_spmd_code, owner_rank, logical_tuuid)
+Subject           = (owner_spmd_index, owner_rank, logical_tensor_id)
 CoherenceInstance = (Subject, epoch)
-route_code        -> 编译后的直接边及 logical_tuuid
+route_code        -> 编译后的直接边及 logical_tensor_id
 child_slot        <-> 该逻辑张量的直接子端点
 ```
 
@@ -37,7 +37,7 @@ from fluxway.common.coherence import (
 )
 
 directory = CoherenceDirectory()
-subject = CoherenceSubject(owner_spmd_code=1, owner_rank=2, logical_tuuid=41)
+subject = CoherenceSubject(owner_spmd_index=1, owner_rank=2, logical_tensor_id=41)
 old = CoherenceInstance(subject, epoch=7)
 new = CoherenceInstance(subject, epoch=8)
 directory.publish_local_payload(subject, old.epoch)
@@ -98,18 +98,18 @@ I5 表示实例本地静默。归还父级授权还要求稳定父级权限和�
 I6 由 `CoherenceSequencer.issue_intent()` 检查，重复或倒退版本抛出
 `CoherenceStateTransitionError`；单独的目录准入不会拒绝独立的较旧实例。
 
-只有显式本地发布、携带载荷的 `BUS_RD` 或有效存储交接才能建立可访问内容。
+只有显式本地发布、携带载荷的 `READ_REQUEST` 或有效存储交接才能建立可访问内容。
 新建目录项仍为 `I`。
 
 ```mermaid
 stateDiagram-v2
   [*] --> I
   I --> E: 本地发布或新交接主体
-  I --> S: 携带载荷的 BUS_RD
+  I --> S: 携带载荷的 READ_REQUEST
   E --> S: 本地读取或下游共享
   S --> E: 最后一个共享释放
   E --> M: 本地写入
-  S --> M: 本地升级或获准 RFO(Read For Ownership)
+  S --> M: 本地升级或获准 WRITE_OWNERSHIP_REQUEST(Read For Ownership)
   M --> E: 无父级所有权时释放写者
   M --> I: 交接使旧主体退休
   E --> I: 委派所有权
@@ -121,17 +121,17 @@ stateDiagram-v2
 | 事件 | 前提 | 结果 |
 | --- | --- | --- |
 | `PublishLocal` | `I`，无父级权限，本地静默 | `E` |
-| `PrRd` | 内容有效，未撤销，无独占子端点、活动或挂起写者 | 读取令牌；`E` 变为 `S` |
-| `PrWr` | 内容有效，本地和子端点共享及交付已排空，父级非共享 | 写入令牌；`M` |
-| `TxBusRd` | `E`/`S` 或显式本地发布，无写者、独占子端点、撤销或挂起写者 | 设置共享位；`S` |
-| `RxBusRd` | 无冲突权限、写者、独占子端点或活动共享 | 父级权限 `SHARED`；`S` |
+| `LOCAL_READ` | 内容有效，未撤销，无独占子端点、活动或挂起写者 | 读取令牌；`E` 变为 `S` |
+| `LOCAL_WRITE` | 内容有效，本地和子端点共享及交付已排空，父级非共享 | 写入令牌；`M` |
+| `SEND_READ_REQUEST` | `E`/`S` 或显式本地发布，无写者、独占子端点、撤销或挂起写者 | 设置共享位；`S` |
+| `RECV_READ_REQUEST` | 无冲突权限、写者、独占子端点或活动共享 | 父级权限 `SHARED`；`S` |
 | `BeginGrantReturn` | 父级权限为 `SHARED`/`OWNERSHIP`，本地静默 | 归还令牌；权限 `NONE`；`I` |
 | `CompleteGrantReturn` | 匹配活动归还令牌 | 消费令牌并清除对应事务 |
 | `TxOwnershipGrant` | 有效写令牌，本地和子端点共享及交付已排空 | 设置独占子端点；`I` |
 | `RxOwnershipGrant` | 父级权限为 `SHARED`，无本地和子端点共享或独占子端点 | 父级权限 `OWNERSHIP` |
 | `TxOwnershipCancel` | 父级权限为 `OWNERSHIP`，无本地写者，尚未开始 `CALL` | 权限 `NONE`；`I` |
-| `RxSnoopInval` | 未撤销，无所有权权限、`M`、写者或独占子端点 | 标记撤销中 |
-| `AckSnoopInval` | 已标记撤销，本地和子端点共享及所有权已排空 | `I` |
+| `RECV_INVALIDATE` | 未撤销，无所有权权限、`M`、写者或独占子端点 | 标记撤销中 |
+| `ACK_INVALIDATE` | 已标记撤销，本地和子端点共享及所有权已排空 | `I` |
 
 ## 等待本地访问
 
@@ -179,7 +179,7 @@ asyncio.run(local_write_after_read())
 
 ## 共享交付与归还
 
-`BUS_RD` 的顺序是：本地发布，登记子端点共享与交付回执，发送载荷，
+`READ_REQUEST` 的顺序是：本地发布，登记子端点共享与交付回执，发送载荷，
 接收端校验并安装共享授权，再存入邮箱。接收成功只结束交付，不结束授权。
 子端点必须等算子、别名和后代使用结束后才归还。
 
@@ -231,7 +231,7 @@ sequenceDiagram
     participant C as 子端点与邮箱
     participant U as 受控消费者与后代
     P->>D: 发布本地载荷，委派共享并登记交付回执
-    P->>C: BUS_RD 携带张量载荷
+    P->>C: READ_REQUEST 携带张量载荷
     C->>C: 校验并安装父级共享授权，再存入邮箱
     C-->>P: ReceiverIngressCompletion
     P->>D: 完成交付回执
@@ -249,7 +249,7 @@ sequenceDiagram
 
 ## 独占所有权、失效与取消
 
-只有当前共享者可以通过 `RFO` 请求所有权。`CALL` 前，子端点排队请求写权限，
+只有当前共享者可以通过 `WRITE_OWNERSHIP_REQUEST` 请求所有权。`CALL` 前，子端点排队请求写权限，
 释放执行读取令牌并排空本地别名和后代。父端点阻止新共享，等待交付完成，
 并发撤销其他直接子端点。共享全部排空后，父端点进入 `I` 并发送 `OWNERSHIP_GRANT`；
 子端点接收所有权，获取写令牌，然后继续 `CALL`。
@@ -304,7 +304,7 @@ sequenceDiagram
     participant A as 其他子端点 A
     participant B as 其他子端点 B
     C->>C: CALL 前排队写请求，释放读取令牌并排空别名
-    C->>P: RFO
+    C->>P: WRITE_OWNERSHIP_REQUEST
     P->>P: 阻止新共享，等待在途交付，收回请求者共享
     par 撤销直接子端点 A
         P->>A: SNOOP_INVALIDATE
@@ -576,7 +576,7 @@ async def release_inputs(
 
 这是释放生命周期，不是提交与回滚事务。已经撤销的授权没有第二条归还路由。
 本地引用授权也经过相同阶段，只是父级路由为空；释放读取令牌不能绕过别名静默。
-`ROUTING_MISS` 张量条目仍携带 `BUS_RD`，但本地授权的 `parent_return_required=False`：
+`ROUTING_MISS` 张量条目仍携带 `READ_REQUEST`，但本地授权的 `parent_return_required=False`：
 发送端没有创建子端点委派，因此接收端只释放本地令牌，不虚构上游归还。
 
 步骤完成后，`_commit_finished_steps` 在受跟踪的后台任务中启动释放，
@@ -676,8 +676,8 @@ assert allocations.binding(new).descriptor.owner is values
 | 编码 | 动作 | 载荷 | 方向 |
 | --- | --- | --- | --- |
 | 0 | `NONE` | 由帧类型决定 | 无 |
-| 1 | `BUS_RD` | 张量数据必须携带 | 父到子 |
-| 2 | `RFO` | 禁止 | 子到父 |
+| 1 | `READ_REQUEST` | 张量数据必须携带 | 父到子 |
+| 2 | `WRITE_OWNERSHIP_REQUEST` | 禁止 | 子到父 |
 | 3 | 保留，本地升级仅在内部发生 | 禁止 | 非法 |
 | 4 | `SNOOP_INVALIDATE` | 禁止 | 父到子 |
 | 5 | `GRANT_RETURN` | 禁止 | 子到父 |
@@ -686,7 +686,7 @@ assert allocations.binding(new).descriptor.owner is values
 | 8 | `OWNERSHIP_CANCEL` | 禁止 | 子到父 |
 | 9-15 | 保留 | 禁止 | 非法 |
 
-张量传输帧携带 `BUS_RD`。只有头部的一致性帧在邮箱存放前处理，不改变到达计数。
+张量传输帧携带 `READ_REQUEST`。只有头部的一致性帧在邮箱存放前处理，不改变到达计数。
 一帧只有一种动作与版本；按端点、动作、版本分组，不同端点经 Ray/Axon 数据面处理器并发发送。
 
 同一语义张量可以通过本地引用、本地邮箱帧或远程 DLPack 载体传递。

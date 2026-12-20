@@ -56,19 +56,19 @@ Fluxway is organized into five specialized planes:
 1. **Control plane**: owns global graph compilation, placement optimization, lifecycle coordination, ingestion layouts, and distributed checkpoint transactions.
 2. **Coordinator / coordination plane**: supervises each SPMD mesh, coordinating step synchronization, flow-control credit, and worker health.
 3. **Worker / execution plane**: executes partitioned user operators, managing local step pipelines, input assembly, and local checkpoint state.
-4. **Data / transport plane**: handles peer-to-peer tensor delivery, cache coherence (MESI), frame batching, two-phase endpoint exchange, and pluggable transport carriers (`AxonDataPlane`, `RayActorDataPlane`, opt-in `RayRdtDataPlane`, `LocalWorkerDataPlane`).
+4. **Data / transport plane**: handles peer-to-peer tensor delivery, cache coherence (MESI), frame batching, two-phase endpoint exchange, and pluggable transport carriers (`AxonDataPlane`, `RayPlasmaDataPlane`, opt-in `RayRdtDataPlane`, `LocalWorkerDataPlane`).
 5. **Observability, diagnostics, profiling & cross-cutting plane**: provides always-on three-tier monitoring (`fluxway.monitoring`), non-blocking OS signal interception, actor exit attribution, HLC-synchronized Perfetto tracing, and dynamic resource binding.
 
 ```mermaid
 flowchart TB
     subgraph ControlPlane["Control Plane"]
         direction TB
-        CP_Ctrl["ControllerActor / Controller<br/>(Global Lifecycle & Orchestrator)"]
+        CP_Ctrl["ControlPlaneController / Controller<br/>(Global Lifecycle & Orchestrator)"]
         CP_FSM["ControllerStateMachine (FSM)<br/>& BoundedEffectScheduler (Async/Thread/Process)"]
         CP_SPMD["SPMDManager & SPMDHandle<br/>(Mesh Topology & Actor Lifecycle)"]
-        CP_Sched["PlacementPlanner & Scheduler (PGManager)<br/>(PlacementRecipe, STRICT_SPREAD)"]
-        CP_HBFc["HeartbeatManager<br/>& FlowControlManager (Credit & Health)"]
-        CP_Ing["IngestionLayoutPlanningComponent<br/>& SourceProgressSupervisor (IOLane)"]
+        CP_Sched["PlacementPlanner & ClusterPlacementScheduler (PlacementGroupManager)<br/>(PlacementRecipe, STRICT_SPREAD)"]
+        CP_HBFc["CoordinatorHeartbeatMonitor<br/>& FlowControlManager (Credit & Health)"]
+        CP_Ing["IngestionLayoutPlanningComponent<br/>& SourceProgressSupervisor (AsyncIOThreadLoop)"]
         CP_Ledger["LogicalWorkLedger & AlgebraicLayoutCompiler<br/>(Leases, ACK Frontiers, Cuts)"]
         CP_Ckpt["FluxwayCheckpointer & CheckpointRepository<br/>(2PC: STAGED -> COMMIT_DECIDED -> COMMITTED)"]
         CP_CkptReg["CheckpointComponentRegistry & Retention<br/>(SafeTensors, Orbax, WorkerLocal, Inline)"]
@@ -89,7 +89,7 @@ flowchart TB
         DR_FSM["CoordinatorStateMachine (FSM)<br/>& BoundedEffectScheduler"]
         DR_Exec["RayWorkerExecutor<br/>& CoordinatorComponentRegistry (Worker Supervision)"]
         DR_Credit["CreditManager (CreditWindow/Edges)<br/>& SPMDSynchronizer (MaxRankStepSkewSyncPolicy)"]
-        DR_Mon["SnapshotOrchestrator<br/>& HeartbeatManager (Readiness Aggregator)"]
+        DR_Mon["CoordinatorCheckpointOrchestrator<br/>& CoordinatorHeartbeatReporter (Readiness Aggregator)"]
         
         DR_Coordinator --- DR_FSM
         DR_Coordinator --> DR_Exec
@@ -103,9 +103,9 @@ flowchart TB
         WK_Lifecycle["WorkerExecutionLifecycle<br/>& StepAdmissionState (Admission Gate)"]
         WK_SourcePipe["SourcePipelineMaintenance<br/>& SourceExecutionScope (Leases & ACKs)"]
         WK_PlanExec["LocalStepPlanExecutor & LocalStepPlan<br/>(WAIT_INPUTS -> CALL_USER -> COMMIT -> SEND -> AWAIT)"]
-        WK_Mailbox["WorkerMailbox<br/>(StepBarrier & Dependency Barriers)"]
+        WK_Mailbox["WorkerMailbox<br/>(OperatorInputBarrier & Dependency Barriers)"]
         WK_Assemble["LocalInputPrepareRuntime & assembly/<br/>(buffer_domain, shard_ops, sinks, coordinator, strategies)"]
-        WK_OpMgr["OperatorManager & ExecutionDispatcher<br/>(State, Arguments, Lifecycle)"]
+        WK_OpMgr["OperatorManager & ExecutionLayoutResolver<br/>(State, Arguments, Lifecycle)"]
         WK_UserCall["UserCallableExecutor (In-Process Lane)<br/>& WorkerProcessCallRuntime (BaseReader / Subprocess Ops)"]
         WK_Ckpt["WorkerCheckpointCoordinator<br/>& CheckpointActivity (Component Save/Restore)"]
         
@@ -127,7 +127,7 @@ flowchart TB
         DP_Routing["CompiledSendPlan & CompiledTensorRoute<br/>(Dense, Sparse/MoE, Replicated, Unit Routing)"]
         DP_Wire["TransportTensor ABI & TransportFrame Envelope<br/>(Packed Flags, Headers, DLPack Segments)"]
         DP_Distrib["AsyncDataDistributor & TransportReceiver<br/>(AggregatedTransportGroup)"]
-        DP_Backends["Layered fluxway.rpc Transport Plugins:<br/>AxonDataPlane, RayActorDataPlane, RayRdtDataPlane (lazy), Local"]
+        DP_Backends["Layered fluxway.rpc Transport Plugins:<br/>AxonDataPlane, RayPlasmaDataPlane, RayRdtDataPlane (lazy), Local"]
         DP_Kernels["Assembly & Frame Table Kernels<br/>(FrameTableKernel, Numba JIT, Ragged Tensor)"]
         
         DP_Out --> DP_Coherence
@@ -144,7 +144,7 @@ flowchart TB
         CC_Mon["fluxway.monitoring<br/>(Controller/Coordinator/WorkerMonitorRuntime, AnomalyEngine,<br/>MonitorSinkRegistry: Ray Metrics, JSONL Spool, OTLP, Kafka)"]
         CC_Diag["fluxway.diagnostics<br/>(prepare_worker_runtime_env, Hook Injection,<br/>Ray SIGTERM Intercept, Non-blocking Pipe Emitter, Actor Exit)"]
         CC_Prof["fluxway.profiler<br/>(ProfilerRuntimeFactory, PerfettoTraceWriter,<br/>HLC Clock Sync, Scopes: Async/Function/Launch)"]
-        CC_Res["fluxway.common Infrastructure<br/>(ResourceRegistry, LogicalPartitionBinding, msgpack_codec)"]
+        CC_Res["fluxway.common Infrastructure<br/>(SharedObjectRegistry, LogicalPartitionBinding, msgpack_codec)"]
     end
 
     %% Inter-plane control and supervision flows
@@ -172,13 +172,13 @@ flowchart TB
 ### Architectural planes and component breakdown
 
 #### 1. Control plane (`fluxway.control_plane`)
-- **Controller Core & Lifecycle**: `ControllerActor` / `Controller` acts as the global orchestrator. `ExecutionLifecycle` manages the strict ordering of startup, restore, drain, checkpoint transactions, admission delivery, and failure propagation.
-- **State Machine & Effect Scheduler**: `ControllerStateMachine` (`ControllerFSM`) reduces cluster state via pure transition relations. Side-effects are dispatched via `BoundedLifecycleEffectScheduler` across bounded concurrency lanes (`ASYNC` for awaitable I/O, `THREAD` for blocking calls, and `PROCESS` for CPU-intensive compilation).
+- **Controller Core & Lifecycle**: `ControlPlaneController` / `Controller` acts as the global orchestrator. `ExecutionLifecycle` manages the strict ordering of startup, restore, drain, checkpoint transactions, admission delivery, and failure propagation.
+- **State Machine & Effect ClusterPlacementScheduler**: `ControllerStateMachine` (`ControllerFSM`) reduces cluster state via pure transition relations. Side-effects are dispatched via `BoundedLifecycleEffectScheduler` across bounded concurrency lanes (`ASYNC` for awaitable I/O, `THREAD` for blocking calls, and `PROCESS` for CPU-intensive compilation).
 - **SPMD & Coordinator Management**: `SPMDManager` and `SPMDHandle` maintain the SPMD mesh topology, supervise coordinator actor lifecycles, and handle coordinator registration.
-- **Placement & Scheduling**: `PlacementPlanner` solves multi-dimensional placement constraints and lexicographical objectives (`PlacementRecipe`), compiling them into heterogeneous Ray Placement Groups with `STRICT_SPREAD` pinning (`PGManager`, `Scheduler`).
-- **Health & Flow Control**: `HeartbeatManager` aggregates coordinator readiness and monitors node liveness. `FlowControlManager` regulates global step admission and buffer quotas.
-- **Data Ingestion Subsystem**: `IngestionLayoutPlanningComponent` isolates data scanning and layout planning on a dedicated `IOLane`. `SourceProgressSupervisor` drives event-driven refills, while `LogicalWorkLedger` manages work epochs, leases, ACK frontiers, and committed cuts. `AlgebraicLayoutCompiler` compiles assignments into `CompiledIngestionLayout` and `WorkerCompiledLayout`.
-- **Checkpoint Coordination**: `FluxwayCheckpointer` orchestrates distributed two-phase commit transactions (`STAGED` -> `COMMIT_DECIDED` -> `COMMITTED` / `ABANDONED`) with `CheckpointRepository`. `CheckpointRetentionCoordinator` manages version retention, while `CheckpointComponentRegistry` integrates pluggable storage components (`SafeTensors`, `Orbax`, `WorkerLocalCheckpointComponent`, `StateCheckpointComponent`).
+- **Placement & Scheduling**: `PlacementPlanner` solves multi-dimensional placement constraints and lexicographical objectives (`PlacementRecipe`), compiling them into heterogeneous Ray Placement Groups with `STRICT_SPREAD` pinning (`PlacementGroupManager`, `ClusterPlacementScheduler`).
+- **Health & Flow Control**: `CoordinatorHeartbeatMonitor` aggregates coordinator readiness and monitors node liveness. `FlowControlManager` regulates global step admission and buffer quotas.
+- **Data Ingestion Subsystem**: `IngestionLayoutPlanningComponent` isolates data scanning and layout planning on a dedicated `AsyncIOThreadLoop`. `SourceProgressSupervisor` drives event-driven refills, while `LogicalWorkLedger` manages work epochs, leases, ACK frontiers, and committed cuts. `AlgebraicLayoutCompiler` compiles assignments into `CompiledIngestionLayout` and `WorkerCompiledLayout`.
+- **Checkpoint Coordination**: `FluxwayCheckpointer` orchestrates distributed two-phase commit transactions (`STAGED` -> `COMMIT_DECIDED` -> `COMMITTED` / `ABANDONED`) with `CheckpointRepository`. `CheckpointRetentionCoordinator` manages version retention, while `CheckpointComponentRegistry` integrates pluggable storage components (`SafeTensors`, `Orbax`, `CloudpickleCheckpointComponent`, `InlineCheckpointComponent`).
 
 #### 2. Coordinator / coordination plane (`fluxway.spmd_runtime.coordinator`)
 - **SPMD Coordinator Actor**: `SPMDCoordinator` serves as the supervisory root for an entire SPMD mesh node.
@@ -196,21 +196,21 @@ flowchart TB
   class Input:
       ...
   ```
-- **Snapshot & Health Monitoring**: `SnapshotOrchestrator` coordinates local worker state snapshots during checkpoints, while `HeartbeatManager` runs a non-blocking `PeriodicAsyncLoop` on the coordinator event loop to aggregate worker health and readiness.
+- **Snapshot & Health Monitoring**: `CoordinatorCheckpointOrchestrator` coordinates local worker state snapshots during checkpoints, while `CoordinatorHeartbeatReporter` runs a non-blocking `PeriodicAsyncLoop` on the coordinator event loop to aggregate worker health and readiness.
 
 #### 3. Worker / execution plane (`fluxway.spmd_runtime.worker`)
 - **SPMD Worker Actor**: `SPMDWorker` represents a physical rank/shard in the SPMD mesh, executing partitioned user operators.
 - **Worker Execution Lifecycle**: `WorkerExecutionLifecycle` manages worker states and enforces execution gates via `StepAdmissionState` (`AdmissionAction`, `AdmissionDecision`).
 - **Source Ingestion Pipeline**: `SourcePipelineMaintenance` and `SourceExecutionScope` maintain the worker's active step queue, checking credit and pipeline depth before step acquisition. `SourceWorkRuntime` and `SourceAcknowledgementRuntime` report work leases and submit ACKs asynchronously.
 - **Local Step Plan Executor**: `LocalStepPlanExecutor` runs the 5-phase operator micro-step lifecycle:
-  1. `WAIT_INPUTS`: Waits for required tensor frames to arrive in `OperatorMailbox` and fulfills `StepBarrier` or direct local completeness requirements.
+  1. `WAIT_INPUTS`: Waits for required tensor frames to arrive in `OperatorMailbox` and fulfills `OperatorInputBarrier` or direct local completeness requirements.
   2. `CALL_USER`: Prepares operator arguments and invokes user callables.
   3. `COMMIT`: Commits operator outputs and state.
   4. `SEND_OUTPUT`: Submits outputs to outbound transport queues.
   5. `AWAIT_SEND`: Confirms that carrier ingress completed.
-- **Operator Mailbox, Direct Placement & Input Assembly**: Built on the unified `OperatorMailbox` abstraction, separating `DirectLocalMailbox` (zero-lock fast-path for `local_only` edges) from `DelegatedWorkerMailbox` (delegates distributed ingress and `StepBarrier` synchronization to `WorkerMailbox`). The layered `fluxway/spmd_runtime/worker/assembly/` package (`buffer_domain.py`, `shard_ops.py`, `sinks.py`, `coordinator.py`, `strategies.py`) provides a single source of truth for mutable staging buffers, shard/origin operations, polymorphic `PlacementSink` implementations (`ContiguousSliceSink`, `IndexedScatterSink`), `TargetPlacementCoordinator` pre-receive reservation, cross-producer `global_shape` consensus, and static / dynamic-to-static / fused to-dynamic assembly.
-- **Operator Management & Dispatch**: `OperatorManager` and `ExecutionDispatcher` manage operator instances, lifecycle hooks, and dependency route resolution.
-- **Execution Lanes**: `UserCallableExecutor` runs in-process operators on `UserCallableLane`. For operators requiring process isolation (such as `BaseReader` and `GrainReader`), `WorkerProcessCallRuntime` coordinates subprocess worker execution.
+- **Operator Mailbox, Direct Placement & Input Assembly**: Built on the unified `OperatorMailbox` abstraction, separating `DirectLocalMailbox` (zero-lock fast-path for `local_only` edges) from `DelegatedWorkerMailbox` (delegates distributed ingress and `OperatorInputBarrier` synchronization to `WorkerMailbox`). The layered `fluxway/spmd_runtime/worker/assembly/` package (`buffer_domain.py`, `shard_ops.py`, `sinks.py`, `coordinator.py`, `strategies.py`) provides a single source of truth for mutable staging buffers, shard/origin operations, polymorphic `TargetBufferSink` implementations (`ContiguousSliceSink`, `IndexedScatterSink`), `TargetBufferAssembler` pre-receive reservation, cross-producer `global_shape` consensus, and static / dynamic-to-static / fused to-dynamic assembly.
+- **Operator Management & Dispatch**: `OperatorManager` and `ExecutionLayoutResolver` manage operator instances, lifecycle hooks, and dependency route resolution.
+- **Execution Lanes**: `UserCallableExecutor` runs in-process operators on `UserCallableDispatchMode`. For operators requiring process isolation (such as `BaseReader` and `GrainReader`), `WorkerProcessCallRuntime` coordinates subprocess worker execution.
 - **Local Checkpoint Persistence & Diagnostics**: `WorkerCheckpointCoordinator` and `CheckpointActivity` persist local component state to storage while holding execution gates closed at the checkpoint cut. Pure execution-stall and wait-state snapshots are computed in `fluxway.spmd_runtime.worker.diagnostics`.
 
 #### 4. Data / transport plane (`fluxway.transport` & `fluxway.rpc`)
@@ -227,7 +227,7 @@ flowchart TB
   - Distribution: `AsyncDataDistributor`, `TransportReceiver`, and `AggregatedTransportGroup`.
   - Transport Plugins (`fluxway.rpc`, managed via `DataPlaneRegistry` and two-phase endpoint exchange):
     - `AxonDataPlane` / `AxonServerEndpoint`: Standalone peer-to-peer UCX/RDMA transport supporting CPU and CUDA memory, zero-pickle `invoke_raw` headers, receiver RNDV `memory_policy` direct placement, and strict Local Deposit Boundary semantics.
-    - `RayActorDataPlane`: Ray actor RPC and Plasma Object Store carrier with native async `ObjectRef` resolution via `UnifiedExternalSegmentResolver`.
+    - `RayPlasmaDataPlane`: Ray actor RPC and Plasma Object Store carrier with native async `ObjectRef` resolution via `UnifiedExternalSegmentResolver`.
     - `RayRdtDataPlane` & `fluxway.rpc.transports.ray.rdt` (opt-in, lazy-loaded): One-sided Ray Direct Transport (`nixl`, `cuda_ipc`) graph-edge plugin and external ecosystem ingress/egress adapters (`bridge.py`).
     - `LocalWorkerDataPlane`: Same-process direct delivery carrier.
   - Assembly Kernels: `FrameTableKernel`, `ragged.py`, and Numba JIT kernels for accelerated frame table assembly.
@@ -236,7 +236,7 @@ flowchart TB
 - **Always-On Monitoring & Telemetry (`fluxway.monitoring`)**: Built-in low-overhead runtime monitoring across Workers, Coordinators, and the Controller. It publishes low-cardinality metrics to `ray.util.metrics` (aggregated per SPMD by default), carries compact worker and coordinator summaries inside existing heartbeats (no extra steady-state RPCs, no GPU sync), buffers detailed records in a bounded async `AsyncBatchDispatcher` for pluggable exporters (`JsonlSpoolConfig`, `OtlpExporterConfig`, `KafkaExporterConfig`), and provides `fw.metrics` along with `GraphExecution.health()` / `telemetry()` / `anomalies()` / `events()` / `inspect_ray_state()`. See [monitoring](monitoring.md).
 - **Non-blocking Diagnostics**: `prepare_worker_runtime_env` injects `worker_process_setup_hook` into Ray workers. Intercepts Ray SIGTERM handlers, delegating signals through a non-blocking pipe (`os.pipe()` with `os.set_blocking(..., False)`) to a background daemon emitter (`_SignalEventEmitter`), avoiding blocking I/O in signal context. `report_actor_exit` attributes process terminations.
 - **High-Resolution Distributed Profiler**: `ProfilerRuntimeFactory` and `PerfettoTraceWriter` output Perfetto `.pftrace` files and Google Model Explorer graph bundles. Synchronizes events across nodes using Hybrid Logical Clocks (`TraceClockSource`), with hierarchical scopes (`async_scope`, `function_scope`) and explicit user launch boundaries via `scope().launched()`.
-- **Dynamic Resource Registry**: `ResourceRegistry` and `LogicalPartitionBinding` bind dynamic runtime resources (`ResourceHandle(namespace, resource_id)`) across partitions.
+- **Dynamic Resource Registry**: `SharedObjectRegistry` and `LogicalPartitionBinding` bind dynamic runtime resources (`SharedObjectHandle(namespace, resource_id)`) across partitions.
 - **Tensor Backend Registry & Serialization**: `TensorBackendRegistry` (`fluxway.common.tensor.backend.registry`) manages pluggable tensor backends (PyTorch, Hybrid, JAX) with zero-copy DLPack bridging and fail-fast `SPMDConfig` validation; binary MessagePack serialization is handled via `msgpack_codec.py`.
 
 ## Build and inspect a graph
@@ -274,7 +274,7 @@ class Consumer:
         self.last_value = item
 
 
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node("source", Producer)
 builder.add_node("sink", Consumer)
 builder.add_func_edge(
@@ -411,9 +411,9 @@ the plan. Multi-node execution requires compatible node environments and a share
 checkpoint repository when recovery is enabled.
 
 Runtime-bound dynamic resources (such as dynamic routing tables, device meshes, or rank
-providers) are managed through `ResourceRegistry` (`fluxway.common.runtime.resource_registry`)
-and referenced via `ResourceHandle(namespace, resource_id)`. The active registry context is established
-by `bind_resource_registry`. `LogicalPartitionBinding` selects worker-local values
+providers) are managed through `SharedObjectRegistry` (`fluxway.common.runtime.shared_object_registry`)
+and referenced via `SharedObjectHandle(namespace, resource_id)`. The active registry context is established
+by `bind_shared_object_registry`. `LogicalPartitionBinding` selects worker-local values
 by logical partition, optionally projecting selected layout axes. It does not define
 a physical-rank remapping or authorize topology changes during restore; those remain
 part of the component's [checkpoint contract](checkpoint.md#topology).
@@ -437,9 +437,9 @@ alone owns leases, ACK frontiers and committed cuts. Coordinator activation chec
 state is empty. Restore reconstructs plans
 and bindings before applying the logical committed cut.
 
-`IngestionLayoutPlanningComponent` manages the lifecycle of source bindings and adapters. Binding construction, data scanning, and resource disposal run on a dedicated `IOLane`, while pure compilation uses a persistent process pool. On shutdown, the planner rejects new requests, drains in-flight operations, shuts down the adapter and compiler pool concurrently, and reclaims lane resources.
+`IngestionLayoutPlanningComponent` manages the lifecycle of source bindings and adapters. Binding construction, data scanning, and resource disposal run on a dedicated `AsyncIOThreadLoop`, while pure compilation uses a persistent process pool. On shutdown, the planner rejects new requests, drains in-flight operations, shuts down the adapter and compiler pool concurrently, and reclaims lane resources.
 
-The planner and `IOLane` use `AsyncOperationSupervisor` and `AsyncCloseOnce` for concurrency safety: cancelling a caller's wait does not leak background tasks or resources, closure executes idempotently, and reentrant self-awaits are prevented from deadlocking. See [source coordination](source_coordination.md) for sequence details.
+The planner and `AsyncIOThreadLoop` use `AsyncOperationSupervisor` and `AsyncCloseOnce` for concurrency safety: cancelling a caller's wait does not leak background tasks or resources, closure executes idempotently, and reentrant self-awaits are prevented from deadlocking. See [source coordination](source_coordination.md) for sequence details.
 
 Planner and ledger publication is installed in
 one owner-loop section without suspension; validation and installation costs still

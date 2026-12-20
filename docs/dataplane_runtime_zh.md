@@ -91,7 +91,7 @@ def publication_callback(
 登记一次委派，然后并发启动全部目标入队。目标批次只是物理载体，不是独立的排序单元。
 逐目标调用 `CoherenceSequencer.commit_payload()` 会增加额外排序边界。
 
-`_ChildDeliveryReceipts` 统一拥有目录回执的终态转换。任一入队失败时，取消尚未完成的同级任务，
+`_ChildDeliveryAcks` 统一拥有目录回执的终态转换。任一入队失败时，取消尚未完成的同级任务，
 按相反顺序将已登记回执完成为失败，并传播原始异常。目标重试或超时不能代替接收成功证明。
 
 ```mermaid
@@ -132,7 +132,7 @@ sequenceDiagram
 
 承载方证明接收准入完成，并且不再保留发送端引用后，才返回 `ReceiverIngressCompletion`。
 对于处理器上的 Ray 传输，等待接收端完成帧准入和邮箱存放可得到该完成证明。
-发布运行时检查返回类型及两个证明标志，再按声明的批次身份记录 `ReceiverAcceptanceReceipt`：
+发布运行时检查返回类型及两个证明标志，再按声明的批次身份记录 `ReceiverAcceptanceAck`：
 
 ```text
 (publication_id, instance, child_slot, context_index, target_rank, batch_seq)
@@ -148,7 +148,7 @@ import numpy as np
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
 from fluxway.common.coherence.payload_lifetime import (
     PayloadLifetime,
-    ReceiverAcceptanceReceipt,
+    ReceiverAcceptanceAck,
     ReferencePayloadRecycler,
     payload_handle,
 )
@@ -164,7 +164,7 @@ lifetime = PayloadLifetime(
 lifetime.retain_local_lease()
 for child_slot in (0, 1):
     lifetime.accept(
-        ReceiverAcceptanceReceipt(
+        ReceiverAcceptanceAck(
             publication_id=1,
             instance=instance,
             child_slot=child_slot,
@@ -196,7 +196,7 @@ assert lifetime.released
    - 计算完成后，通过 `clear_step_sync()` 或 `clear_step()` 立即释放步进槽位。
 2. **委托工作进程邮箱（`DelegatedWorkerMailbox`）**：
    - 面向跨 Rank、跨节点或异构传输的入站数据，委托由共享的 `WorkerMailbox` 统一处理。
-   - 维护完整的步进栅障（`StepBarrier`）与依赖条件裁决（`CompiledDependencyCondition`）。
+   - 维护完整的步进栅障（`OperatorInputBarrier`）与依赖条件裁决（`CompiledDependencyCondition`）。
 
 ```mermaid
 flowchart TD
@@ -216,8 +216,8 @@ flowchart TD
 
     subgraph Distributed["分布式委托路径"]
         DistPath --> IngressQueue["异步入站队列与帧准入"]
-        IngressQueue --> StepBarrier["StepBarrier 栅障与依赖条件裁决"]
-        StepBarrier --> DistAssemble["组装入参并派发调度"]
+        IngressQueue --> OperatorInputBarrier["OperatorInputBarrier 栅障与依赖条件裁决"]
+        OperatorInputBarrier --> DistAssemble["组装入参并派发调度"]
     end
 ```
 
@@ -322,7 +322,7 @@ def consume_dlpack(tensor: TransportTensor, consume: Callable[[Any], Any]) -> An
 
 同进程别名、同节点 Ray 交付和跨节点传输需要分别测量。读取与输入进程同节点本身并不保证使用共享内存传输。
 小于 `data_plane_ray_object_store_threshold_bytes`（或该阈值为 `0`）时，
-`RayActorDataPlane` 通过 Ray RPC 内联传递载荷，即使只读 NumPy 数组也可能使用私有内存；
+`RayPlasmaDataPlane` 通过 Ray RPC 内联传递载荷，即使只读 NumPy 数组也可能使用私有内存；
 达到或超过阈值时则走下文的 Ray Plasma Object Store 路径。装配时直接引用收到的数组，
 不能证明交付过程没有复制。接收端生产者缓存按执行周期位置索引，不为每个绝对步骤新建条目。
 
@@ -380,19 +380,19 @@ sequenceDiagram
 协议失败后关闭帧准入，并通过执行失败通道传播错误。输入释放和载荷退休仍是受跟踪的异步操作，
 仅仅启动它们不能证明已经完成。见[一致性协议](coherence_protocol_zh.md)和[架构](ARCHITECTURE_zh.md)。
 
-## `RayActorDataPlane` 大张量 Plasma Object Store 路径
+## `RayPlasmaDataPlane` 大张量 Plasma Object Store 路径
 
 在 Ray 已初始化且发送端 SPMD 的 `data_plane_ray_object_store_threshold_bytes`
-（可通过 `@spmd`、`@spmd_source`、`bind_spmd`、`Builder.add_node`、`Builder.add_reader`
-或 `RayActorDataPlane(..., object_store_threshold_bytes=...)` 配置，位于
-`SPMDConfig`，默认 `1 MiB` / `1_048_576` 字节）大于 `0` 时，`RayActorDataPlane`
+（可通过 `@spmd`、`@spmd_source`、`bind_spmd`、`GraphBuilder.add_node`、`GraphBuilder.add_reader`
+或 `RayPlasmaDataPlane(..., object_store_threshold_bytes=...)` 配置，位于
+`SPMDConfig`，默认 `1 MiB` / `1_048_576` 字节）大于 `0` 时，`RayPlasmaDataPlane`
 会将主机字节数达到或超过该阈值的张量通过 `RayObjectRefSegment` 写入 Ray Plasma
 Object Store。阈值设为 `0` 时关闭该路径。
 
 - **发送侧**：C 连续 CPU `np.ndarray` 视图（包括 `owndata=False` 切片视图）与连续
   CPU `torch.Tensor` 无需预拷贝即可写入 Plasma；非连续 CPU 数组及 GPU 张量会先转为连续主机内存再写入。序列化过程在事件循环外（`asyncio.to_thread`）编码为 1-D `uint8` 字节视图，完整支持全部 23 种已注册的标准及 `ml_dtypes` 类型（如 `bfloat16`、`float8_*`）。
 - **接收侧**先去重 Plasma 引用，通过 `asyncio.gather` 原生等待，再用 `.view(dtype).reshape(shape)` 还原只读 NumPy 视图。混合批次中的 RDT 引用在独立工作线程绑定目标并批量获取。
-- **设备选择**由建链时的传输能力决定：对于所有支持主机内存直传的载体（`RayActorDataPlane`、`LocalWorkerDataPlane`、使用非 `CUDA_IPC` 后端如 `NIXL` 的 `RayRdtDataPlane`，以及面向 CPU 对端的 `AxonDataPlane`），即使工作进程在 CUDA 上计算，`HybridBackend`、`TorchBackend` 与 `JaxBackend` 均通过 `host_scope()` 在传输规划期间将纯 CPU 载荷保留在主机内存，避免无谓的 H2D/D2H；面向 CUDA 对端的 `AxonDataPlane` 与 `CUDA_IPC` 模式的 `RayRdtDataPlane` 保持设备侧暂存。当 Ray RDT NIXL 将 `numpy` 主机载荷零拷贝直写进预留的 CUDA `ContiguousSliceSink` 切片时，`_decode_rdt_placed_slice` 直接保留已落位的 CUDA 张量指针。
+- **设备选择**由建链时的传输能力决定：对于所有支持主机内存直传的载体（`RayPlasmaDataPlane`、`LocalWorkerDataPlane`、使用非 `CUDA_IPC` 后端如 `NIXL` 的 `RayRdtDataPlane`，以及面向 CPU 对端的 `AxonDataPlane`），即使工作进程在 CUDA 上计算，`HybridBackend`、`TorchBackend` 与 `JaxBackend` 均通过 `host_scope()` 在传输规划期间将纯 CPU 载荷保留在主机内存，避免无谓的 H2D/D2H；面向 CUDA 对端的 `AxonDataPlane` 与 `CUDA_IPC` 模式的 `RayRdtDataPlane` 保持设备侧暂存。当 Ray RDT NIXL 将 `numpy` 主机载荷零拷贝直写进预留的 CUDA `ContiguousSliceSink` 切片时，`_decode_rdt_placed_slice` 直接保留已落位的 CUDA 张量指针。
 - **访问契约安全**：支持只读 CPU 视图的后端可在 `TensorAccessIntent.READONLY` 端口零拷贝消费单分片 Plasma 缓冲区。`TensorAccessIntent.WRITABLE` 与 `TensorAccessIntent.DONATE` 端口在 `AllocationRegistry.bind` 之前物化私有可写副本，避免原地修改 Plasma 共享内存。PyTorch 无法强制 CPU 存储只读，因此 `TorchBackend` 导入只读 NumPy 数组时会创建私有副本，显式指定 `copy=False` 则抛出 `ValueError`。
 
 ## `AxonDataPlane` 与 `TorchBackend` CUDA 集成
@@ -427,7 +427,7 @@ Object Store。阈值设为 `0` 时关闭该路径。
 ```mermaid
 flowchart TD
     L3["控制面两阶段端点交换<br/>export_data_plane_endpoints -> PeerEndpointDescriptor -> register_endpoint_topology"]
-    L0["传输接口定义 (fluxway/rpc/contracts.py)<br/>TransportConfig、PeerEndpointDescriptor、DataPlaneCallable、<br/>DataPlaneServerEndpoint、DataPlaneTransportPlugin、TargetPlacementProvider"]
+    L0["传输接口定义 (fluxway/rpc/contracts.py)<br/>TransportConfig、PeerEndpointDescriptor、DataPlaneSender、<br/>DataPlaneServerEndpoint、DataPlaneTransportPlugin、TargetBufferReservationProvider"]
     L1["公共原语与插件注册表 (fluxway/rpc/primitives.py、registry.py)<br/>DeviceFenceProvider、await_future_pinned、DataPlaneRegistry（按需懒加载）"]
     L2["内置传输插件 (fluxway/rpc/transports/)<br/>local.py | axon/ (config、codec、runtime、memory_policy、peer_handle、endpoint、dataplane)<br/>ray/ (resolver、base、plasma、按需 rdt/: config、codec、dataplane、bridge)"]
 
@@ -444,14 +444,14 @@ flowchart TD
   全部内建载体在 `fluxway/rpc/transports/__init__.py` 中以声明式懒加载描述符注册，载体模块导入零全局副作用。
 - **`AxonDataPlane` 独立主干（`fluxway/rpc/transports/axon/`）**：拆分为高内聚子模块
   （`config.py`、`codec.py`、`memory_policy.py`、`runtime.py`、`peer_handle.py`、`endpoint.py`、
-  `dataplane.py`）。`config.py` 归口 `AxonTransportConfig`、`AxonCompletionMode` 与 `RetentionStrategy`；
+  `dataplane.py`）。`config.py` 归口 `AxonTransportConfig`、`AxonCompletionMode` 与 `AxonBulkRetentionStrategy`；
   `codec.py` 统一承载异构 host-inline/bulk 槽位打包与零 pickle 的 Cista 扁平向量编解码。
   `AxonServerEndpoint` 将阻塞的运行时与 CUDA 上下文初始化卸载至工作线程，
   并按 `peer_name` 并发去重 UCX 握手。`AxonNativePeerHandle` 通过
   `invoke_raw` 发送零 pickle 的 Cista `RpcRequestHeader` 与同构 `UcxBufferVec`，并在所有路径
   统一剥离本地 `producer_events`。`AxonDataPlane` 仅声明 `clock_mode="axon"`，由
   `fluxway.profiler.clock.resolve_clock_bridge` 解析时钟桥。
-  接收端 `AxonDirectPlacementMemoryPolicy` 通过 `WorkerTransportContext.placement_provider`
+  接收端 `AxonDirectBufferMemoryPolicy` 通过 `WorkerTransportContext.placement_provider`
   支持 RNDV 直写，对尺寸/类型不匹配直接快速失败并事务性回滚批次预留；
   `SPMDWorker._shutdown()` 在排空任务、`CudaStreamLeaseReleaser` 并失效全部张量后再停止
   `AxonRuntime`。
@@ -464,7 +464,7 @@ flowchart TD
 - **可选社区 `RayRdtDataPlane`（`transport_type="ray_rdt"`）与外部 RDT 桥接（`fluxway/rpc/transports/ray/rdt/`）**：
   拆分为 `config.py`、`codec.py`、`dataplane.py`、`bridge.py`，通过
   `DataPlaneRegistry.register_lazy_plugin` 按需延迟加载，未启用时零 RDT 模块导入与运行时开销。图边插件与
-  `RayActorDataPlane` 共享 `RayRpcDataPlane`（`fluxway/rpc/transports/ray/base.py`），将整批合格张量打包进单次
+  `RayPlasmaDataPlane` 共享 `RayRpcDataPlane`（`fluxway/rpc/transports/ray/base.py`），将整批合格张量打包进单次
   `ray.put(..., _tensor_transport=...)` 的共享 `RayRdtSegmentSlice`，仅允许单边后端（如 `nixl`、`cuda_ipc`），
   对集合后端与非连续张量立即抛错。接收端启动时与发送端建链时都会检查后端运行时。NIXL 初始化 Ray 的传输 agent，
   CUDA IPC 要求 Ray 分配可用的 CUDA 设备。后端不可用时拓扑注册失败。使用普通 Ray Actor RPC 和 Plasma 对象存储时，
@@ -474,7 +474,7 @@ flowchart TD
   供 `UnifiedExternalSegmentResolver` 与 `RdtIngressAdapter` 共享以串行执行目标绑定与批量 `ray.get`，避免并发操作共享的 NIXL agent；
   `CUDA_IPC` 及线程安全的自定义后端保持完全并行；零拷贝解码与 Plasma 原生等待始终在互斥执行器外执行（该执行器保护并发接收路径，不与发送侧 `ray.put` 及 Ray 内部 `_ray_system` 释放合锁，以避免队头阻塞）。
   NIXL 支持带强引用锚定的 `set_target_for_ref` 直接落地，后端能力由
-  `fluxway/rpc/transports/ray/rdt/config.py` 的 `RdtBackendCapabilities` 注册表统一描述（提供流绑定与工作线程卸载的内存池注册钩子，接收失败或取消时通过 `TargetPlacementProvider.release_reservations` 事务性回滚预留），只要 RPC 已提交即通过独立有界线程池上的
+  `fluxway/rpc/transports/ray/rdt/config.py` 的 `RdtBackendCapabilities` 注册表统一描述（提供流绑定与工作线程卸载的内存池注册钩子，接收失败或取消时通过 `TargetBufferReservationProvider.release_reservations` 事务性回滚预留），只要 RPC 已提交即通过独立有界线程池上的
   `ProducerRetentionGuard` 确认发送端释放（提交后取消同样保障 RDMA 显存安全且不遮蔽原始异常）。
   `dataplane.py` 与 `bridge.py` 共用 `codec.py` 中基于 `dlpack.torch_cpu_tensor_to_numpy_zerocopy` 的
   `decode_rdt_tensor` 支持 `bfloat16`/`float8_*` 扩展类型。与外部 Ray RDT 生态（如推理或 Rollout 角色）互通时，可使用 `fluxway.rpc.transports.ray.rdt`（`bridge.py`）提供的

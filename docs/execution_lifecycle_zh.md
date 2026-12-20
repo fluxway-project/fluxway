@@ -14,7 +14,7 @@
 | `ExecutionLifecycle` | 阶段顺序与协调器并发调用 | 独立的来源进度或所有权 |
 | `SPMDManager` | 活跃协调器登记、接口校验与调用排队 | 生命周期顺序或准入数值 |
 | `DrainBoundary` | 已观察、已准入、已排空与已提交位置 | 协调器是否就绪 |
-| 协调器状态机与 `SnapshotOrchestrator` | 本地激活与应用准入版本 | 自行决定全局继续执行 |
+| 协调器状态机与 `CoordinatorCheckpointOrchestrator` | 本地激活与应用准入版本 | 自行决定全局继续执行 |
 | 工作进程 | 有限执行门、本地队列与检查点隔离 | 恢复时创建新的全局准入 |
 | `LogicalWorkLedger` | 规范来源任务、租约与确认覆盖 | 张量路由 |
 | `CompiledSendPlan` 与数据面 | 载荷路由与交付 | 启动、发现或检查点决策 |
@@ -404,4 +404,4 @@ async def finish_with_deadline(execution: GraphExecution, timeout_s: float) -> N
 
 ## 一致性边界
 
-生命周期契约覆盖启动、协调器乱序激活、终点、恢复顺序、并发准入版本、重复应用、保存和继续执行的失败传播。`Builder.add_node(..., transport_type=...)` 与 `start(..., transport_config=...)` 按传输类型隔离节点级 `transport_options`；拓扑注册在端点交换前对缺失的协调器或对端端点立即快速失败，并对双向 `(peer_spmd_id, rank)` 链路去重。来源窗口进度与补窗由控制器的事件驱动监督器 `SourceProgressSupervisor` 负责，公开启动入口仅负责启动生命周期。读取语义与示例见[来源协调](source_coordination_zh.md)。
+生命周期契约覆盖启动、协调器乱序激活、终点、恢复顺序、并发准入版本、重复应用、保存和继续执行的失败传播。`GraphBuilder.add_node(..., transport_type=...)` 与 `start(..., transport_config=...)` 按传输类型隔离节点级 `transport_options`；拓扑注册在端点交换前对缺失的协调器或对端端点立即快速失败，并对双向 `(peer_spmd_id, rank)` 链路去重。来源窗口进度与补窗由控制器的事件驱动监督器 `SourceProgressSupervisor` 负责，公开启动入口仅负责启动生命周期。读取语义与示例见[来源协调](source_coordination_zh.md)。

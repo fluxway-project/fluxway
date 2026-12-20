@@ -223,7 +223,7 @@ Controller/<subsystem>/<leaf>
 
 `CompiledGraph` 保存算子函数、已声明的数据端口、控制端口、静态端口名称、签名，
 以及显式的参数到字段路径。trace 只重复函数名以方便阅读；静态端口和参数细节在 Model Explorer 中查看。
-`transfer_code` 标识从源端口到目标端口的一次传输，`logical_tuuid` 标识生产者输出。
+`transfer_code` 标识从源端口到目标端口的一次传输，`logical_tensor_id` 标识生产者输出。
 同一个输出可以供给多个目标端口：它们共享逻辑张量标识，但具有各自的传输编码。
 
 记录器在热路径上保存定宽整数记录，图名称在导出时通过冻结的符号投影统一解析。

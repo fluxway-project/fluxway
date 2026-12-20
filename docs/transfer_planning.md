@@ -48,7 +48,7 @@ class Consumer:
         self.total = int(value.flat_values.sum())
 
 
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node(
     "producer",
     fw.bind_spmd(
@@ -270,9 +270,9 @@ The following CPU example resolves the callable through a resource handle:
 import numpy as np
 from fluxway import (
     FunctionPartition,
-    ResourceHandle,
-    ResourceRegistry,
-    bind_resource_registry,
+    SharedObjectHandle,
+    SharedObjectRegistry,
+    bind_shared_object_registry,
     use_backend,
 )
 
@@ -281,13 +281,13 @@ def route(values, *, partition_count, domain_size, offset):
     return (values + domain_size + offset) % partition_count
 
 
-registry = ResourceRegistry()
+registry = SharedObjectRegistry()
 registry.register("routing", "offset", route)
 partition = FunctionPartition(
-    target=ResourceHandle(namespace="routing", resource_id="offset"),
+    target=SharedObjectHandle(namespace="routing", resource_id="offset"),
     arguments={"offset": 1},
 )
-with use_backend("numba_cpu"), bind_resource_registry(registry):
+with use_backend("numba_cpu"), bind_shared_object_registry(registry):
     destinations = partition(np.array([0, 1, 2, 3]), dim_size=8, num_workers=2)
     assert destinations.tolist() == [1, 0, 1, 0]
 ```

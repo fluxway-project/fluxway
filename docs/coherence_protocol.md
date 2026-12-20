@@ -11,9 +11,9 @@ runtime examples, not APIs for application code to bypass Worker ownership.
 ## Identity and state owners
 
 ```text
-Subject           = (owner_spmd_code, owner_rank, logical_tuuid)
+Subject           = (owner_spmd_index, owner_rank, logical_tensor_id)
 CoherenceInstance = (Subject, epoch)
-route_code        -> compiled direct edge and logical_tuuid
+route_code        -> compiled direct edge and logical_tensor_id
 child_slot        <-> direct-child endpoint for that logical tensor
 ```
 
@@ -41,7 +41,7 @@ from fluxway.common.coherence import (
 )
 
 directory = CoherenceDirectory()
-subject = CoherenceSubject(owner_spmd_code=1, owner_rank=2, logical_tuuid=41)
+subject = CoherenceSubject(owner_spmd_index=1, owner_rank=2, logical_tensor_id=41)
 old = CoherenceInstance(subject, epoch=7)
 new = CoherenceInstance(subject, epoch=8)
 directory.publish_local_payload(subject, old.epoch)
@@ -109,18 +109,18 @@ I6 is enforced by `CoherenceSequencer.issue_intent()`, which raises
 `CoherenceStateTransitionError` on duplicate or decreasing epochs. Directory
 admission alone does not reject an older independent instance.
 
-Only explicit local publication, a payload-bearing `BUS_RD`, or a valid storage
+Only explicit local publication, a payload-bearing `READ_REQUEST`, or a valid storage
 handoff establishes accessible bytes. Creating an entry leaves it in `I`.
 
 ```mermaid
 stateDiagram-v2
   [*] --> I
   I --> E: local publication or new handoff subject
-  I --> S: payload-bearing BUS_RD
+  I --> S: payload-bearing READ_REQUEST
   E --> S: local read or downstream share
   S --> E: final share release
   E --> M: local write
-  S --> M: local upgrade or granted RFO
+  S --> M: local upgrade or granted WRITE_OWNERSHIP_REQUEST
   M --> E: local writer release without parent ownership
   M --> I: handoff retires old subject
   E --> I: delegate ownership
@@ -134,17 +134,17 @@ its writer until ownership is returned.
 | Event | Preconditions | Result |
 | --- | --- | --- |
 | `PublishLocal` | `I`, no parent authority, locally quiescent | `E` |
-| `PrRd` | Valid data, not revoking, no ownership child or active/pending writer | Read token; `E` becomes `S` |
-| `PrWr` | Valid data, local/child shares and deliveries drained, parent not shared | Write token; `M` |
-| `TxBusRd` | `E`/`S`, or explicit local publication; no writer, ownership child, revocation or pending writer | Set child bit; `S` |
-| `RxBusRd` | No conflicting authority, writer, ownership child or active share | Parent authority `SHARED`; `S` |
+| `LOCAL_READ` | Valid data, not revoking, no ownership child or active/pending writer | Read token; `E` becomes `S` |
+| `LOCAL_WRITE` | Valid data, local/child shares and deliveries drained, parent not shared | Write token; `M` |
+| `SEND_READ_REQUEST` | `E`/`S`, or explicit local publication; no writer, ownership child, revocation or pending writer | Set child bit; `S` |
+| `RECV_READ_REQUEST` | No conflicting authority, writer, ownership child or active share | Parent authority `SHARED`; `S` |
 | `BeginGrantReturn` | Parent authority `SHARED`/`OWNERSHIP`, locally quiescent | Return token; authority `NONE`; `I` |
 | `CompleteGrantReturn` | Matching active return token | Consume token and clear its transaction |
 | `TxOwnershipGrant` | Valid write token, no local/child shares or deliveries | Set ownership child; `I` |
 | `RxOwnershipGrant` | Parent authority `SHARED`, no local/child shares or ownership child | Parent authority `OWNERSHIP` |
 | `TxOwnershipCancel` | Parent authority `OWNERSHIP`, no local writer, before `CALL` | Authority `NONE`; `I` |
-| `RxSnoopInval` | Not revoking, no ownership authority, `M`, writer or ownership child | Mark revoking |
-| `AckSnoopInval` | Revoking, local/child shares and ownership drained | `I` |
+| `RECV_INVALIDATE` | Not revoking, no ownership authority, `M`, writer or ownership child | Mark revoking |
+| `ACK_INVALIDATE` | Revoking, local/child shares and ownership drained | `I` |
 
 ## Wait for local access
 
@@ -194,7 +194,7 @@ directory directly. The Python interpreter lock is not a coherence primitive.
 
 ## Shared delivery and return
 
-`BUS_RD` follows this order: publish locally, register the child share and
+`READ_REQUEST` follows this order: publish locally, register the child share and
 delivery receipt, send payload, validate and install the receiver share, then
 deposit into the mailbox. Acceptance ends delivery, not the grant. The child
 returns only after its operator, aliases and descendants finish.
@@ -250,7 +250,7 @@ sequenceDiagram
     participant C as Child endpoint and<br/>mailbox
     participant U as Controlled consumers and<br/>descendants
     P->>D: Publish local payload, delegate share, register<br/>delivery receipt
-    P->>C: BUS_RD with tensor payload
+    P->>C: READ_REQUEST with tensor payload
     C->>C: Validate/install parent share, then deposit in<br/>mailbox
     C-->>P: ReceiverIngressCompletion
     P->>D: Complete delivery receipt
@@ -270,7 +270,7 @@ proof.
 
 ## Exclusive ownership, invalidation and cancellation
 
-Only an existing current sharer can request ownership through `RFO`. Before
+Only an existing current sharer can request ownership through `WRITE_OWNERSHIP_REQUEST`. Before
 `CALL`, the child queues a writer, releases its execution read token and drains
 local aliases and descendants. The parent blocks new shares, awaits delivery,
 and invalidates its other direct children concurrently. After all shares drain,
@@ -330,7 +330,7 @@ sequenceDiagram
     participant A as Other child A
     participant B as Other child B
     C->>C: Before CALL, queue writer, release read token,<br/>drain aliases
-    C->>P: RFO
+    C->>P: WRITE_OWNERSHIP_REQUEST
     P->>P: Block new shares, await deliveries, reclaim<br/>requester's share
     par Invalidate direct child A
         P->>A: SNOOP_INVALIDATE
@@ -625,7 +625,7 @@ async def release_inputs(
 This is a release lifecycle, not a commit/rollback transaction. A revoked grant
 has no second return route. Local-only grants follow the same phases with an
 empty parent-route set; releasing a read token cannot bypass alias quiescence.
-A `ROUTING_MISS` tensor entry still carries `BUS_RD`, but its local grant has
+A `ROUTING_MISS` tensor entry still carries `READ_REQUEST`, but its local grant has
 `parent_return_required=False`: the sender created no child delegation, so the
 receiver releases its local token without inventing an upstream return.
 
@@ -738,8 +738,8 @@ The existing four-bit action field has these meanings:
 | Code | Action | Payload | Direction |
 | --- | --- | --- | --- |
 | 0 | `NONE` | Frame-dependent | None |
-| 1 | `BUS_RD` | Required for tensor data | Parent to child |
-| 2 | `RFO` | Forbidden | Child to parent |
+| 1 | `READ_REQUEST` | Required for tensor data | Parent to child |
+| 2 | `WRITE_OWNERSHIP_REQUEST` | Forbidden | Child to parent |
 | 3 | Reserved; local upgrade is internal | Forbidden | Invalid |
 | 4 | `SNOOP_INVALIDATE` | Forbidden | Parent to child |
 | 5 | `GRANT_RETURN` | Forbidden | Child to parent |
@@ -748,7 +748,7 @@ The existing four-bit action field has these meanings:
 | 8 | `OWNERSHIP_CANCEL` | Forbidden | Child to parent |
 | 9-15 | Reserved | Forbidden | Invalid |
 
-Tensor-transfer frames carry `BUS_RD`. Header-only coherence frames are handled
+Tensor-transfer frames carry `READ_REQUEST`. Header-only coherence frames are handled
 before mailbox deposit and do not change arrival counts. A coherence frame has
 one action and epoch; sends group by endpoint, action and epoch, while different
 endpoints send concurrently through the Ray/Axon data-plane handler.

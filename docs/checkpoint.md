@@ -87,20 +87,20 @@ from tempfile import TemporaryDirectory
 
 from fluxway.control_plane.checkpointer import (
     CHECKPOINT_ROOT_MARKER,
-    CheckpointDirectory,
+    ManagedCheckpointDir,
 )
 
 Path("tmp").mkdir(exist_ok=True)
 with TemporaryDirectory(dir="tmp", prefix="checkpoint-example-") as temporary:
     root = Path(temporary) / "repository"
-    CheckpointDirectory.open(root)
+    ManagedCheckpointDir.open(root)
     assert (root / CHECKPOINT_ROOT_MARKER).is_file()
-    CheckpointDirectory.clear(root)
+    ManagedCheckpointDir.clear(root)
     assert not root.exists()
 
     prepared = Path(temporary) / "application"
     prepared.mkdir()
-    CheckpointDirectory.open(prepared)
+    ManagedCheckpointDir.open(prepared)
     assert not (prepared / CHECKPOINT_ROOT_MARKER).exists()
 ```
 
@@ -366,7 +366,7 @@ extension interfaces live in its `component` module.
 | --- | --- | --- |
 | Descriptor | `CheckpointComponent` | Declare identity, saved objects, and topology |
 | `COMPONENT_LIFECYCLE` | `CheckpointComponentLifecycle` | `open`, `close` |
-| `FINALIZE` | `CheckpointComponentFinalize` | `finalize_save` before storage preparation |
+| `FINALIZE` | `CheckpointComponentQuiesce` | `quiesce_for_save` before storage preparation |
 | `SAVE` | `CheckpointComponentSave` | Whole save transaction, including publish, abort, and acknowledge |
 | `RESTORE` | `CheckpointComponentRestore` | Apply the selected component publication |
 | `OBJECT_LIFECYCLE` | `CheckpointObjectLifecycle` | Holds and durable cleanup reservations |
@@ -380,7 +380,7 @@ implementation that disagrees with the descriptor is an error.
 `SAVE` is one contract, not independently selectable phases:
 
 ```text
-FINALIZING -> FINALIZE callbacks -> SAVE.prepare -> PREPARED
+QUIESCING -> FINALIZE callbacks -> SAVE.prepare -> PREPARED
            -> SAVE.save -> SAVE.finish -> SAVE.commit -> SAVE.publish
 ```
 
@@ -424,7 +424,7 @@ does not make the checkpoint restorable.
 
 ### Finalize memory before reserving storage
 
-`finalize_save` runs on every rank, even when storage preparation or commit is
+`quiesce_for_save` runs on every rank, even when storage preparation or commit is
 leader-only. It canonicalizes drained algorithm state without storage I/O.
 A failure stops execution because local state may already have changed.
 `prepare_save` reserves staging paths or storage leases and can be rolled back.
@@ -436,7 +436,7 @@ same contract.
 ```python
 from dataclasses import dataclass
 
-from fluxway.control_plane.checkpointer import StateCheckpointComponent
+from fluxway.control_plane.checkpointer import InlineCheckpointComponent
 
 
 @dataclass
@@ -455,7 +455,7 @@ def restore_counter(owner, state, session):
     owner.pending = 0
 
 
-counter = StateCheckpointComponent(
+counter = InlineCheckpointComponent(
     "buffered-counter",
     save_state=lambda owner, session: {"committed": owner.committed},
     restore_state=restore_counter,
@@ -473,7 +473,7 @@ The example checks the capability; it does not run a coordinated save.
 | State | Component | Restore topology |
 | --- | --- | --- |
 | Small metadata in the manifest | `state_checkpoint_component` | `EXACT_TOPOLOGY` by default |
-| Trusted Python state local to a worker | `WorkerLocalCheckpointComponent` | `EXACT_TOPOLOGY` |
+| Trusted Python state local to a worker | `CloudpickleCheckpointComponent` | `EXACT_TOPOLOGY` |
 | Tensor state in SafeTensors | `SafeTensorsCheckpointComponent` | `EXACT_TOPOLOGY` |
 | Collective JAX PyTree | `OrbaxCheckpointComponent` | `GLOBAL_RESHARD` |
 | Native sparse table | `SparseEmbeddingCheckpointComponent` | `LOGICAL_PARTITION_REMAP` |
@@ -482,14 +482,14 @@ This local registration requires an operator owner with a `cursor` attribute:
 
 ```python
 from fluxway.common.types.checkpoint import RestoreTopologyMode
-from fluxway.control_plane.checkpointer import WorkerLocalCheckpointComponent
+from fluxway.control_plane.checkpointer import CloudpickleCheckpointComponent
 
 
 def restore_local(owner, state, session):
     owner.cursor = state["cursor"]
 
 
-local = WorkerLocalCheckpointComponent(
+local = CloudpickleCheckpointComponent(
     "worker-local",
     save_state=lambda owner, session: {"cursor": owner.cursor},
     restore_state=restore_local,
@@ -642,21 +642,21 @@ and a storage-specific asynchronous reader:
 ```python
 from collections.abc import Awaitable, Callable
 
-from fluxway.checkpoint import CheckpointObjectRef
+from fluxway.checkpoint import CheckpointArtifactRef
 from fluxway.control_plane.checkpointer import FluxwayCheckpointer
 
 
 async def read_protected(
     checkpointer: FluxwayCheckpointer,
     spmd_id: str,
-    checkpoint_object: CheckpointObjectRef,
+    checkpoint_object: CheckpointArtifactRef,
     consumer_id: str,
     request_id: str,
-    ttl_seconds: float,
-    read: Callable[[CheckpointObjectRef], Awaitable[bytes]],
+    ttl_s: float,
+    read: Callable[[CheckpointArtifactRef], Awaitable[bytes]],
 ) -> bytes:
     lease = await checkpointer.hold_checkpoint_object(
-        spmd_id, checkpoint_object, consumer_id, ttl_seconds, request_id
+        spmd_id, checkpoint_object, consumer_id, ttl_s, request_id
     )
     try:
         return await read(checkpoint_object)
@@ -667,7 +667,7 @@ async def read_protected(
 The reader callback must finish or join its physical reads before returning or
 raising, including on cancellation. The read must finish within the lease lifetime.
 A long reader must renew the hold
-with `renew_checkpoint_hold(spmd_id, lease, ttl_seconds)` and keep the returned
+with `renew_checkpoint_hold(spmd_id, lease, ttl_s)` and keep the returned
 lease. Holds are persistent, generation-checked read protection, not exclusive locks.
 
 ```mermaid

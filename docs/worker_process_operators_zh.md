@@ -56,7 +56,7 @@ WriterSPMD = fw.bind_spmd(
 
 
 def build_writer_graph(output_path: str) -> fw.Graph:
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("writer", WriterSPMD, output_path=output_path)
     builder.add_func_edge(
         "writer",
@@ -480,7 +480,7 @@ flowchart TD
 
         subgraph WorkerProcessRuntime["WorkerProcessCallRuntime (工作进程有界通道)"]
             ComputeLane["'compute' 通道\n(同步普通计算算子、矩阵运算、特征提取)"]
-            IOLane["'io' 通道\n(BaseReader 来源读取、is_source=True 算子、磁盘拉取)"]
+            AsyncIOThreadLoop["'io' 通道\n(BaseReader 来源读取、is_source=True 算子、磁盘拉取)"]
         end
 
         subgraph PriorityQueue["Min-Heap 协同调度优先队列"]
@@ -492,12 +492,12 @@ flowchart TD
 
     EventLoop -. "保持事件循环响应" .-> Heartbeat
     PriorityQueue --> ComputeLane
-    PriorityQueue --> IOLane
+    PriorityQueue --> AsyncIOThreadLoop
 ```
 
 ### 1. 标准通道自动规划规则
 
-在 `Builder.build` 编译图阶段，框架根据算子的静态元数据解析执行特征（Execution Trait）并推导标准通道（实现位于 `fluxway.common.graph.canonical_lanes`）：
+在 `GraphBuilder.build` 编译图阶段，框架根据算子的静态元数据解析执行特征（Execution Trait）并推导标准通道（实现位于 `fluxway.common.graph.canonical_lanes`）：
 
 * **I/O 来源算子（`is_io_operator`）**：标记为 `is_source=True`、声明了 `source` 描述符或所属类继承自 `BaseReader` 的同步算子默认归入 `"io"` 通道（执行特征为 `OperatorExecutionTrait.SYNC_COMPUTE`）。
 * **`OperatorExecutionTrait.SYNC_COMPUTE`（非 I/O）**：普通同步 `def` 算子默认归入 `"compute"` 通道，在有界工作线程池中执行，C 扩展释放 GIL 时不阻塞主事件循环。
@@ -508,11 +508,11 @@ flowchart TD
     Op["@operator 算子定义"] --> Resolve["resolve_operator_execution_trait()"]
     Resolve --> Trait{"OperatorExecutionTrait"}
     Trait -->|SYNC_COMPUTE| IOCheck{"is_io_operator()"}
-    IOCheck -->|True| IOLane["标准 'io' 通道"]
+    IOCheck -->|True| AsyncIOThreadLoop["标准 'io' 通道"]
     IOCheck -->|False| CompLane["标准 'compute' 通道"]
     Trait -->|ASYNC_COROUTINE| Loop["Asyncio 主事件循环 (lane=None)"]
 
-    IOLane --> Sched["compute_lane_priority(policy, lane)"]
+    AsyncIOThreadLoop --> Sched["compute_lane_priority(policy, lane)"]
     CompLane --> Sched
     Sched --> PriQueue["协同优先级调度队列"]
 ```
@@ -615,7 +615,7 @@ def custom_transform(self, batch: UserBatch) -> NodeOutput:
 
 ## 图编译期跨通道互斥锁与队头阻塞（HOL）诊断
 
-图编译阶段（`Builder.build`、`FunctionalGraph.build` 或 `compile_graph`），
+图编译阶段（`GraphBuilder.build`、`FunctionalGraph.build` 或 `compile_graph`），
 Fluxway 会对每个 SPMD 执行静态检查，将结构化的 `GraphCompileDiagnostic` 记录（字段：
 `code`、`spmd_id`、`operators`、`lock_key`、`message`、`warning_cls`）写入
 `CompiledGraph.diagnostics`，并发出 `FluxwayGraphWarning` 子类警告（均从顶层
@@ -640,7 +640,7 @@ Fluxway 会对每个 SPMD 执行静态检查，将结构化的 `GraphCompileDiag
 若未配置跨算子阶段门控或流控信用窗口，同一 SPMD 的不同算子（例如 `read(t+1)` 与
 `compute(t)`）或下游 SPMD 仍可跨步重叠执行。
 
-若需要全图严格单步串行执行（用于调试或串行基线），可在 `Builder.build(...)`、
+若需要全图严格单步串行执行（用于调试或串行基线），可在 `GraphBuilder.build(...)`、
 `FunctionalGraph.build(...)` 或 `compile_graph(...)` 中传入
 `execution_mode=fw.GraphExecutionMode.STRICT_SYNC`（默认
 `GraphExecutionMode.PIPELINED`）：
@@ -651,13 +651,13 @@ Fluxway 会对每个 SPMD 执行静态检查，将结构化的 `GraphCompileDiag
 - 以所有 SPMD 末算子的最小完成步数为全局水位门控各 SPMD 首算子，确保第 `t`
   步全部算子完成后第 `t+1` 步才启动。
 
-`STRICT_SYNC` 会拒绝 `PeriodicBarrierConfig(n > 1)`、同一步依赖环、
+`STRICT_SYNC` 会拒绝 `PeriodicInputBarrierConfig(n > 1)`、同一步依赖环、
 `AsyncStepConfig` 中各 SPMD 不一致的 `max_steps`，以及 SPMD 缺失或步数不一致的检查点恢复。
 
 ## 工作进程环境变量注入（`WorkerEnvMode`）
 
-`@spmd`、`@spmd_source`、`bind_spmd`、`Builder.add_node(...)` 与
-`Builder.add_reader(...)` 均支持 `worker_env_mode`（接收 `fw.WorkerEnvMode` 或字符串
+`@spmd`、`@spmd_source`、`bind_spmd`、`GraphBuilder.add_node(...)` 与
+`GraphBuilder.add_reader(...)` 均支持 `worker_env_mode`（接收 `fw.WorkerEnvMode` 或字符串
 `"fluxway_only"`、`"torch_compat"`、`"none"`，默认 `WorkerEnvMode.FLUXWAY_ONLY`）。
 当放置拓扑在启动前已确定时，rank 与拓扑变量会先通过 Ray `runtime_env["env_vars"]`
 注入，并在 `SPMDWorker.setup_and_start` 实例化用户算子类之前再次补齐（工作进程关闭时还原）：

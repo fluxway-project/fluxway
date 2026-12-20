@@ -72,20 +72,20 @@ from tempfile import TemporaryDirectory
 
 from fluxway.control_plane.checkpointer import (
     CHECKPOINT_ROOT_MARKER,
-    CheckpointDirectory,
+    ManagedCheckpointDir,
 )
 
 Path("tmp").mkdir(exist_ok=True)
 with TemporaryDirectory(dir="tmp", prefix="checkpoint-example-") as temporary:
     root = Path(temporary) / "repository"
-    CheckpointDirectory.open(root)
+    ManagedCheckpointDir.open(root)
     assert (root / CHECKPOINT_ROOT_MARKER).is_file()
-    CheckpointDirectory.clear(root)
+    ManagedCheckpointDir.clear(root)
     assert not root.exists()
 
     prepared = Path(temporary) / "application"
     prepared.mkdir()
-    CheckpointDirectory.open(prepared)
+    ManagedCheckpointDir.open(prepared)
     assert not (prepared / CHECKPOINT_ROOT_MARKER).exists()
 ```
 
@@ -299,7 +299,7 @@ sequenceDiagram
 | --- | --- | --- |
 | 描述符 | `CheckpointComponent` | 声明身份、保存对象与拓扑 |
 | `COMPONENT_LIFECYCLE` | `CheckpointComponentLifecycle` | 打开与关闭 |
-| `FINALIZE` | `CheckpointComponentFinalize` | 在存储准备前完成内存状态归整 |
+| `FINALIZE` | `CheckpointComponentQuiesce` | 在存储准备前完成内存状态归整 |
 | `SAVE` | `CheckpointComponentSave` | 完整保存事务，含发布、放弃和确认 |
 | `RESTORE` | `CheckpointComponentRestore` | 应用选中的组件发布记录 |
 | `OBJECT_LIFECYCLE` | `CheckpointObjectLifecycle` | 读取保护与持久化清理预留 |
@@ -310,7 +310,7 @@ sequenceDiagram
 `SAVE` 是完整契约，不能独立选择其中部分阶段：
 
 ```text
-FINALIZING -> FINALIZE 回调 -> SAVE.prepare -> PREPARED
+QUIESCING -> FINALIZE 回调 -> SAVE.prepare -> PREPARED
            -> SAVE.save -> SAVE.finish -> SAVE.commit -> SAVE.publish
 ```
 
@@ -350,14 +350,14 @@ sequenceDiagram
 
 ### 先归整内存，再预留存储
 
-`finalize_save` 在每个秩执行，即使存储准备或提交只在主秩执行。它将已排空的算法状态整理为可保存状态，不做存储输入输出。失败会停止执行，因为本地状态可能已经改变。`prepare_save` 负责预留暂存路径或存储租约，可回滚。
+`quiesce_for_save` 在每个秩执行，即使存储准备或提交只在主秩执行。它将已排空的算法状态整理为可保存状态，不做存储输入输出。失败会停止执行，因为本地状态可能已经改变。`prepare_save` 负责预留暂存路径或存储租约，可回滚。
 
 下面的本地注册例子在捕获前合并缓冲计数。训练接入可以按相同契约提供自己的部分梯度累积处理函数。
 
 ```python
 from dataclasses import dataclass
 
-from fluxway.control_plane.checkpointer import StateCheckpointComponent
+from fluxway.control_plane.checkpointer import InlineCheckpointComponent
 
 
 @dataclass
@@ -376,7 +376,7 @@ def restore_counter(owner, state, session):
     owner.pending = 0
 
 
-counter = StateCheckpointComponent(
+counter = InlineCheckpointComponent(
     "buffered-counter",
     save_state=lambda owner, session: {"committed": owner.committed},
     restore_state=restore_counter,
@@ -393,7 +393,7 @@ assert registration.finalize is counter
 | 状态 | 组件 | 恢复拓扑 |
 | --- | --- | --- |
 | 清单内的小元数据 | `state_checkpoint_component` | 默认 `EXACT_TOPOLOGY` |
-| 工作进程内的可信 Python 状态 | `WorkerLocalCheckpointComponent` | `EXACT_TOPOLOGY` |
+| 工作进程内的可信 Python 状态 | `CloudpickleCheckpointComponent` | `EXACT_TOPOLOGY` |
 | SafeTensors 张量状态 | `SafeTensorsCheckpointComponent` | `EXACT_TOPOLOGY` |
 | JAX 集体共享嵌套状态 | `OrbaxCheckpointComponent` | `GLOBAL_RESHARD` |
 | 原生稀疏表 | `SparseEmbeddingCheckpointComponent` | `LOGICAL_PARTITION_REMAP` |
@@ -402,14 +402,14 @@ assert registration.finalize is counter
 
 ```python
 from fluxway.common.types.checkpoint import RestoreTopologyMode
-from fluxway.control_plane.checkpointer import WorkerLocalCheckpointComponent
+from fluxway.control_plane.checkpointer import CloudpickleCheckpointComponent
 
 
 def restore_local(owner, state, session):
     owner.cursor = state["cursor"]
 
 
-local = WorkerLocalCheckpointComponent(
+local = CloudpickleCheckpointComponent(
     "worker-local",
     save_state=lambda owner, session: {"cursor": owner.cursor},
     restore_state=restore_local,
@@ -527,21 +527,21 @@ assert config.retention_policy.retain_last == 3
 ```python
 from collections.abc import Awaitable, Callable
 
-from fluxway.checkpoint import CheckpointObjectRef
+from fluxway.checkpoint import CheckpointArtifactRef
 from fluxway.control_plane.checkpointer import FluxwayCheckpointer
 
 
 async def read_protected(
     checkpointer: FluxwayCheckpointer,
     spmd_id: str,
-    checkpoint_object: CheckpointObjectRef,
+    checkpoint_object: CheckpointArtifactRef,
     consumer_id: str,
     request_id: str,
-    ttl_seconds: float,
-    read: Callable[[CheckpointObjectRef], Awaitable[bytes]],
+    ttl_s: float,
+    read: Callable[[CheckpointArtifactRef], Awaitable[bytes]],
 ) -> bytes:
     lease = await checkpointer.hold_checkpoint_object(
-        spmd_id, checkpoint_object, consumer_id, ttl_seconds, request_id
+        spmd_id, checkpoint_object, consumer_id, ttl_s, request_id
     )
     try:
         return await read(checkpoint_object)
@@ -549,7 +549,7 @@ async def read_protected(
         await checkpointer.release_checkpoint_hold(spmd_id, lease)
 ```
 
-读取回调返回或抛出异常前，必须结束或等待底层读取完成，取消时也一样。读取必须在租约有效期内完成。长时间读取需调用 `renew_checkpoint_hold(spmd_id, lease, ttl_seconds)` 续期，并使用返回的新租约。保护记录持久化并检查代次，属于共享读取保护，不是互斥锁。
+读取回调返回或抛出异常前，必须结束或等待底层读取完成，取消时也一样。读取必须在租约有效期内完成。长时间读取需调用 `renew_checkpoint_hold(spmd_id, lease, ttl_s)` 续期，并使用返回的新租约。保护记录持久化并检查代次，属于共享读取保护，不是互斥锁。
 
 ```mermaid
 sequenceDiagram

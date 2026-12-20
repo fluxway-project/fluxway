@@ -68,7 +68,7 @@ flowchart TB
         DM --> AE
     end
 
-    subgraph Controller["ControllerActor"]
+    subgraph Controller["ControlPlaneController"]
         CM["ControllerMonitorRuntime"]
         Ring["Bounded Event History"]
         RayState["RayStateInspector<br/>(On-demand ray.util.state)"]
@@ -93,7 +93,7 @@ flowchart TB
     WM -->|"Per-rank metrics (RANK mode)"| RayM
     WM -->|"WorkerTelemetryDigest<br/>(attached to WorkerHeartbeat)"| DM
     DM -->|"SPMD aggregated metrics"| RayM
-    DM -->|"SpmdTelemetrySummary<br/>(attached to CoordinatorHeartbeat)"| CM
+    DM -->|"SPMDTelemetrySummary<br/>(attached to CoordinatorHeartbeat)"| CM
     CM -->|"Cluster metrics"| RayM
     DM --> Disp
     CM --> Disp
@@ -190,7 +190,7 @@ def train_step(batch):
 | `memory_pressure` | Device allocator usage `>= thresholds.memory_pressure_ratio` or RSS `>= rss_pressure_bytes` | Coordinator |
 | `direct_placement_fallback_spike` | Direct-placement fallback rate `>= thresholds.fallback_spike_ratio` (with `>= fallback_min_samples`) | Coordinator |
 | `backpressure_saturation` | Share of workers in backpressure wait states `>= backpressure_worker_ratio` | Coordinator |
-| `heartbeat_degraded` | A Coordinator's heartbeat age reaches `>= heartbeat_degraded_ratio * heartbeat_timeout` | Controller |
+| `heartbeat_degraded` | A Coordinator's heartbeat age reaches `>= heartbeat_degraded_ratio * heartbeat_timeout_s` | Controller |
 
 You can register custom `AnomalyRule` rules or read-only `AnomalyHook` callbacks (for example, to send alerts or trigger a profiler capture). Monitoring hooks are strictly read-only and never pause, kill, or cancel a job.
 

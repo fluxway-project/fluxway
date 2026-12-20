@@ -68,7 +68,7 @@ flowchart TB
         DM --> AE
     end
 
-    subgraph Controller["ControllerActor"]
+    subgraph Controller["ControlPlaneController"]
         CM["ControllerMonitorRuntime"]
         Ring["有界历史事件列表"]
         RayState["RayStateInspector<br/>(按需查 ray.util.state)"]
@@ -93,7 +93,7 @@ flowchart TB
     WM -->|"逐 Rank 指标 (RANK 模式)"| RayM
     WM -->|"WorkerTelemetryDigest<br/>(随 WorkerHeartbeat 上报)"| DM
     DM -->|"SPMD 聚合指标"| RayM
-    DM -->|"SpmdTelemetrySummary<br/>(随 CoordinatorHeartbeat 上报)"| CM
+    DM -->|"SPMDTelemetrySummary<br/>(随 CoordinatorHeartbeat 上报)"| CM
     CM -->|"集群级指标"| RayM
     DM --> Disp
     CM --> Disp
@@ -190,7 +190,7 @@ def train_step(batch):
 | `memory_pressure` | 设备分配器显存占比达到 `thresholds.memory_pressure_ratio` 或进程 RSS 达到 `rss_pressure_bytes` | Coordinator |
 | `direct_placement_fallback_spike` | 采样数达到 `fallback_min_samples` 且直写装配回退率达到 `fallback_spike_ratio` | Coordinator |
 | `backpressure_saturation` | 处于背压等待状态的 Worker 比例达到 `backpressure_worker_ratio` | Coordinator |
-| `heartbeat_degraded` | Coordinator 心跳间隔达到 `heartbeat_degraded_ratio * heartbeat_timeout` | Controller |
+| `heartbeat_degraded` | Coordinator 心跳间隔达到 `heartbeat_degraded_ratio * heartbeat_timeout_s` | Controller |
 
 可以通过 `register_anomaly_rule()` 注册自定义规则，或通过 `register_anomaly_hook()` 注册告警/诊断回调。监控回调只能读取和通知，不会暂停、杀死或取消作业。
 

@@ -79,7 +79,7 @@ TrainerSPMD = fw.bind_spmd(
     mesh_axis_shapes=(2,),
     train={},
 )
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node("readers", ReaderSPMD)
 builder.add_node("trainers", TrainerSPMD)
 builder.add_func_edge("readers", "ready", "trainers", "train")
@@ -205,30 +205,30 @@ sequenceDiagram
 
 ---
 
-## 区分硬件配额与进程内运行时对象（`ResourceRegistry`）
+## 区分硬件配额与进程内运行时对象（`SharedObjectRegistry`）
 
 - **集群硬件配额**（CPU / GPU / 内存 / 自定义加速器）：通过 `ResourceProfile` 声明，由放置求解器分配。
-- **进程内活对象**（如路由表、设备网格、本地句柄）：不能放进 `PlacementRecipe`，而是由 `ResourceRegistry` 管理，并通过轻量的 `ResourceHandle` 引用。
+- **进程内活对象**（如路由表、设备网格、本地句柄）：不能放进 `PlacementRecipe`，而是由 `SharedObjectRegistry` 管理，并通过轻量的 `SharedObjectHandle` 引用。
 
 <!-- test:placement-resource-registry -->
 ```python
 from io import BytesIO
 
 from fluxway import (
-    ResourceHandle,
-    ResourceRegistry,
-    bind_resource_registry,
-    get_active_resource_registry,
+    SharedObjectHandle,
+    SharedObjectRegistry,
+    bind_shared_object_registry,
+    get_active_shared_object_registry,
 )
 
-registry = ResourceRegistry()
-handle = ResourceHandle(namespace="buffers", resource_id="batch")
+registry = SharedObjectRegistry()
+handle = SharedObjectHandle(namespace="buffers", resource_id="batch")
 buffer = BytesIO(b"input")
 registry.register(handle.namespace, handle.resource_id, buffer)
 
 try:
-    with bind_resource_registry(registry):
-        active = get_active_resource_registry()
+    with bind_shared_object_registry(registry):
+        active = get_active_shared_object_registry()
         resource = active.resolve(handle.namespace, handle.resource_id)
         assert resource.read() == b"input"
 finally:
@@ -239,6 +239,6 @@ assert buffer.closed
 assert not registry.contains(handle.namespace, handle.resource_id)
 ```
 
-- 退出 `with bind_resource_registry(registry)` 时会自动恢复先前上下文；无法使用 `with` 的代码需成对调用 `token = set_active_resource_registry(registry)` 与 `reset_active_resource_registry(token)`。
+- 退出 `with bind_shared_object_registry(registry)` 时会自动恢复先前上下文；无法使用 `with` 的代码需成对调用 `token = set_active_shared_object_registry(registry)` 与 `reset_active_shared_object_registry(token)`。
 - 重复注册、缺失目标或在无活动注册表时查找都会直接抛出异常。
 - `unregister()` 与 `clear()` 仅移除引用而不关闭底层对象，资源所有者必须在[算子关闭阶段](worker_process_operators_zh.md)主动关闭。

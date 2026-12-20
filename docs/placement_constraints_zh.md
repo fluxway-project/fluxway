@@ -96,7 +96,7 @@ TaskSPMD = fw.bind_spmd(
     mesh_axis_shapes=(2,),
     run={},
 )
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node("left", TaskSPMD)
 builder.add_node("right", TaskSPMD)
 builder.add_func_edge("left", "run", "right", "run")

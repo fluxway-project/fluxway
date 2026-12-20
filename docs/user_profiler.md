@@ -212,7 +212,7 @@ overlapping slices on one leaf without changing their duration. Lane allocation
 is deterministic and uses the minimum lanes needed for that leaf's maximum
 concurrency, rather than a new track for each step.
 
-Scheduler leaves are grouped under `scheduler/task`, `scheduler/queue`,
+ClusterPlacementScheduler leaves are grouped under `scheduler/task`, `scheduler/queue`,
 `scheduler/step`, and `scheduler/loop`. State lock contention and hold spans
 appear under `compute/state_lock` (`state_lock.wait` is recorded when a lock is
 contended; `state_lock.hold` records each hold). Checkpoint component work uses
@@ -244,7 +244,7 @@ The compiled graph owns operator functions, declared data/control/static port
 names, signatures, and explicit parameter-to-field paths. The trace repeats
 only the function name for readability; inspect static port and parameter
 details in Model Explorer. A `transfer_code` identifies one source-to-
-target port transfer; `logical_tuuid` identifies the producer output. One output
+target port transfer; `logical_tensor_id` identifies the producer output. One output
 may feed multiple target ports, sharing a logical tensor ID but using separate
 transfer codes.
 

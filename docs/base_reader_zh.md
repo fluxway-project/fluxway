@@ -180,8 +180,8 @@ assert tensor.origin_indices.materialize().tolist() == [14, 15]
 
 ## 读取已编译布局
 
-`IngestionReadSession.read` 接受 `ScheduledSegmentRead` 和显式 `batch_size`，为请求区间
-提供 `SegmentReadChunk`。每块数据记录实际行数、物理字节数，以及是否打开了对象。
+`IngestionSpanReader.read` 接受 `ScheduledSpanRead` 和显式 `batch_size`，为请求区间
+提供 `SpanReadChunk`。每块数据记录实际行数、物理字节数，以及是否打开了对象。
 `IngestionLayoutSession` 在线程中推进阻塞迭代器，并验证总记录数。
 
 下面的集成函数需要运行时发出的激活信息、存储读取会话和异步消费函数。全部读完后
@@ -195,12 +195,12 @@ from fluxway.common.ingestion import (
     IngestionLayoutActivation,
     SourceLayoutCompletion,
 )
-from fluxway.reader import IngestionLayoutSession, IngestionReadSession
+from fluxway.reader import IngestionLayoutSession, IngestionSpanReader
 
 
 async def consume_layout(
     activation: IngestionLayoutActivation,
-    reader: IngestionReadSession,
+    reader: IngestionSpanReader,
     consume: Callable[[Any], Awaitable[None]],
     *,
     batch_size: int,
@@ -225,13 +225,13 @@ sequenceDiagram
     participant A as 异步消费方
     participant S as IngestionLayoutSession
     participant T as 读取线程
-    participant R as IngestionReadSession
+    participant R as IngestionSpanReader
     loop 直到完整耗尽
         A->>S: await read()
         S->>S: 取得会话异步锁
         S->>T: to_thread(next)
         T->>R: 推进阻塞区间迭代器
-        R-->>T: SegmentReadChunk
+        R-->>T: SpanReadChunk
         T->>T: 校验实际记录数与区间覆盖
         T-->>S: 本批数据或流结束
         alt 仍有数据
@@ -257,7 +257,7 @@ sequenceDiagram
 来源描述提供 `build_source_scan_binding` 与 `build_component`。控制器将绑定创建和缓存
 交给规划器，统一保存读取拓扑、适配器、尾部策略和初始不透明位置；绑定成功后由规划器
 负责适配器关闭，首次扫描前取消等待也不会丢弃资源。构造、初始位置、扫描和关闭可返回
-可等待对象，在适配器专用通道执行；位置运算保持同步。工作进程的 `IngestionReadSession.close()`
+可等待对象，在适配器专用通道执行；位置运算保持同步。工作进程的 `IngestionSpanReader.close()`
 仍是独立的同步读取会话契约，不替代控制侧适配器关闭。可运行的扫描与生命周期示例见[来源协调](source_coordination_zh.md)，
 完整接入见[推荐来源描述](../fluxway/example/recommendation/source_adapter.py)与
 [读取器](../fluxway/example/recommendation/reader.py)。

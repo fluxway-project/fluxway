@@ -20,7 +20,7 @@ this coordinator. Numerical boundary reduction remains in `DrainBoundary`.
 | ExecutionLifecycle | Ordering and concurrent Coordinator fan-out | Independent progress or source ownership |
 | SPMDManager | Live Coordinator registry, RPC endpoint validation and enqueue | Lifecycle ordering or admission values |
 | DrainBoundary reducer | Observed, admitted, drained and committed cuts | Coordinator readiness |
-| Coordinator FSM and SnapshotOrchestrator | Local activation and application of an admission revision | Global continuation before Controller decision |
+| Coordinator FSM and CoordinatorCheckpointOrchestrator | Local activation and application of an admission revision | Global continuation before Controller decision |
 | Worker | Finite execution gate, local queues and checkpoint fences | A new global admission during restore/resume |
 | LogicalWorkLedger | Canonical source assignments, leases and ACK coverage | Tensor routing |
 | CompiledSendPlan and DataPlane | Payload routing and delivery | Startup, discovery or checkpoint decisions |
@@ -568,7 +568,7 @@ Eager numerical computation inside an operator uses the same execution authoriza
 The lifecycle contract covers startup, out-of-order Coordinator activation, terminal cuts,
 restore ordering, concurrent admission revisions, duplicate application, save/resume
 failure propagation, and checkpoint continuation. Transport overrides in
-`Builder.add_node(..., transport_type=...)` and `start(..., transport_config=...)`
+`GraphBuilder.add_node(..., transport_type=...)` and `start(..., transport_config=...)`
 isolate node-level `transport_options` per transport type. During topology registration,
 the controller validates all coordinators and peer endpoints fail-fast before endpoint
 exchange and deduplicates bidirectional `(peer_spmd_id, rank)` peer links.
