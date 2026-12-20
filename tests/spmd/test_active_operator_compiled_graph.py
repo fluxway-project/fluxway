@@ -8,8 +8,8 @@ from fluxway.common.graph import (
     compile_graph,
 )
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.types import AsyncStepConfig, Graph, Node, SPMDConfig
-from fluxway.control_plane.async_manager.manager import AsyncStepManager
+from fluxway.common.types import AsyncStepConfig, Graph, GraphNode, SPMDConfig
+from fluxway.control_plane.step_progress import StepProgressTracker
 from fluxway.spmd_runtime.coordinator.coordinator import SPMDCoordinator
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
@@ -55,7 +55,7 @@ def _active_graph(spmd_id: str, *operator_ids: str) -> Graph:
     return Graph(
         name="active-operator-test",
         nodes={
-            spmd_id: Node(
+            spmd_id: GraphNode(
                 name=spmd_id,
                 spmd_class=object,
                 spmd_config=config,
@@ -108,7 +108,7 @@ def test_coordinator_registers_only_compiled_graph_operators() -> None:
 
 def test_async_manager_completes_only_compiled_graph_operators() -> None:
     graph = _active_graph("train", "update", "forward")
-    manager = AsyncStepManager(graph, AsyncStepConfig(max_steps=2))
+    manager = StepProgressTracker(graph, AsyncStepConfig(max_steps=2))
 
     manager.report_op_completed("train", "not-active", 100)
     manager.report_op_completed("train", "forward", 2)
@@ -134,4 +134,4 @@ def test_active_operator_consumers_reject_missing_compiled_graph() -> None:
 
     graph = Graph(name="missing-plan-test", nodes={})
     with pytest.raises(RuntimeError, match="has no compiled graph"):
-        AsyncStepManager(graph, AsyncStepConfig(max_steps=1))
+        StepProgressTracker(graph, AsyncStepConfig(max_steps=1))

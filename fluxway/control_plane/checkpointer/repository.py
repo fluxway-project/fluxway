@@ -16,7 +16,7 @@ from typing import Any
 
 from fluxway.common.core import metadata as msgpack_codec
 from fluxway.common.types.checkpoint import (
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     CheckpointComponentPublication,
     CheckpointObjectRecord,
     CheckpointCut,
@@ -30,12 +30,12 @@ from fluxway.common.types.checkpoint import (
     CheckpointManifest,
     CheckpointIdReference,
     checkpoint_position,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     StepReference,
     TopologySnapshot,
     CheckpointTransactionState,
 )
-from fluxway.control_plane.checkpointer.directory import CheckpointDirectory
+from fluxway.control_plane.checkpointer.directory import ManagedCheckpointDir
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +126,9 @@ def _decode_topology(payload: Mapping[str, Any]) -> TopologySnapshot:
     )
 
 
-def _encode_checkpoint_object(checkpoint_object: CheckpointObjectRef) -> dict[str, Any]:
+def _encode_checkpoint_object(
+    checkpoint_object: CheckpointArtifactRef,
+) -> dict[str, Any]:
     return {
         "component_id": checkpoint_object.component_id,
         "checkpoint_object_id": checkpoint_object.checkpoint_object_id,
@@ -137,8 +139,8 @@ def _encode_checkpoint_object(checkpoint_object: CheckpointObjectRef) -> dict[st
     }
 
 
-def _decode_checkpoint_object(payload: Mapping[str, Any]) -> CheckpointObjectRef:
-    return CheckpointObjectRef(
+def _decode_checkpoint_object(payload: Mapping[str, Any]) -> CheckpointArtifactRef:
+    return CheckpointArtifactRef(
         component_id=payload["component_id"],
         checkpoint_object_id=payload["checkpoint_object_id"],
         version_id=payload["version_id"],
@@ -353,7 +355,7 @@ def manifest_from_payload(payload: Any) -> CheckpointManifest:
         sealed_ends=raw_cut["sealed_ends"],
         control_epoch=raw_cut["control_epoch"],
     )
-    spmds: dict[str, SpmdCheckpoint] = {}
+    spmds: dict[str, SPMDCheckpoint] = {}
     for spmd_id, snapshot in payload["spmds"].items():
         runtime_position = checkpoint_position(snapshot["runtime_state"])
         if cut.position != runtime_position:
@@ -365,7 +367,7 @@ def manifest_from_payload(payload: Any) -> CheckpointManifest:
             snapshot["coordinator_components"],
             f"manifest.spmds.{spmd_id}.coordinator_components",
         )
-        spmds[spmd_id] = SpmdCheckpoint(
+        spmds[spmd_id] = SPMDCheckpoint(
             source_topology=_decode_topology(snapshot["source_topology"]),
             runtime_state=snapshot["runtime_state"],
             components={
@@ -390,7 +392,7 @@ def manifest_from_payload(payload: Any) -> CheckpointManifest:
 
 class CheckpointRepository:
     def __init__(self, root_dir: str | Path) -> None:
-        self._root = CheckpointDirectory.open(root_dir).path
+        self._root = ManagedCheckpointDir.open(root_dir).path
         self._manifests = self._root / "manifests"
         self._references = self._root / "refs"
         self._cleaned_up = self._root / "cleaned_up"
@@ -786,7 +788,7 @@ class CheckpointRepository:
         return manifests[-1] if manifests else None
 
     def mark_checkpoint_object_cleaned_up(
-        self, spmd_id: str, checkpoint_object: CheckpointObjectRef
+        self, spmd_id: str, checkpoint_object: CheckpointArtifactRef
     ) -> None:
         if not spmd_id:
             raise ValueError("cleaned_up checkpoint_object requires SPMD ID")
@@ -811,7 +813,7 @@ class CheckpointRepository:
             self._atomic_write(path, encoded)
 
     def is_checkpoint_object_cleaned_up(
-        self, spmd_id: str, checkpoint_object: CheckpointObjectRef
+        self, spmd_id: str, checkpoint_object: CheckpointArtifactRef
     ) -> bool:
         if not spmd_id:
             raise ValueError("checkpoint_object lookup requires SPMD ID")
@@ -833,7 +835,7 @@ class CheckpointRepository:
 
     def cleaned_checkpoint_objects(
         self, manifests: tuple[CheckpointManifest, ...]
-    ) -> frozenset[tuple[str, CheckpointObjectRef]]:
+    ) -> frozenset[tuple[str, CheckpointArtifactRef]]:
         return frozenset(
             (spmd_id, checkpoint_object)
             for manifest in manifests
@@ -848,7 +850,7 @@ class CheckpointRepository:
         )
 
     def contains_checkpoint_object(
-        self, spmd_id: str, checkpoint_object: CheckpointObjectRef
+        self, spmd_id: str, checkpoint_object: CheckpointArtifactRef
     ) -> bool:
         if not spmd_id:
             raise ValueError("checkpoint_object lookup requires SPMD ID")
@@ -1012,7 +1014,7 @@ class CheckpointRepository:
         raise TypeError(f"unsupported checkpoint reference: {type(reference).__name__}")
 
     def _cleaned_up_path(
-        self, spmd_id: str, checkpoint_object: CheckpointObjectRef
+        self, spmd_id: str, checkpoint_object: CheckpointArtifactRef
     ) -> Path:
         version_id = (
             checkpoint_object.version_id

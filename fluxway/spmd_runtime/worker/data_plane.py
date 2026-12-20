@@ -43,7 +43,7 @@ from fluxway.transport.routing import (
     select_routing_source,
 )
 from fluxway.transport.kernels import FrameTableCapacity
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     UniformFanIn,
     DependencyDecision,
     FrameFlag,
@@ -65,7 +65,7 @@ type DependencyDecisions = Mapping[int, DependencyDecision] | None
 def build_coherence_frame(
     *,
     step: int,
-    sender_spmd_code: int,
+    sender_spmd_index: int,
     sender_rank: int,
     sender_world_size: int,
     epoch: int,
@@ -76,7 +76,7 @@ def build_coherence_frame(
         raise ValueError("coherence frame requires at least one route code.")
     builder = TransportFrameBuilder(
         step=step,
-        sender_spmd_code=sender_spmd_code,
+        sender_spmd_index=sender_spmd_index,
         sender_rank=sender_rank,
         sender_world_size=sender_world_size,
         flags=FrameFlag.COHERENCE,
@@ -166,7 +166,7 @@ class CompiledTensorRoute:
     output_index: int
     transfer_code: int
     dependency_code: int
-    logical_tuuid: int
+    logical_tensor_id: int
     target_spmd_id: str
     target_op: str
     target_port: str
@@ -276,7 +276,7 @@ class CompiledSuccessorRoute:
 
 @dataclass(frozen=True, slots=True)
 class CompiledCoherenceChild:
-    logical_tuuid: int
+    logical_tensor_id: int
     child_slot: int
     target_spmd_id: str
     target_rank: int
@@ -326,38 +326,40 @@ def _build_send_plan_indices(
     for route in tensor_routes:
         for target_rank, child_slot in enumerate(route.child_slots):
             endpoint = (route.target_spmd_id, target_rank)
-            logical_slots = endpoint_by_slot.setdefault(route.logical_tuuid, {})
+            logical_slots = endpoint_by_slot.setdefault(route.logical_tensor_id, {})
             existing_endpoint = logical_slots.get(child_slot)
             if existing_endpoint is not None and existing_endpoint != endpoint:
                 raise ValueError(
                     "Compiled coherence child slot maps multiple endpoints: "
-                    f"logical_tuuid={route.logical_tuuid} slot={child_slot}."
+                    f"logical_tensor_id={route.logical_tensor_id} slot={child_slot}."
                 )
-            logical_endpoints = slot_by_endpoint.setdefault(route.logical_tuuid, {})
+            logical_endpoints = slot_by_endpoint.setdefault(route.logical_tensor_id, {})
             existing_slot = logical_endpoints.get(endpoint)
             if existing_slot is not None and existing_slot != child_slot:
                 raise ValueError(
                     "Compiled coherence endpoint maps to multiple child slots: "
-                    f"logical_tuuid={route.logical_tuuid} endpoint={endpoint}."
+                    f"logical_tensor_id={route.logical_tensor_id} endpoint={endpoint}."
                 )
             logical_slots[child_slot] = endpoint
             logical_endpoints[endpoint] = child_slot
             route_codes_by_endpoint.setdefault(
-                (route.logical_tuuid, route.target_spmd_id, target_rank),
+                (route.logical_tensor_id, route.target_spmd_id, target_rank),
                 [],
             ).append(route.transfer_code)
 
     coherence_children = {
-        (logical_tuuid, child_slot): CompiledCoherenceChild(
-            logical_tuuid=logical_tuuid,
+        (logical_tensor_id, child_slot): CompiledCoherenceChild(
+            logical_tensor_id=logical_tensor_id,
             child_slot=child_slot,
             target_spmd_id=target_spmd_id,
             target_rank=target_rank,
             transfer_code=min(
-                route_codes_by_endpoint[(logical_tuuid, target_spmd_id, target_rank)]
+                route_codes_by_endpoint[
+                    (logical_tensor_id, target_spmd_id, target_rank)
+                ]
             ),
         )
-        for logical_tuuid, slots in endpoint_by_slot.items()
+        for logical_tensor_id, slots in endpoint_by_slot.items()
         for child_slot, (target_spmd_id, target_rank) in slots.items()
     }
     return MappingProxyType(routes_by_code), MappingProxyType(coherence_children)
@@ -368,7 +370,7 @@ class CompiledSendPlan:
     op_name: str
     source_spmd_id: str
     rank: int
-    sender_spmd_code: int
+    sender_spmd_index: int
     sender_world_size: int
     successor_routes: tuple[CompiledSuccessorRoute, ...]
     output_count: int
@@ -399,7 +401,7 @@ class CompiledSendPlan:
         op_name: str,
         source_spmd_id: str,
         rank: int,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         sender_world_size: int,
         successor_routes: tuple[CompiledSuccessorRoute, ...],
         output_count: int,
@@ -424,7 +426,7 @@ class CompiledSendPlan:
             op_name=op_name,
             source_spmd_id=source_spmd_id,
             rank=rank,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             sender_world_size=sender_world_size,
             successor_routes=successor_routes,
             output_count=output_count,
@@ -492,7 +494,7 @@ class CompiledSendPlan:
         return PublicationBatch(batches, publications)
 
     def coherence_logical_tuuid(self, transfer_code: int) -> int:
-        return self.tensor_route(transfer_code).logical_tuuid
+        return self.tensor_route(transfer_code).logical_tensor_id
 
     def coherence_instance(
         self,
@@ -505,7 +507,7 @@ class CompiledSendPlan:
             )
         return CoherenceInstance(
             CoherenceSubject(
-                self.sender_spmd_code,
+                self.sender_spmd_index,
                 self.rank,
                 self.coherence_logical_tuuid(transfer_code),
             ),
@@ -522,14 +524,14 @@ class CompiledSendPlan:
         return route.child_slots[target_rank]
 
     def coherence_child(
-        self, logical_tuuid: int, child_slot: int
+        self, logical_tensor_id: int, child_slot: int
     ) -> CompiledCoherenceChild:
         try:
-            return self._coherence_children_by_slot[(logical_tuuid, child_slot)]
+            return self._coherence_children_by_slot[(logical_tensor_id, child_slot)]
         except KeyError as exc:
             raise ValueError(
                 "Compiled send plan has no coherence child for "
-                f"logical_tuuid={logical_tuuid} child_slot={child_slot}."
+                f"logical_tensor_id={logical_tensor_id} child_slot={child_slot}."
             ) from exc
 
     def project_successors(
@@ -568,7 +570,7 @@ class CompiledSendPlan:
             op_name=self.op_name,
             source_spmd_id=self.source_spmd_id,
             rank=self.rank,
-            sender_spmd_code=self.sender_spmd_code,
+            sender_spmd_index=self.sender_spmd_index,
             sender_world_size=self.sender_world_size,
             successor_routes=successor_routes,
             output_count=self.output_count,
@@ -592,7 +594,7 @@ def compile_send_plan(
     source_op_id: str,
     rank: int,
     successor_contexts: tuple[SuccessorRouteContext, ...],
-    sender_spmd_code: int,
+    sender_spmd_index: int,
     interleave_unit_size: int | None,
 ) -> CompiledSendPlan:
     source_operator = graph_view.operator(source_op_id)
@@ -607,8 +609,8 @@ def compile_send_plan(
             f"Sender world size {sender_world_size} does not match source mesh "
             f"size {source_mesh.size}."
         )
-    if sender_spmd_code < 0:
-        raise ValueError("sender_spmd_code must be non-negative.")
+    if sender_spmd_index < 0:
+        raise ValueError("sender_spmd_index must be non-negative.")
     group = source_operator.execution_layout.group_for_rank(rank)
     expected_unit = (
         source_operator.spec.interleave_unit_size
@@ -737,7 +739,7 @@ def compile_send_plan(
         op_name=source_operator.key.op_id,
         source_spmd_id=source_operator.key.spmd_id,
         rank=rank,
-        sender_spmd_code=sender_spmd_code,
+        sender_spmd_index=sender_spmd_index,
         sender_world_size=sender_world_size,
         successor_routes=tuple(successor_routes),
         output_count=len(output_uuids),
@@ -754,7 +756,7 @@ def _compile_coherence_child_slots(
         for dependency in context.dependencies:
             for transfer in dependency.transfers:
                 endpoints = endpoints_by_logical_tuuid.setdefault(
-                    transfer.logical_tuuid,
+                    transfer.logical_tensor_id,
                     set(),
                 )
                 endpoints.update(
@@ -762,8 +764,8 @@ def _compile_coherence_child_slots(
                     for target_rank in range(context.target_world_size)
                 )
     return {
-        (logical_tuuid, target_spmd_id, target_rank): child_slot
-        for logical_tuuid, endpoints in endpoints_by_logical_tuuid.items()
+        (logical_tensor_id, target_spmd_id, target_rank): child_slot
+        for logical_tensor_id, endpoints in endpoints_by_logical_tuuid.items()
         for child_slot, (target_spmd_id, target_rank) in enumerate(sorted(endpoints))
     }
 
@@ -871,14 +873,14 @@ def _compile_tensor_route(
             f"Transfer code {transfer.transfer_code} references unknown source output "
             f"{source_port!r} on operator {source_operator.key!r}."
         ) from exc
-    if output_uuids[output_index] != transfer.logical_tuuid:
+    if output_uuids[output_index] != transfer.logical_tensor_id:
         raise ValueError(
             f"Transfer code {transfer.transfer_code} logical TUUID "
-            f"{transfer.logical_tuuid} does not match output {source_port!r} TUUID "
+            f"{transfer.logical_tensor_id} does not match output {source_port!r} TUUID "
             f"{output_uuids[output_index]}."
         )
     source_spec = (
-        graph_view.logical_tensor(transfer.logical_tuuid)
+        graph_view.logical_tensor(transfer.logical_tensor_id)
         .require_effective_sharding()
         .bind(source_mesh)
     )
@@ -930,7 +932,7 @@ def _compile_tensor_route(
         output_index=output_index,
         transfer_code=transfer.transfer_code,
         dependency_code=transfer.dependency_code,
-        logical_tuuid=transfer.logical_tuuid,
+        logical_tensor_id=transfer.logical_tensor_id,
         target_spmd_id=dependency.spec.target.spmd_id,
         target_op=target_op,
         target_port=target_port,
@@ -945,7 +947,7 @@ def _compile_tensor_route(
         child_slots=tuple(
             coherence_child_slots[
                 (
-                    transfer.logical_tuuid,
+                    transfer.logical_tensor_id,
                     dependency.spec.target.spmd_id,
                     target_rank,
                 )
@@ -1083,7 +1085,7 @@ def build_step_frame_groups(
 
         for frame_arg in distributor.build_transport_frame_args(
             step=exec_step,
-            sender_spmd_code=compiled_plan.sender_spmd_code,
+            sender_spmd_index=compiled_plan.sender_spmd_index,
             sender_world_size=compiled_plan.sender_world_size,
             sender_rank=compiled_plan.rank,
             template_cache=compiled_plan.frame_template_cache,
@@ -1131,7 +1133,7 @@ def build_completed_without_tensor_step_frame_groups(
             ):
                 continue
             instance = _output_coherence_instance(
-                compiled_plan, route.logical_tuuid, exec_step
+                compiled_plan, route.logical_tensor_id, exec_step
             )
             targets = (
                 ((compiled_plan.rank, 1),)
@@ -1148,7 +1150,7 @@ def build_completed_without_tensor_step_frame_groups(
                 )
         for frame_arg in distributor.build_transport_frame_args(
             step=exec_step,
-            sender_spmd_code=compiled_plan.sender_spmd_code,
+            sender_spmd_index=compiled_plan.sender_spmd_index,
             sender_world_size=compiled_plan.sender_world_size,
             sender_rank=compiled_plan.rank,
             template_cache=compiled_plan.frame_template_cache,
@@ -1238,7 +1240,7 @@ def _build_dependency_decision_frame_groups(
     for target_rank, routes in routes_by_target.items():
         builder = TransportFrameBuilder(
             step=exec_step,
-            sender_spmd_code=compiled_plan.sender_spmd_code,
+            sender_spmd_index=compiled_plan.sender_spmd_index,
             sender_rank=compiled_plan.rank,
             sender_world_size=compiled_plan.sender_world_size,
             flags=FrameFlag.DEPENDENCY_DECISION,
@@ -1281,7 +1283,7 @@ def _build_ordering_frame_groups(
     for target_rank, routes in routes_by_target.items():
         builder = TransportFrameBuilder(
             step=exec_step,
-            sender_spmd_code=compiled_plan.sender_spmd_code,
+            sender_spmd_index=compiled_plan.sender_spmd_index,
             sender_rank=compiled_plan.rank,
             sender_world_size=compiled_plan.sender_world_size,
             flags=FrameFlag.ORDERING_COMPLETION,
@@ -1375,7 +1377,7 @@ def prepare_route_tensor(
             f"{route.output_index}. Whole-step empty propagation must use "
             "build_completed_without_tensor_step_frame_groups()."
         )
-    leaf_tensor = wrapped_results.get(route.logical_tuuid)
+    leaf_tensor = wrapped_results.get(route.logical_tensor_id)
     if leaf_tensor is None:
         if isinstance(raw_leaf, TransportTensor):
             leaf_tensor = raw_leaf
@@ -1399,7 +1401,7 @@ def prepare_route_tensor(
                 rank=compiled_plan.rank,
                 tensor_name=route.tensor_name,
             )
-        wrapped_results[route.logical_tuuid] = leaf_tensor
+        wrapped_results[route.logical_tensor_id] = leaf_tensor
     else:
         ensure_transport_source_step(
             op_name=compiled_plan.op_name,
@@ -1409,7 +1411,7 @@ def prepare_route_tensor(
         )
     instance = _output_coherence_instance(
         compiled_plan,
-        route.logical_tuuid,
+        route.logical_tensor_id,
         exec_step,
     )
     bound_instances = leaf_tensor._coherence_instances
@@ -1434,14 +1436,14 @@ def prepare_route_tensor(
 
 def _output_coherence_instance(
     compiled_plan: CompiledSendPlan,
-    logical_tuuid: int,
+    logical_tensor_id: int,
     epoch: int,
 ) -> CoherenceInstance:
     return CoherenceInstance(
         CoherenceSubject(
-            compiled_plan.sender_spmd_code,
+            compiled_plan.sender_spmd_index,
             compiled_plan.rank,
-            logical_tuuid,
+            logical_tensor_id,
         ),
         epoch,
     )

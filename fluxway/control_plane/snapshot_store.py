@@ -12,7 +12,7 @@ from typing import Any
 from fluxway.common.types import GlobalState, SPMDState
 
 
-class StateManager:
+class ControlPlaneSnapshotStore:
     """
     Global State Manager.
 

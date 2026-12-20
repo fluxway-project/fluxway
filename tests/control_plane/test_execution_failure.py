@@ -13,7 +13,7 @@ from fluxway.common.types import (
     HeartbeatConfig,
 )
 from fluxway.control_plane import ExecutionFailedError
-from fluxway.control_plane.heartbeat import HeartbeatManager
+from fluxway.control_plane.heartbeat import CoordinatorHeartbeatMonitor
 
 
 def _coordinator_failure() -> ExecutionFailure:
@@ -32,7 +32,7 @@ def _coordinator_failure() -> ExecutionFailure:
 @pytest.mark.asyncio
 async def test_heartbeat_manager_forwards_coordinator_failure() -> None:
     received: list[tuple[str, ExecutionFailure]] = []
-    manager = HeartbeatManager(
+    manager = CoordinatorHeartbeatMonitor(
         on_coordinator_error=lambda spmd_id, failure: received.append(
             (spmd_id, failure)
         )
@@ -59,7 +59,7 @@ async def test_heartbeat_manager_propagates_error_callback_failure() -> None:
     async def reject_failure(spmd_id: str, failure: ExecutionFailure) -> None:
         raise RuntimeError(f"{spmd_id}: {failure.message}")
 
-    manager = HeartbeatManager(on_coordinator_error=reject_failure)
+    manager = CoordinatorHeartbeatMonitor(on_coordinator_error=reject_failure)
     manager.register_spmd("dense")
 
     with pytest.raises(RuntimeError, match="dense: coordinator failed"):
@@ -76,7 +76,7 @@ async def test_heartbeat_manager_propagates_error_callback_failure() -> None:
 
 @pytest.mark.asyncio
 async def test_heartbeat_manager_rejects_missing_error_failure_invariant() -> None:
-    manager = HeartbeatManager()
+    manager = CoordinatorHeartbeatMonitor()
     manager.register_spmd("dense")
     heartbeat = CoordinatorHeartbeat.model_construct(
         spmd_id="dense",
@@ -103,10 +103,10 @@ async def test_heartbeat_timeout_reports_structured_failure() -> None:
         received.append((spmd_id, failure))
         received_event.set()
 
-    manager = HeartbeatManager(
+    manager = CoordinatorHeartbeatMonitor(
         config=HeartbeatConfig(
-            heartbeat_interval=0.001,
-            heartbeat_timeout=0.001,
+            heartbeat_interval_s=0.001,
+            heartbeat_timeout_s=0.001,
             max_missed_heartbeats=1,
         ),
         on_coordinator_error=receive_failure,

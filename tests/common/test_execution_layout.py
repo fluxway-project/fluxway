@@ -6,14 +6,16 @@ import pytest
 from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.tensor.sharding import P, ShardingSpec
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import ExecutionDispatcher
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
+    ExecutionLayoutResolver,
+)
 
 
 def test_permuted_groups_share_context_routing_and_activity():
     groups = ((7, 0), (5, 2), (1, 6), (3, 4))
     mesh = DeviceMesh(("worker",), (8,))
     layout = compile_execution_layout(mesh, unit_size=2, groups=groups)
-    dispatcher = ExecutionDispatcher(layout)
+    dispatcher = ExecutionLayoutResolver(layout)
     source = dispatcher.get_effective_source_layout(
         mesh, ShardingSpec.chunk(P("worker"))
     )
@@ -58,7 +60,7 @@ def test_trailing_mesh_coordinates_are_logical():
 
 def test_standard_execution_uses_the_same_layout_contract():
     layout = compile_execution_layout(DeviceMesh(("worker",), (4,)))
-    dispatcher = ExecutionDispatcher(layout)
+    dispatcher = ExecutionLayoutResolver(layout)
     assert layout.cycle == ((0, 1, 2, 3),)
     for physical in range(4):
         assert dispatcher.should_execute(physical, 4, 19)

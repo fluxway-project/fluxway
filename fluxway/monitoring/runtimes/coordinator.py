@@ -29,8 +29,8 @@ from fluxway.monitoring.schema import (
     AnomalyRecord,
     LifecycleEventKind,
     LifecycleEventRecord,
-    SpmdTelemetryDetail,
-    SpmdTelemetrySummary,
+    SPMDTelemetryDetail,
+    SPMDTelemetrySummary,
     TelemetryRecord,
     WorkerTelemetryDigest,
     normalize_enum_str,
@@ -64,7 +64,7 @@ class CoordinatorMonitorRuntime:
         self._source = f"coordinator:{spmd_id}"
         self._enabled = config.enabled
         self._worker_digests: dict[int, WorkerTelemetryDigest] = {}
-        self._last_detail: SpmdTelemetryDetail | None = None
+        self._last_detail: SPMDTelemetryDetail | None = None
         self._bus = MonitorTelemetryBus(
             config,
             source=self._source,
@@ -129,7 +129,7 @@ class CoordinatorMonitorRuntime:
             self._anomaly_engine.bind_loop(asyncio.get_running_loop())
 
     @property
-    def latest_summary(self) -> SpmdTelemetrySummary | None:
+    def latest_summary(self) -> SPMDTelemetrySummary | None:
         detail = self._last_detail
         return detail.summary if detail is not None else None
 
@@ -184,7 +184,7 @@ class CoordinatorMonitorRuntime:
         worker_steps_by_rank: Mapping[int, Mapping[str, int]],
         locked_worker_count: int = 0,
         heartbeat_timeout_s: float = 90.0,
-    ) -> SpmdTelemetrySummary | None:
+    ) -> SPMDTelemetrySummary | None:
         if not self._enabled:
             return None
 
@@ -316,7 +316,7 @@ class CoordinatorMonitorRuntime:
             )
             active_anomalies, emitted_anomalies = self._anomaly_engine.evaluate(ctx)
 
-        summary = SpmdTelemetrySummary(
+        summary = SPMDTelemetrySummary(
             spmd_id=self._spmd_id,
             timestamp=now,
             worker_count=self._num_workers,
@@ -343,7 +343,7 @@ class CoordinatorMonitorRuntime:
             monitor_dropped_records=self.dropped_records + worker_dropped,
             monitor_export_errors=self.export_errors + worker_errors,
         )
-        self._last_detail = SpmdTelemetryDetail(summary=summary, workers=digests)
+        self._last_detail = SPMDTelemetryDetail(summary=summary, workers=digests)
 
         self._emit_summary_metrics(summary, emitted_anomalies)
         for anomaly in emitted_anomalies:
@@ -361,11 +361,11 @@ class CoordinatorMonitorRuntime:
             )
         return summary
 
-    def get_detail(self, *, include_workers: bool = False) -> SpmdTelemetryDetail:
+    def get_detail(self, *, include_workers: bool = False) -> SPMDTelemetryDetail:
         detail = self._last_detail
         if detail is None:
-            return SpmdTelemetryDetail(
-                summary=SpmdTelemetrySummary(
+            return SPMDTelemetryDetail(
+                summary=SPMDTelemetrySummary(
                     spmd_id=self._spmd_id,
                     timestamp=time.time(),
                     worker_count=self._num_workers,
@@ -373,14 +373,14 @@ class CoordinatorMonitorRuntime:
                 ),
                 workers={},
             )
-        return SpmdTelemetryDetail(
+        return SPMDTelemetryDetail(
             summary=detail.summary,
             workers=dict(detail.workers) if include_workers else {},
         )
 
     def _emit_summary_metrics(
         self,
-        summary: SpmdTelemetrySummary,
+        summary: SPMDTelemetrySummary,
         emitted_anomalies: Sequence[AnomalyRecord],
     ) -> None:
         if not self._bus.has_metric_sinks:

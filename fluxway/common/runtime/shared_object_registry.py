@@ -12,7 +12,7 @@ from pydantic import ConfigDict, field_validator
 from fluxway.common.core.schema import FluxwayBaseSchema
 
 
-class ResourceHandle(FluxwayBaseSchema):
+class SharedObjectHandle(FluxwayBaseSchema):
     """Immutable handle pointing to an execution-side physical resource."""
 
     model_config = ConfigDict(frozen=True)
@@ -28,7 +28,7 @@ class ResourceHandle(FluxwayBaseSchema):
         return value
 
 
-class ResourceRegistry:
+class SharedObjectRegistry:
     """Thread-safe container for physical execution resources."""
 
     def __init__(self) -> None:
@@ -84,28 +84,30 @@ class ResourceRegistry:
             self._resources.clear()
 
 
-_ACTIVE_REGISTRY: contextvars.ContextVar[ResourceRegistry | None] = (
+_ACTIVE_REGISTRY: contextvars.ContextVar[SharedObjectRegistry | None] = (
     contextvars.ContextVar("active_resource_registry", default=None)
 )
 
 
-def get_active_resource_registry() -> ResourceRegistry:
+def get_active_shared_object_registry() -> SharedObjectRegistry:
     registry = _ACTIVE_REGISTRY.get()
     if registry is None:
         raise RuntimeError(
-            "No active ResourceRegistry bound in the current execution context. "
-            "Ensure bind_resource_registry() or set_active_resource_registry() is called."
+            "No active SharedObjectRegistry bound in the current execution context. "
+            "Ensure bind_shared_object_registry() or set_active_shared_object_registry() is called."
         )
     return registry
 
 
-def set_active_resource_registry(registry: ResourceRegistry) -> contextvars.Token:
-    if not isinstance(registry, ResourceRegistry):
-        raise TypeError("registry must be an instance of ResourceRegistry")
+def set_active_shared_object_registry(
+    registry: SharedObjectRegistry,
+) -> contextvars.Token:
+    if not isinstance(registry, SharedObjectRegistry):
+        raise TypeError("registry must be an instance of SharedObjectRegistry")
     return _ACTIVE_REGISTRY.set(registry)
 
 
-def reset_active_resource_registry(token: contextvars.Token | None = None) -> None:
+def reset_active_shared_object_registry(token: contextvars.Token | None = None) -> None:
     if token is not None:
         _ACTIVE_REGISTRY.reset(token)
     else:
@@ -113,11 +115,11 @@ def reset_active_resource_registry(token: contextvars.Token | None = None) -> No
 
 
 @contextlib.contextmanager
-def bind_resource_registry(
-    registry: ResourceRegistry,
-) -> Generator[ResourceRegistry]:
-    if not isinstance(registry, ResourceRegistry):
-        raise TypeError("registry must be an instance of ResourceRegistry")
+def bind_shared_object_registry(
+    registry: SharedObjectRegistry,
+) -> Generator[SharedObjectRegistry]:
+    if not isinstance(registry, SharedObjectRegistry):
+        raise TypeError("registry must be an instance of SharedObjectRegistry")
     token = _ACTIVE_REGISTRY.set(registry)
     try:
         yield registry
@@ -126,10 +128,10 @@ def bind_resource_registry(
 
 
 __all__ = [
-    "ResourceHandle",
-    "ResourceRegistry",
-    "get_active_resource_registry",
-    "set_active_resource_registry",
-    "reset_active_resource_registry",
-    "bind_resource_registry",
+    "SharedObjectHandle",
+    "SharedObjectRegistry",
+    "get_active_shared_object_registry",
+    "set_active_shared_object_registry",
+    "reset_active_shared_object_registry",
+    "bind_shared_object_registry",
 ]

@@ -6,13 +6,13 @@ from typing import cast
 
 from fluxway.common.types.checkpoint import (
     CheckpointIdReference,
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     CheckpointComponentPublication,
     CheckpointObjectRecord,
     CheckpointCut,
     NameReference,
     CheckpointManifest,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     StepReference,
     TopologySnapshot,
     CheckpointTransactionState,
@@ -26,7 +26,7 @@ from fluxway.control_plane.checkpointer.repository import (
 
 
 def _manifest(sequence: int) -> CheckpointManifest:
-    checkpoint_object = CheckpointObjectRef(
+    checkpoint_object = CheckpointArtifactRef(
         component_id="state",
         checkpoint_object_id="state",
         version_id=f"version-{sequence}",
@@ -41,7 +41,7 @@ def _manifest(sequence: int) -> CheckpointManifest:
         references=(StepReference(sequence), NameReference("best_model")),
         framework_state={},
         spmds={
-            "train": SpmdCheckpoint(
+            "train": SPMDCheckpoint(
                 source_topology=TopologySnapshot(1, (), ()),
                 runtime_state={
                     "drain_boundary": DrainBoundary(committed_cut=sequence).to_dict()
@@ -222,7 +222,7 @@ def test_coordinator_takeover_revokes_unpublished_commit_permit(tmp_path):
 
 def test_spmd_snapshot_rejects_component_identity_aliases():
     with pytest.raises(ValueError, match="mapping key"):
-        SpmdCheckpoint(
+        SPMDCheckpoint(
             source_topology=TopologySnapshot(1, (), ()),
             runtime_state={"drain_boundary": DrainBoundary(committed_cut=1).to_dict()},
             components={
@@ -235,7 +235,7 @@ def test_spmd_snapshot_rejects_component_identity_aliases():
 
 def test_checkpoint_object_publication_requires_one_logical_version():
     checkpoint_objects = tuple(
-        CheckpointObjectRef(
+        CheckpointArtifactRef(
             component_id="state",
             checkpoint_object_id="state",
             version_id=version_id,

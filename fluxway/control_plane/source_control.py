@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from fluxway.common.ingestion import (
-    CompiledSegment,
+    CompiledWorkSpan,
     SourceScanBudget,
     SourceWorkAcknowledgement,
     SourceWorkLease,
@@ -79,7 +79,7 @@ class SourceControlRuntime:
         await self._work_ledger.publish(epoch, bindings)
 
     async def acquire_work(
-        self, epoch: int, segments: Sequence[CompiledSegment]
+        self, epoch: int, segments: Sequence[CompiledWorkSpan]
     ) -> tuple[SourceWorkLease, ...]:
         return await self._work_ledger.acquire_available(epoch, segments)
 

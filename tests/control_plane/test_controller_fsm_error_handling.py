@@ -141,9 +141,9 @@ async def test_coordinator_error_rejects_mismatched_failure_identity() -> None:
 
 
 def test_controller_has_no_partial_spmd_restart_api() -> None:
-    from fluxway.control_plane.controller import ControllerActor
+    from fluxway.control_plane.controller import ControlPlaneController
 
-    assert not hasattr(ControllerActor, "restart_spmd")
+    assert not hasattr(ControlPlaneController, "restart_spmd")
 
 
 @pytest.mark.asyncio

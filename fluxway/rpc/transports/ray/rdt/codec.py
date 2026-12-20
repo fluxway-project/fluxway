@@ -30,7 +30,7 @@ from fluxway.common.tensor.dlpack import (
 from fluxway.common.tensor.dtype import DTypeRegistry
 from fluxway.rpc.contracts import (
     ReservedTargetSlice,
-    TargetPlacementProvider,
+    TargetBufferReservationProvider,
     TransportFrameEnvelope,
     TransportMetricsObserver,
     validated_transport_header,
@@ -218,7 +218,7 @@ class RayRdtSegmentSlice:
     shape: tuple[int, ...]
     target_device: str | None = None
     batch_size: int = 1
-    supports_target_buffers: bool = False
+    supports_direct_target_buffers: bool = False
     rdt_backend: str = DEFAULT_RAY_RDT_BACKEND
 
     def __post_init__(self) -> None:
@@ -247,8 +247,10 @@ class RayRdtSegmentSlice:
                 f"RayRdtSegmentSlice.batch_size={self.batch_size!r} must be an int "
                 f"strictly greater than tensor_index={self.tensor_index}."
             )
-        if type(self.supports_target_buffers) is not bool:
-            raise TypeError("RayRdtSegmentSlice.supports_target_buffers must be bool.")
+        if type(self.supports_direct_target_buffers) is not bool:
+            raise TypeError(
+                "RayRdtSegmentSlice.supports_direct_target_buffers must be bool."
+            )
         normalized_backend = validate_rdt_backend_name(self.rdt_backend).upper()
         object.__setattr__(self, "rdt_backend", normalized_backend)
 
@@ -273,15 +275,15 @@ def _pre_get_rdt_slice(ref: Any, seg: RayRdtSegmentSlice) -> None:
 def _prepare_rdt_target_buffers(
     ref: Any,
     slice_bindings: list[tuple[RayRdtSegmentSlice, Any, int, int]],
-    placement_provider: TargetPlacementProvider,
+    placement_provider: TargetBufferReservationProvider,
 ) -> PreparedTargetBuffers | None:
     """Reserve direct-write NIXL target buffers before ray.get() and return pin anchor.
 
     Only invoked for backends that natively support ``set_target_for_ref`` (e.g. NIXL);
-    ``CUDA_IPC`` sets ``supports_target_buffers=False`` and never enters this path.
+    ``CUDA_IPC`` sets ``supports_direct_target_buffers=False`` and never enters this path.
     """
     if not slice_bindings or not any(
-        seg.supports_target_buffers for seg, _, _, _ in slice_bindings
+        seg.supports_direct_target_buffers for seg, _, _, _ in slice_bindings
     ):
         return None
 
@@ -293,7 +295,7 @@ def _prepare_rdt_target_buffers(
                 f"Mismatched RayRdtSegmentSlice.batch_size for shared ObjectRef: "
                 f"expected {batch_size}, got {seg.batch_size}."
             )
-        if not seg.supports_target_buffers:
+        if not seg.supports_direct_target_buffers:
             return None
         by_tensor_index[seg.tensor_index] = (
             seg,
@@ -544,7 +546,7 @@ class RayRdtCodec:
         # ONE batched ray.put for the entire coalesced batch -> 1 ObjectRef!
         batch_ref = ray.put(batch_tensors, _tensor_transport=self._backend)
         batch_size = len(batch_tensors)
-        supports_target_buffers = caps.supports_target_placement
+        supports_direct_target_buffers = caps.supports_direct_target_buffers
         target_device = self._target_device
         wire_frames = tuple(
             TransportFrameEnvelope(
@@ -558,7 +560,7 @@ class RayRdtCodec:
                         shape=payload[3],
                         target_device=target_device,
                         batch_size=batch_size,
-                        supports_target_buffers=supports_target_buffers,
+                        supports_direct_target_buffers=supports_direct_target_buffers,
                         rdt_backend=self._backend,
                     )
                     if is_rdt

@@ -9,7 +9,7 @@ from fluxway.rpc.transports.ray.base import (
     _await_ray_object_ref,
 )
 from fluxway.rpc.transports.ray.plasma import (
-    RayActorDataPlane,
+    RayPlasmaDataPlane,
     RayObjectRefSegment,
     RayPlasmaCodec,
     RayPlasmaConfig,
@@ -32,7 +32,7 @@ __all__ = [
     "ExternalSegmentDecoderEntry",
     "FetchExecutorSelector",
     "PreparedTargetBuffers",
-    "RayActorDataPlane",
+    "RayPlasmaDataPlane",
     "RayObjectRefSegment",
     "RayPlasmaCodec",
     "RayPlasmaConfig",

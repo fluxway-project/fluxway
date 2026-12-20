@@ -14,16 +14,18 @@ from fluxway.common.types import (
     CoordinatorState,
 )
 from fluxway.common.types.drain import DrainAdmission, GraphModeDrainStrategy
-from fluxway.control_plane.controller import ControllerActor
+from fluxway.control_plane.controller import ControlPlaneController
 from fluxway.control_plane.lifecycle import ExecutionLifecycle
 from fluxway.control_plane.state_machine import ControllerStateMachine
 from fluxway.control_plane.spmd_manager.manager import SPMDHandle, SPMDManager
 from fluxway.spmd_runtime.coordinator.coordinator import SPMDCoordinator
-from fluxway.spmd_runtime.coordinator.snapshot.orchestrator import SnapshotOrchestrator
+from fluxway.spmd_runtime.coordinator.checkpoint.orchestrator import (
+    CoordinatorCheckpointOrchestrator,
+)
 from fluxway.spmd_runtime.coordinator.state_machine import CoordinatorStateMachine
 from fluxway.spmd_runtime.coordinator.synchronizer import SPMDSynchronizer
 
-Controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
+Controller = cast(Any, ControlPlaneController).__ray_metadata__.modified_class
 Coordinator = cast(Any, SPMDCoordinator).__ray_metadata__.modified_class
 
 
@@ -79,7 +81,7 @@ def harness(count=2):
         local.executor = SimpleNamespace(
             start_source_operators=source, activate_execution=AsyncMock()
         )
-        receiver = SnapshotOrchestrator(
+        receiver = CoordinatorCheckpointOrchestrator(
             name,
             SimpleNamespace(set_drain_boundary=install),
             sync,

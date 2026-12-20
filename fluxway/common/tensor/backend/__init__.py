@@ -12,7 +12,7 @@ from fluxway.common.tensor.backend.base import (
     target_domain_for_backend,
 )
 from fluxway.common.tensor.backend.hybrid import HybridBackend
-from fluxway.common.tensor.backend.jax import JAXViewWrapper, JaxBackend
+from fluxway.common.tensor.backend.jax import JaxViewWrapper, JaxBackend
 from fluxway.common.tensor.backend.registry import (
     TensorBackendRegistration,
     TensorBackendRegistry,
@@ -71,7 +71,7 @@ __all__ = [
     "DLPackCompatibleNDArray",
     "DLPackObject",
     "HybridBackend",
-    "JAXViewWrapper",
+    "JaxViewWrapper",
     "JaxBackend",
     "TensorBackend",
     "TensorBackendRegistration",

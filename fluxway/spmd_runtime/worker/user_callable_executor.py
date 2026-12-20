@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 USER_CALLABLE_DEFAULT_OPERATOR_LANE = WORKER_PROCESS_DEFAULT_EXECUTION_LANE
 
 
-class UserCallableLane(StrEnum):
+class UserCallableDispatchMode(StrEnum):
     COROUTINE_ASYNC = "coroutine_async"
     WORKER_PROCESS = "worker_process"
 
@@ -51,7 +51,7 @@ class UserCallableSpec:
 @dataclass(frozen=True, slots=True)
 class SelectedUserCallable:
     spec: UserCallableSpec
-    lane: UserCallableLane
+    lane: UserCallableDispatchMode
 
 
 class UserCallableExecutor:
@@ -69,18 +69,20 @@ class UserCallableExecutor:
         if spec.operator_is_coroutine_function:
             return SelectedUserCallable(
                 spec=spec,
-                lane=UserCallableLane.COROUTINE_ASYNC,
+                lane=UserCallableDispatchMode.COROUTINE_ASYNC,
             )
         if not spec.operator_lane:
             raise ValueError(
                 f"worker-process callable {spec.callable_id!r} requires operator_lane."
             )
-        return SelectedUserCallable(spec=spec, lane=UserCallableLane.WORKER_PROCESS)
+        return SelectedUserCallable(
+            spec=spec, lane=UserCallableDispatchMode.WORKER_PROCESS
+        )
 
     async def execute_selected(self, selected: SelectedUserCallable) -> Any:
-        if selected.lane is UserCallableLane.COROUTINE_ASYNC:
+        if selected.lane is UserCallableDispatchMode.COROUTINE_ASYNC:
             return await selected.spec.fn()
-        if selected.lane is UserCallableLane.WORKER_PROCESS:
+        if selected.lane is UserCallableDispatchMode.WORKER_PROCESS:
             return await self._execute_worker_process(selected.spec)
         raise ValueError(f"unsupported user callable lane {selected.lane!r}.")
 

@@ -25,13 +25,13 @@ from fluxway.spmd_runtime.coordinator.credit import (
     build_credit_edges,
     credit_topology_for_coordinator,
 )
-from fluxway.control_plane.async_manager.manager import AsyncStepManager
+from fluxway.control_plane.step_progress import StepProgressTracker
 from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
 )
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.graph.config import Graph, Node
+from fluxway.common.graph.config import Graph, GraphNode
 from fluxway.common.types.configs import (
     AsyncStepConfig,
     CoordinatorHeartbeat,
@@ -85,7 +85,7 @@ def _planned_graph(
     return Graph(
         name=name,
         nodes={
-            spmd_id: Node(
+            spmd_id: GraphNode(
                 spmd_class=object,
                 name=spmd_id,
                 resource_profile=compiled_graph.spmd(spmd_id).resource_profile,
@@ -631,7 +631,7 @@ def test_async_manager_reports_all_completed_at_max_steps():
             "B": {op_b: OperatorSpec(name=op_b)},
         },
     )
-    manager = AsyncStepManager(graph=graph, config=AsyncStepConfig(max_steps=3))
+    manager = StepProgressTracker(graph=graph, config=AsyncStepConfig(max_steps=3))
 
     assert manager.is_all_completed() is False
 
@@ -753,7 +753,7 @@ def test_synchronizer_credit_epoch_advancement_and_strict_sync_uniform_max_steps
             controller_only=(CreditWindow(0, "p", 0),),
         )
 
-    # FlowControlManager rejects uneven node_max_steps under STRICT_SYNC
+    # FlowControlManager rejects uneven spmd_max_steps under STRICT_SYNC
     import fluxway as fw
     from fluxway.common.graph.decorators import operator, spmd
     from fluxway.resources import ResourceProfile
@@ -772,7 +772,7 @@ def test_synchronizer_credit_epoch_advancement_and_strict_sync_uniform_max_steps
         def run(self, x: int = 0) -> dict[str, int]:
             return {"x": x}
 
-    b = fw.Builder()
+    b = fw.GraphBuilder()
     b.add_node("s1", _Stage)
     b.add_node("s2", _Stage)
     b.add_func_edge("s1", "run", "s2", "run", tensor_map={"x": "x"})
@@ -780,5 +780,5 @@ def test_synchronizer_credit_epoch_advancement_and_strict_sync_uniform_max_steps
     with pytest.raises(ValueError, match="uniform max_steps"):
         FlowControlManager(
             g,
-            AsyncStepConfig(max_steps=4, node_max_steps={"s1": 2}),
+            AsyncStepConfig(max_steps=4, spmd_max_steps={"s1": 2}),
         )

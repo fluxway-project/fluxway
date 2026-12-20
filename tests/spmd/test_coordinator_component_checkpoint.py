@@ -11,13 +11,15 @@ from fluxway.common.types import (
     DrainBoundary,
     CoordinatorEvent,
     CoordinatorState,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     TopologySnapshot,
 )
 from fluxway.profiler.record import PAYLOAD_START_COLUMN, TraceArena
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.profiler.runtime import ProfilerRuntimeFactory
-from fluxway.spmd_runtime.coordinator.snapshot.orchestrator import SnapshotOrchestrator
+from fluxway.spmd_runtime.coordinator.checkpoint.orchestrator import (
+    CoordinatorCheckpointOrchestrator,
+)
 from fluxway.spmd_runtime.coordinator.state_machine import CoordinatorStateMachine
 from fluxway.spmd_runtime.coordinator.coordinator import SPMDCoordinator
 
@@ -158,7 +160,7 @@ def _orchestrator(events, *, state=CoordinatorState.DRAINED, profiler_runtime=No
         profiler_runtime = SimpleNamespace(enabled=False)
 
     return (
-        SnapshotOrchestrator(
+        CoordinatorCheckpointOrchestrator(
             spmd_id="reader",
             executor=_Executor(events),
             synchronizer=_Synchronizer(events),
@@ -189,7 +191,7 @@ def test_snapshot_contains_coordinator_component_state():
     )
 
     preliminary = controller.receive_snapshot_metadata.calls[0][2]
-    assert isinstance(preliminary, SpmdCheckpoint)
+    assert isinstance(preliminary, SPMDCheckpoint)
     assert preliminary.coordinator_components == {}
     resolved_cut = CheckpointCut(
         cut_id=cut.cut_id,
@@ -197,7 +199,7 @@ def test_snapshot_contains_coordinator_component_state():
         stream_cuts={"reader:read": 5},
     )
     snapshot = orchestrator.capture_coordinator_components("snapshot", resolved_cut)
-    assert isinstance(snapshot, SpmdCheckpoint)
+    assert isinstance(snapshot, SPMDCheckpoint)
     assert snapshot.coordinator_components == {
         "reader:read": {"cursor": {"checkpoint_id": 3}}
     }
@@ -209,7 +211,7 @@ def test_restore_components_precedes_component_restore():
     events = []
     orchestrator, _, registry = _orchestrator(events, state=CoordinatorState.READY)
     topology = TopologySnapshot(1, ("data",), (1,))
-    snapshot = SpmdCheckpoint(
+    snapshot = SPMDCheckpoint(
         topology,
         {
             "drain_boundary": DrainBoundary(committed_cut=5).to_dict(),
@@ -434,7 +436,7 @@ def test_profiled_coordinator_restore_same_and_resized_topology(
     async def notify(s):
         events.append(("component_state", s))
 
-    orchestrator = SnapshotOrchestrator(
+    orchestrator = CoordinatorCheckpointOrchestrator(
         spmd_id="reader",
         executor=executor,
         synchronizer=sync,
@@ -446,7 +448,7 @@ def test_profiled_coordinator_restore_same_and_resized_topology(
     )
 
     cut = CheckpointCut.for_position("cut-111", 111)
-    snapshot = SpmdCheckpoint(source_topology=topology, runtime_state={}, components={})
+    snapshot = SPMDCheckpoint(source_topology=topology, runtime_state={}, components={})
 
     asyncio.run(
         orchestrator.restore_from_manifest(

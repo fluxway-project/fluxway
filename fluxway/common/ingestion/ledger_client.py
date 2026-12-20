@@ -8,7 +8,7 @@ from typing import Any, Protocol, runtime_checkable
 from ray.actor import ActorHandle
 
 from fluxway.common.ingestion.segment import (
-    CompiledSegment,
+    CompiledWorkSpan,
     SourceWorkAcknowledgement,
     SourceWorkLease,
 )
@@ -17,7 +17,7 @@ from fluxway.common.ingestion.segment import (
 @runtime_checkable
 class SourceWorkClient(Protocol):
     async def acquire_source_work(
-        self, epoch: int, segments: Sequence[CompiledSegment]
+        self, epoch: int, segments: Sequence[CompiledWorkSpan]
     ) -> tuple[SourceWorkLease, ...]: ...
 
     async def acknowledge_source_work(
@@ -39,7 +39,7 @@ class ControlPlaneClient:
             )
 
     async def acquire_source_work(
-        self, epoch: int, segments: Sequence[CompiledSegment]
+        self, epoch: int, segments: Sequence[CompiledWorkSpan]
     ) -> tuple[SourceWorkLease, ...]:
         result = await self._acquire_source_work(epoch, tuple(segments))
         if not isinstance(result, tuple) or any(

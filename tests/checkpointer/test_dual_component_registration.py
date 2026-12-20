@@ -8,7 +8,7 @@ from fluxway.common.types.checkpoint import (
 
 from fluxway.control_plane.checkpointer import (
     OrbaxCheckpointComponent,
-    WorkerLocalCheckpointComponent,
+    CloudpickleCheckpointComponent,
 )
 from fluxway.common.types.checkpoint_component import CheckpointComponentRegistry
 from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
@@ -31,7 +31,7 @@ def test_worker_can_register_orbax_and_worker_local_components() -> None:
         lambda owner, state, session: None,
         lambda owner, session: owner,
     )
-    local = WorkerLocalCheckpointComponent(
+    local = CloudpickleCheckpointComponent(
         "worker-local",
         lambda owner, session: owner,
         lambda owner, state, session: None,
@@ -60,7 +60,7 @@ async def test_worker_checkpoint_coordinator_round_trips_both_components(
         lambda value, state, session: value.restored.__setitem__("training", state),
         lambda value, session: {"model_state": {"weight": jnp.zeros((2,))}},
     )
-    local = WorkerLocalCheckpointComponent(
+    local = CloudpickleCheckpointComponent(
         "worker-local",
         lambda value, session: value.local,
         lambda value, state, session: value.restored.__setitem__("local", state),

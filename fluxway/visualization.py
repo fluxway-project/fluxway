@@ -19,7 +19,7 @@ from fluxway.common.graph import (
 )
 from fluxway.common.graph.policy import ArgumentType
 from fluxway.common.graph.schedule_semantics import compile_phase_schedule
-from fluxway.common.types import Graph, Node
+from fluxway.common.types import Graph, GraphNode
 
 
 _NODE_STYLES = {
@@ -267,7 +267,7 @@ def _resource_attributes(spmd: SPMDGraphView, *, prefix: str) -> dict[str, str]:
 def _operator_attributes(
     graph_id: str,
     graph_generation: int,
-    node: Node,
+    node: GraphNode,
     spmd: SPMDGraphView,
     operator: CompiledOperator,
     *,
@@ -310,7 +310,7 @@ def _operator_attributes(
         values["async_max_staleness"] = str(policy.max_staleness)
     if schedule.phase_ordering:
         values["async_phases"] = json.dumps(schedule.phase_ordering)
-    values["state_resources"] = json.dumps(policy.state.resources)
+    values["state_lock_domains"] = json.dumps(policy.state.lock_domains)
     if schedule.phase is not None:
         values["schedule_phase"] = schedule.phase
     if schedule.lane is not None:
@@ -353,7 +353,7 @@ def _transfer_attributes(
     transfers = [
         {
             "transfer_code": transfer.transfer_code,
-            "logical_tuuid": transfer.logical_tuuid,
+            "logical_tensor_id": transfer.logical_tensor_id,
             "source_port": transfer.spec.source.name,
             "target_port": transfer.spec.target.name,
         }

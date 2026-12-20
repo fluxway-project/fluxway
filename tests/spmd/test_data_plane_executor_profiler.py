@@ -10,7 +10,7 @@ import pytest
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
 from fluxway.rpc import (
     AxonDataPlane,
-    DataPlaneCallable,
+    DataPlaneSender,
     ReceiverIngressCompletion,
     TransportFrameEnvelope,
 )
@@ -23,7 +23,7 @@ from fluxway.spmd_runtime.worker.data_plane_executor import (
     BatchingDataPlaneExecutor,
     _TargetBatchQueue,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_WIDTH,
     PAYLOAD_WIDTH,
     PayloadRole,
@@ -34,7 +34,7 @@ from fluxway.transport.manifest import (
 )
 
 
-class _Handler(DataPlaneCallable):
+class _Handler(DataPlaneSender):
     def __init__(self) -> None:
         self.calls = 0
 
@@ -70,7 +70,7 @@ def _compiled_plan() -> CompiledSendPlan:
         op_name="op",
         source_spmd_id="source",
         rank=0,
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         sender_world_size=1,
         successor_routes=(),
         output_count=1,
@@ -80,7 +80,7 @@ def _compiled_plan() -> CompiledSendPlan:
 
 @pytest.mark.asyncio
 async def test_target_batch_queue_drains_enqueue_during_inflight_flush():
-    class BlockingHandler(DataPlaneCallable):
+    class BlockingHandler(DataPlaneSender):
         def __init__(self) -> None:
             self.calls: list[int] = []
             self.entered = asyncio.Event()
@@ -141,7 +141,7 @@ async def test_target_batch_queue_drains_enqueue_during_inflight_flush():
 
 @pytest.mark.asyncio
 async def test_target_batch_queue_cancels_waiters_when_flush_is_cancelled():
-    class BlockingHandler(DataPlaneCallable):
+    class BlockingHandler(DataPlaneSender):
         def __init__(self) -> None:
             self.entered = asyncio.Event()
 
@@ -219,7 +219,7 @@ async def test_profiler_builds_frames_in_background_thread_and_records_split_spa
         op_name="op",
         source_spmd_id="source",
         rank=0,
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         sender_world_size=1,
         successor_routes=(
             CompiledSuccessorRoute(
@@ -284,7 +284,7 @@ async def test_batching_executor_coalesces_same_target_frames_for_axon_flat_batc
         payload = np.array([step], dtype=np.float32)
         builder = TransportFrameBuilder(
             step=step,
-            sender_spmd_code=7,
+            sender_spmd_index=7,
             sender_rank=0,
             sender_world_size=1,
         )
@@ -314,19 +314,19 @@ async def test_batching_executor_coalesces_same_target_frames_for_axon_flat_batc
             self.calls = []
 
         async def invoke_transport_frames(
-            self, frames, payload_device_class, sender_spmd_code
+            self, frames, payload_device_class, sender_spmd_index
         ):
-            self.calls.append((frames, payload_device_class, sender_spmd_code))
+            self.calls.append((frames, payload_device_class, sender_spmd_index))
             return len(frames)
 
-        async def invoke_control(self, op_name, step, names, values, sender_spmd_code):
+        async def invoke_control(self, op_name, step, names, values, sender_spmd_index):
             return True
 
     compiled_plan = CompiledSendPlan.create(
         op_name="op",
         source_spmd_id="source",
         rank=0,
-        sender_spmd_code=7,
+        sender_spmd_index=7,
         sender_world_size=1,
         successor_routes=(
             CompiledSuccessorRoute(
@@ -338,7 +338,7 @@ async def test_batching_executor_coalesces_same_target_frames_for_axon_flat_batc
                         Any,
                         types.SimpleNamespace(
                             transfer_code=1,
-                            logical_tuuid=1,
+                            logical_tensor_id=1,
                             target_spmd_id="succ",
                             child_slots=(0,),
                             completion=None,
@@ -351,7 +351,7 @@ async def test_batching_executor_coalesces_same_target_frames_for_axon_flat_batc
         transfer_code_to_name={1: "value"},
     )
     handle = AxonHandle()
-    axon = AxonDataPlane(handle, sender_spmd_code=7)
+    axon = AxonDataPlane(handle, sender_spmd_index=7)
     executor = BatchingDataPlaneExecutor()
     delivery_tasks = []
 
@@ -416,7 +416,7 @@ async def test_executor_submits_one_complete_target_fanout_publication(monkeypat
         op_name="op",
         source_spmd_id="source",
         rank=0,
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         sender_world_size=1,
         successor_routes=(
             CompiledSuccessorRoute(
@@ -478,7 +478,7 @@ async def test_executor_drops_producer_frame_reference_after_publication(monkeyp
         op_name="op",
         source_spmd_id="source",
         rank=0,
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         sender_world_size=1,
         successor_routes=(
             CompiledSuccessorRoute(

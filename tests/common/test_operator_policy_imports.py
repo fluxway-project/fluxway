@@ -6,16 +6,16 @@ from fluxway.common.types import configs
 
 TOP_LEVEL_POLICY_NAMES = (
     "AsyncPolicy",
-    "BarrierConfig",
-    "PeriodicBarrierConfig",
+    "InputBarrierConfig",
+    "PeriodicInputBarrierConfig",
     "SchedulePolicy",
-    "StandardBarrierConfig",
+    "StandardInputBarrierConfig",
     "StatePolicy",
 )
 
 INTERNAL_POLICY_NAMES = (
     "ArgumentType",
-    "BarrierType",
+    "InputBarrierType",
 )
 
 POLICY_NAMES = TOP_LEVEL_POLICY_NAMES + INTERNAL_POLICY_NAMES

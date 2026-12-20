@@ -8,7 +8,7 @@ from fluxway.transport.communication import (
     TransportFrameBatch,
     build_transport_frame_batches,
 )
-from fluxway.transport.manifest import PAYLOAD_REPLY_COUNT, TensorEntryKind
+from fluxway.transport.frame import PAYLOAD_REPLY_COUNT, TensorEntryKind
 
 if TYPE_CHECKING:
     import numpy as np

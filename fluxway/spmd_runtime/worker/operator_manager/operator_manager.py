@@ -36,8 +36,8 @@ from fluxway.common.graph.spec import OperatorSpec
 from fluxway.profiler.user_api import function_scope
 from fluxway.common.graph.context import OperatorInstanceContainer
 from fluxway.common.ingestion import SourceWorkItem
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
-    ExecutionDispatcher,
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
+    ExecutionLayoutResolver,
 )
 
 if TYPE_CHECKING:
@@ -117,11 +117,11 @@ class ResolvedDependencyRoute:
                 f"Transfer code {self.transfer.transfer_code} is not owned by "
                 f"dependency code {self.dependency.code}."
             )
-        if self.logical_tensor.logical_tuuid != self.transfer.logical_tuuid:
+        if self.logical_tensor.logical_tensor_id != self.transfer.logical_tensor_id:
             raise ValueError(
                 f"Transfer code {self.transfer.transfer_code} logical TUUID "
-                f"{self.transfer.logical_tuuid} does not match canonical logical "
-                f"tensor {self.logical_tensor.logical_tuuid}."
+                f"{self.transfer.logical_tensor_id} does not match canonical logical "
+                f"tensor {self.logical_tensor.logical_tensor_id}."
             )
 
     @property
@@ -138,8 +138,8 @@ class ResolvedDependencyRoute:
         return self.transfer.transfer_code
 
     @property
-    def logical_tuuid(self) -> int:
-        return self.transfer.logical_tuuid
+    def logical_tensor_id(self) -> int:
+        return self.transfer.logical_tensor_id
 
     @property
     def source_sharding(self) -> ShardingSpec:
@@ -296,7 +296,7 @@ class OperatorManager:
         self._dynamic_expected_transfer_max_cache: dict[str, dict[int, int]] = {}
         self._periodic_trigger_cache: dict[str, bool] = {}
         self._operator_input_types: dict[str, dict[str, type]] = {}
-        self._dispatchers: dict[str, ExecutionDispatcher] = {}
+        self._dispatchers: dict[str, ExecutionLayoutResolver] = {}
         self._input_transfer_codes: dict[str, dict[str, int]] = {}
         self._incoming_routes_by_code: dict[int, ResolvedDependencyRoute] = {}
         self.receipt_sources: dict[int, ReceiptSource] = {}
@@ -335,7 +335,7 @@ class OperatorManager:
             tuple[int, int, int, int | None], tuple[int, ...]
         ] = {}
         self._source_layout_cache: dict[int, PhysicalLayout] = {}
-        self._source_dispatchers: dict[Any, ExecutionDispatcher] = {}
+        self._source_dispatchers: dict[Any, ExecutionLayoutResolver] = {}
 
         self._compile_dependency_decisions()
         self._compile_ordering_dependencies()
@@ -367,13 +367,13 @@ class OperatorManager:
 
     def _get_source_dispatcher(
         self, route: ResolvedDependencyRoute
-    ) -> ExecutionDispatcher:
+    ) -> ExecutionLayoutResolver:
         source_key = route.dependency.source_operator.key
         with self._lock:
             dispatcher = self._source_dispatchers.get(source_key)
             if dispatcher is not None:
                 return dispatcher
-        dispatcher = ExecutionDispatcher(
+        dispatcher = ExecutionLayoutResolver(
             route.dependency.source_operator.execution_layout
         )
         with self._lock:
@@ -457,7 +457,9 @@ class OperatorManager:
                 route = ResolvedDependencyRoute(
                     dependency=dependency,
                     transfer=transfer,
-                    logical_tensor=self._plan.logical_tensor(transfer.logical_tuuid),
+                    logical_tensor=self._plan.logical_tensor(
+                        transfer.logical_tensor_id
+                    ),
                     peer_is_source=True,
                 )
                 code = transfer.transfer_code
@@ -489,7 +491,9 @@ class OperatorManager:
                 route = ResolvedDependencyRoute(
                     dependency=dependency,
                     transfer=transfer,
-                    logical_tensor=self._plan.logical_tensor(transfer.logical_tuuid),
+                    logical_tensor=self._plan.logical_tensor(
+                        transfer.logical_tensor_id
+                    ),
                     peer_is_source=False,
                 )
                 code = transfer.transfer_code
@@ -502,7 +506,9 @@ class OperatorManager:
 
         for op_name in self._operators:
             compiled = self._get_compiled_operator(op_name)
-            self._dispatchers[op_name] = ExecutionDispatcher(compiled.execution_layout)
+            self._dispatchers[op_name] = ExecutionLayoutResolver(
+                compiled.execution_layout
+            )
             self._expected_control_arg_names[op_name] = compiled.get_arguments(
                 is_output=False,
                 arg_type=ArgumentType.CONTROL,
@@ -532,7 +538,7 @@ class OperatorManager:
                 for spec in (route.source_sharding, route.target_sharding):
                     if (
                         isinstance(spec.routing, ReferentialRouting)
-                        and spec.routing.tuuid is None
+                        and spec.routing.logical_tensor_id is None
                     ):
                         raise ValueError(
                             f"operator {op_name!r} contains unresolved referential "
@@ -562,13 +568,13 @@ class OperatorManager:
         result: dict[int, ShardingSpec] = {}
         for name, spec in operator.output_sharding.items():
             try:
-                logical_tuuid = name_to_tuuid[name]
+                logical_tensor_id = name_to_tuuid[name]
             except KeyError as exc:
                 raise ValueError(
                     f"Operator {operator.key!r} has output sharding for unknown "
                     f"tensor {name!r}."
                 ) from exc
-            result[logical_tuuid] = spec
+            result[logical_tensor_id] = spec
         return result
 
     def _get_operator_spec(self, op_name: str) -> OperatorSpec:
@@ -594,13 +600,13 @@ class OperatorManager:
                         op_name, route.spmd_id, route.world_size, completion
                     )
                 if is_periodic:
-                    from fluxway.common.graph.policy import PeriodicBarrierConfig
+                    from fluxway.common.graph.policy import PeriodicInputBarrierConfig
 
                     meta = self._get_operator_spec(op_name)
-                    if not isinstance(meta.barrier_config, PeriodicBarrierConfig):
+                    if not isinstance(meta.barrier_config, PeriodicInputBarrierConfig):
                         raise TypeError(
                             f"periodic operator {op_name!r} requires "
-                            "PeriodicBarrierConfig"
+                            "PeriodicInputBarrierConfig"
                         )
                     expected[code] = meta.barrier_config.n
                 elif (
@@ -880,10 +886,10 @@ class OperatorManager:
             cached = self._periodic_trigger_cache.get(op_name)
         if cached is not None:
             return cached
-        from fluxway.common.graph.policy import BarrierType
+        from fluxway.common.graph.policy import InputBarrierType
 
         meta = self._get_operator_spec(op_name)
-        is_periodic = meta.barrier_config.type == BarrierType.PERIODIC
+        is_periodic = meta.barrier_config.type == InputBarrierType.PERIODIC
         with self._lock:
             self._periodic_trigger_cache[op_name] = is_periodic
         return is_periodic
@@ -1020,7 +1026,7 @@ class OperatorManager:
     def get_output_sharding(self, op_name: str) -> dict[int, "ShardingSpec"]:
         return self._compiled_output_sharding(self._get_compiled_operator(op_name))
 
-    def get_dispatcher(self, op_name: str) -> ExecutionDispatcher:
+    def get_dispatcher(self, op_name: str) -> ExecutionLayoutResolver:
         """Get the execution dispatcher strategy for an operator."""
         return self._dispatchers[op_name]
 

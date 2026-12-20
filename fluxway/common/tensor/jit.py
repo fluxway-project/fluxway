@@ -10,14 +10,14 @@ from typing import Any, cast
 from fluxway.common.tensor.backend import get_backend
 
 
-def compile[**P, R](
+def jit_compile[**P, R](
     func: Callable[P, R] | None = None, **kwargs: Any
 ) -> Callable[P, R] | Callable[[Callable[P, R]], Callable[P, R]]:
     """Unified compilation decorator delegating compilation policy to the active TensorBackend."""
     if func is None:
 
         def _decorator(target: Callable[P, R]) -> Callable[P, R]:
-            return cast(Callable[P, R], compile(target, **kwargs))
+            return cast(Callable[P, R], jit_compile(target, **kwargs))
 
         return _decorator
 
@@ -40,4 +40,4 @@ def compile[**P, R](
     return wrapper
 
 
-__all__ = ["compile"]
+__all__ = ["jit_compile"]

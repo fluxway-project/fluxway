@@ -20,7 +20,7 @@ from typing import Any
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 from fluxway.common.types import SPMDConfig
-from fluxway.monitoring.schema import SpmdTelemetryDetail
+from fluxway.monitoring.schema import SPMDTelemetryDetail
 from fluxway.common.core.logging import get_logger
 from fluxway.placement import SPMDWorkerGroup
 from fluxway.placement.worker_group import ray_actor_options
@@ -209,7 +209,7 @@ class SPMDManager:  # pyright: ignore[reportRedeclaration]
         spmd_id: str,
         save_checkpoint: bool = True,
         release_coordinator_handle: bool = True,
-    ) -> SpmdTelemetryDetail | None:
+    ) -> SPMDTelemetryDetail | None:
         """
         Stop an SPMD instance.
 

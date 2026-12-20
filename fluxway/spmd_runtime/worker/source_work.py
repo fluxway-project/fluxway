@@ -5,7 +5,7 @@ from bisect import bisect_left
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from typing import Any
 
-from fluxway.common.ingestion import CompiledSegment, SourceWorkLease
+from fluxway.common.ingestion import CompiledWorkSpan, SourceWorkLease
 
 
 class SourceWorkRuntime:
@@ -13,10 +13,10 @@ class SourceWorkRuntime:
         self,
         *,
         epoch: int,
-        segments_by_step: Mapping[int, tuple[CompiledSegment, ...]],
+        segments_by_step: Mapping[int, tuple[CompiledWorkSpan, ...]],
         batch_steps: int,
         acquire: Callable[
-            [int, tuple[CompiledSegment, ...]], Awaitable[tuple[SourceWorkLease, ...]]
+            [int, tuple[CompiledWorkSpan, ...]], Awaitable[tuple[SourceWorkLease, ...]]
         ],
         spawn: Callable[[Coroutine[Any, Any, None]], asyncio.Task],
         completed: Callable[[], int],

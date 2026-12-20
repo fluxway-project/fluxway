@@ -17,7 +17,7 @@ from fluxway.common.ingestion.segment import (
     source_work_global_valid_count,
     SourceWorkLease,
     SplitPolicy,
-    CompiledSegment,
+    CompiledWorkSpan,
     assert_strict_interval_partition,
     validate_canonical_work_intervals,
 )
@@ -57,7 +57,7 @@ __all__ = [
     "source_work_global_valid_count",
     "SourceWorkLease",
     "SplitPolicy",
-    "CompiledSegment",
+    "CompiledWorkSpan",
     "assert_strict_interval_partition",
     "validate_canonical_work_intervals",
     "EncodedWorkerLayoutDescriptor",

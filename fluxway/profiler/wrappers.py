@@ -9,20 +9,20 @@ from fluxway.profiler.record import TraceCarrier
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.profiler.user_api import activate_user_profiler
 from fluxway.rpc.contracts import (
-    DataPlaneCallable,
-    HlcClockBridge,
+    DataPlaneSender,
+    HybridLogicalClockBridge,
     ReceiverIngressCompletion,
     TransportTelemetryAdapter,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     FRAME_STEP,
 )
 
 
-class TracingDataPlaneCallable(DataPlaneCallable):
+class TracingDataPlaneSender(DataPlaneSender):
     def __init__(
         self,
-        delegate: DataPlaneCallable,
+        delegate: DataPlaneSender,
         recorder: TraceRecorder,
         *,
         remote_spmd_id: str,
@@ -35,7 +35,7 @@ class TracingDataPlaneCallable(DataPlaneCallable):
         self._remote_rank = remote_rank
         telemetry = delegate.telemetry_adapter()
         self._receive_frames_profiled = telemetry.receive_frames_profiled
-        self._clock_bridge: HlcClockBridge = resolve_clock_bridge(
+        self._clock_bridge: HybridLogicalClockBridge = resolve_clock_bridge(
             telemetry.clock_mode,
             telemetry.clock_bridge_factory,
         )
@@ -44,7 +44,7 @@ class TracingDataPlaneCallable(DataPlaneCallable):
         return self._delegate.telemetry_adapter()
 
     @property
-    def delegate(self) -> DataPlaneCallable:
+    def delegate(self) -> DataPlaneSender:
         return self._delegate
 
     def receive_transport_frames(
@@ -124,12 +124,12 @@ class TracingDataPlaneCallable(DataPlaneCallable):
 
     def __repr__(self) -> str:
         return (
-            "TracingDataPlaneCallable("
+            "TracingDataPlaneSender("
             f"delegate={self._delegate!r}, remote={self._remote_spmd_id}:{self._remote_rank})"
         )
 
 
-class TracingDataPlaneBackendExecutor:
+class TracingDataPlaneExecutor:
     def __init__(self, delegate: Any, recorder: TraceRecorder) -> None:
         self._delegate = delegate
         self._recorder = recorder

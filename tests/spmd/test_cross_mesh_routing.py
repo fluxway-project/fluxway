@@ -37,7 +37,7 @@ from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
 from fluxway.transport.coherence import entry_tensor_kind
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_GLOBAL_SHAPE_BEGIN,
     ENTRY_EXPECTED_COUNT,
     ENTRY_STATE_FLAGS,
@@ -115,7 +115,7 @@ def _dynamic_to_static_assemble_plan(
     *,
     op_name: str,
     transfer_code: int,
-    logical_tuuid: int,
+    logical_tensor_id: int,
     input_layout,
     predecessor_spmd_id: str,
 ) -> CompiledAssemblePlan:
@@ -124,7 +124,7 @@ def _dynamic_to_static_assemble_plan(
         spec=TensorTransfer(OperatorPort("output"), OperatorPort("input")),
         transfer_code=transfer_code,
         dependency_code=1,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         source_sharding=sharding,
         target_sharding=sharding,
     )
@@ -133,7 +133,7 @@ def _dynamic_to_static_assemble_plan(
         dependency=SimpleNamespace(code=1),  # type: ignore[arg-type]
         transfer=transfer,
         logical_tensor=CompiledLogicalTensor(
-            logical_tuuid=logical_tuuid,
+            logical_tensor_id=logical_tensor_id,
             producer=OperatorKey(predecessor_spmd_id, "produce"),
             producer_port="output",
             producer_sharding=sharding,
@@ -257,7 +257,7 @@ class TestDynamicToStaticAssembly(unittest.TestCase):
         plan = _dynamic_to_static_assemble_plan(
             op_name="step",
             transfer_code=7,
-            logical_tuuid=7,
+            logical_tensor_id=7,
             input_layout=spec,
             predecessor_spmd_id="Sparse",
         )
@@ -309,7 +309,7 @@ class TestDynamicToStaticAssembly(unittest.TestCase):
         assemble_plan = _dynamic_to_static_assemble_plan(
             op_name="step",
             transfer_code=7,
-            logical_tuuid=7,
+            logical_tensor_id=7,
             input_layout=input_layout,
             predecessor_spmd_id="Sparse",
         )
@@ -573,7 +573,7 @@ class TestEmbeddingToDenseFullCommunication(unittest.TestCase):
             assemble_plan = _dynamic_to_static_assemble_plan(
                 op_name="step",
                 transfer_code=1,
-                logical_tuuid=1,
+                logical_tensor_id=1,
                 input_layout=target_spec,
                 predecessor_spmd_id="Sparse",
             )

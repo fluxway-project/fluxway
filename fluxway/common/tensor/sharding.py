@@ -31,9 +31,9 @@ from fluxway.common.tensor.index_descriptor import (
 )
 from fluxway.common.core.schema import FluxwayBaseSchema
 from fluxway.common.core.frozen_mapping import FrozenMap
-from fluxway.common.runtime.resource_registry import (
-    ResourceHandle,
-    get_active_resource_registry,
+from fluxway.common.runtime.shared_object_registry import (
+    SharedObjectHandle,
+    get_active_shared_object_registry,
 )
 
 logger = logging.getLogger(__name__)
@@ -106,7 +106,7 @@ class ReferentialRouting(Routing):
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
     path: str
-    tuuid: int | None = None
+    logical_tensor_id: int | None = None
     # Map: Target Dimension -> Source Dimension
     dim_map: dict[int, int] = Field(default_factory=lambda: {0: 0})
 
@@ -118,7 +118,7 @@ class ReferentialRouting(Routing):
     def routing_dim(self) -> int | tuple[int, ...]:
         raise RuntimeError(
             f"[Fluxway Referential Error] Unresolved 'mirror/follow' routing at path '{self.path}'.\n"
-            f"  Status: Unresolved (TUUID: {self.tuuid})\n"
+            f"  Status: Unresolved (TUUID: {self.logical_tensor_id})\n"
             f"  Fix: Ensure this strategy is resolved via Controller/Planner before the first step execution."
         )
 
@@ -141,20 +141,20 @@ class ReferentialRouting(Routing):
         *,
         required: bool,
     ) -> ReferentialRouting:
-        if self.tuuid is not None:
+        if self.logical_tensor_id is not None:
             return self
-        tuuid = resolver_fn(self.path)
-        if tuuid is None:
+        logical_tensor_id = resolver_fn(self.path)
+        if logical_tensor_id is None:
             if required:
                 raise ValueError(
                     f"referential routing path {self.path!r} does not resolve to a TUUID"
                 )
             return self
-        return self.model_copy(update={"tuuid": tuuid})
+        return self.model_copy(update={"logical_tensor_id": logical_tensor_id})
 
     def __hash__(self):
         items = tuple(sorted(self.dim_map.items())) if self.dim_map else ()
-        return hash((self.path, self.tuuid, items))
+        return hash((self.path, self.logical_tensor_id, items))
 
 
 # ============================================================
@@ -717,24 +717,24 @@ def _validate_routing_arguments(value: Any) -> Mapping[str, Any]:
 class FunctionPartition(_IndexValuePartition):
     type: Literal["function"] = "function"
     routing_paradigm: RoutingParadigm = RoutingParadigm.DYNAMIC
-    target: Callable[..., Any] | ResourceHandle
+    target: Callable[..., Any] | SharedObjectHandle
     arguments: Mapping[str, Any] = Field(default_factory=lambda: FrozenMap({}))
 
     @field_validator("target", mode="before")
     @classmethod
-    def validate_target(cls, value: Any) -> Callable[..., Any] | ResourceHandle:
-        if isinstance(value, ResourceHandle):
+    def validate_target(cls, value: Any) -> Callable[..., Any] | SharedObjectHandle:
+        if isinstance(value, SharedObjectHandle):
             return value
         if (
             isinstance(value, Mapping)
             and "namespace" in value
             and "resource_id" in value
         ):
-            return ResourceHandle.model_validate(value)
+            return SharedObjectHandle.model_validate(value)
         if callable(value):
             return value
         raise TypeError(
-            f"function partition target must be callable or ResourceHandle, got {type(value).__name__}"
+            f"function partition target must be callable or SharedObjectHandle, got {type(value).__name__}"
         )
 
     @field_validator("arguments")
@@ -743,7 +743,7 @@ class FunctionPartition(_IndexValuePartition):
         return _validate_routing_arguments(value)
 
     def validate_contract(self) -> None:
-        if isinstance(self.target, ResourceHandle):
+        if isinstance(self.target, SharedObjectHandle):
             return
         if callable(self.target):
             _resolve_and_validate_callable(self.target, self.arguments)
@@ -754,8 +754,8 @@ class FunctionPartition(_IndexValuePartition):
 
     def resolve_callable(self) -> Callable[..., Any]:
         registry = (
-            get_active_resource_registry()
-            if isinstance(self.target, ResourceHandle)
+            get_active_shared_object_registry()
+            if isinstance(self.target, SharedObjectHandle)
             else None
         )
         return _resolve_and_validate_callable(self.target, self.arguments, registry)
@@ -775,16 +775,16 @@ class FunctionPartition(_IndexValuePartition):
 
 @functools.lru_cache(maxsize=256)
 def _resolve_and_validate_callable(
-    target: Callable[..., Any] | ResourceHandle,
+    target: Callable[..., Any] | SharedObjectHandle,
     arguments: Mapping[str, Any],
     registry: Any = None,
 ) -> Callable[..., Any]:
     if callable(target):
         provider = target
-    elif isinstance(target, ResourceHandle):
+    elif isinstance(target, SharedObjectHandle):
         if registry is None:
             raise RuntimeError(
-                "No active ResourceRegistry bound to resolve ResourceHandle"
+                "No active SharedObjectRegistry bound to resolve SharedObjectHandle"
             )
         provider = registry.resolve(target.namespace, target.resource_id)
         if not callable(provider):
@@ -1080,7 +1080,7 @@ class ShardingSpec(FluxwayBaseSchema):
             return self.routing.strategy
 
         raise RuntimeError(
-            f"Sharding strategy accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.tuuid}). "
+            f"Sharding strategy accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.logical_tensor_id}). "
             "Referential sharding (mirror/follow) MUST be resolved against its source producer before use."
         )
 
@@ -1090,7 +1090,7 @@ class ShardingSpec(FluxwayBaseSchema):
             return self.routing.partition
 
         raise RuntimeError(
-            f"Partition spec accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.tuuid})"
+            f"Partition spec accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.logical_tensor_id})"
         )
 
     @property
@@ -1099,7 +1099,7 @@ class ShardingSpec(FluxwayBaseSchema):
             return self.routing.routing_dim
 
         raise RuntimeError(
-            f"Routing dim accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.tuuid})"
+            f"Routing dim accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.logical_tensor_id})"
         )
 
     @property
@@ -1226,7 +1226,7 @@ class ShardingSpec(FluxwayBaseSchema):
     def __repr__(self) -> str:
         if isinstance(self.routing, AlgebraicRouting):
             return f"ShardingSpec(algebraic, strategy={self.strategy.name}, partition={self.partition!r})"
-        return f"ShardingSpec(referential, path={self.routing.path}, tuuid={self.routing.tuuid})"
+        return f"ShardingSpec(referential, path={self.routing.path}, logical_tensor_id={self.routing.logical_tensor_id})"
 
 
 class PhysicalLayout(FluxwayBaseSchema):

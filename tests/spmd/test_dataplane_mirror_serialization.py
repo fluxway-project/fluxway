@@ -20,7 +20,7 @@ from fluxway.spmd_runtime.worker.data_plane import (
     build_step_frame_groups,
     compile_send_plan,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_EXPECTED_COUNT,
     ENTRY_ROUTE_CODE,
     FRAME_ENTRY_COUNT,
@@ -122,7 +122,7 @@ def test_mirror_dataplane_build_uses_serialized_step_transfer_cache_receipt():
             source_op_id="lookup",
             rank=1,
             successor_contexts=route_contexts,
-            sender_spmd_code=9,
+            sender_spmd_index=9,
             interleave_unit_size=None,
         )
 

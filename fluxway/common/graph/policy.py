@@ -39,51 +39,53 @@ class GraphExecutionMode(StrEnum):
     STRICT_SYNC = "strict_sync"
 
 
-class BarrierType(StrEnum):
+class InputBarrierType(StrEnum):
     STANDARD = "standard"
     PERIODIC = "periodic"
 
 
-class BarrierConfig(FluxwayBaseSchema):
-    type: BarrierType = BarrierType.STANDARD
+class InputBarrierConfig(FluxwayBaseSchema):
+    type: InputBarrierType = InputBarrierType.STANDARD
 
 
-class StandardBarrierConfig(BarrierConfig):
-    type: BarrierType = BarrierType.STANDARD
+class StandardInputBarrierConfig(InputBarrierConfig):
+    type: InputBarrierType = InputBarrierType.STANDARD
 
 
-class PeriodicBarrierConfig(BarrierConfig):
-    type: BarrierType = BarrierType.PERIODIC
+class PeriodicInputBarrierConfig(InputBarrierConfig):
+    type: InputBarrierType = InputBarrierType.PERIODIC
     n: int = Field(default=1, ge=1)
 
 
 class StatePolicy(FluxwayBaseSchema):
-    """Exclusive access covers the whole instance unless resources are named."""
+    """Exclusive access covers the whole instance unless lock domains are named."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     access: Literal["exclusive", "thread_safe"] = "exclusive"
-    resources: tuple[str, ...] = ()
+    lock_domains: tuple[str, ...] = ()
 
     @classmethod
-    def exclusive(cls, *resources: str) -> StatePolicy:
-        return cls(resources=resources)
+    def exclusive(cls, *lock_domains: str) -> StatePolicy:
+        return cls(lock_domains=lock_domains)
 
     @classmethod
     def thread_safe(cls) -> StatePolicy:
         return cls(access="thread_safe")
 
     @model_validator(mode="after")
-    def _validate_resources(self) -> StatePolicy:
-        if self.resources:
+    def _validate_lock_domains(self) -> StatePolicy:
+        if self.lock_domains:
             if self.access == "thread_safe":
                 raise ValueError(
                     "Thread-safe operators cannot declare state resources."
                 )
-            if any(not name or name != name.strip() for name in self.resources):
+            if any(not name or name != name.strip() for name in self.lock_domains):
                 raise ValueError(
                     "State resource names must be nonempty without surrounding whitespace."
                 )
-            object.__setattr__(self, "resources", tuple(sorted(set(self.resources))))
+            object.__setattr__(
+                self, "lock_domains", tuple(sorted(set(self.lock_domains)))
+            )
         return self
 
     def _shard_lock_order(self, owner: type | None) -> tuple[str, ...]:
@@ -91,9 +93,9 @@ class StatePolicy(FluxwayBaseSchema):
         if owner is None or self.access == "thread_safe":
             return ()
         scope = f"{owner.__module__}.{owner.__qualname__}"
-        if not self.resources:
+        if not self.lock_domains:
             return (scope,)
-        return tuple(f"{scope}:{name}" for name in self.resources)
+        return tuple(f"{scope}:{name}" for name in self.lock_domains)
 
 
 class SchedulePolicy(FluxwayBaseSchema):

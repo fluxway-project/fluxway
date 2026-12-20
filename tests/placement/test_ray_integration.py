@@ -6,7 +6,7 @@ import ray
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
 
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.types import Node, SPMDConfig
+from fluxway.common.types import GraphNode, SPMDConfig
 from fluxway.placement import (
     AFFINITY_FIRST,
     PlacementGroupTimeoutError,
@@ -15,8 +15,10 @@ from fluxway.placement import (
     PlacementRuntimeConfig,
     ResourceProfile,
 )
-from fluxway.control_plane.scheduler import Scheduler
-from fluxway.control_plane.scheduler.pg_manager import PGManager
+from fluxway.control_plane.scheduler import ClusterPlacementScheduler
+from fluxway.control_plane.scheduler.placement_group_manager import (
+    PlacementGroupManager,
+)
 from .test_planner import placement_graph, placement_inventory
 from tests.ray_cluster_process import local_ray_cluster
 
@@ -50,7 +52,7 @@ def test_plain_ray_cluster_materializes_recipe(ray_cluster) -> None:
     try:
         graph = placement_graph(
             nodes={
-                "worker": Node(
+                "worker": GraphNode(
                     name="worker",
                     spmd_config=SPMDConfig(
                         spmd_id="worker",
@@ -66,18 +68,18 @@ def test_plain_ray_cluster_materializes_recipe(ray_cluster) -> None:
             constraints=(),
             objective=AFFINITY_FIRST,
         )
-        scheduler = Scheduler(
+        scheduler = ClusterPlacementScheduler(
             graph=graph,
             placement_recipe=recipe,
             placement_runtime=PlacementRuntimeConfig(
-                solve_timeout_s=10, pg_timeout_s=10
+                solve_timeout_s=10, placement_group_timeout_s=10
             ),
         )
 
         assert asyncio.run(scheduler.allocate_resources()) is None
         assert scheduler.allocation_report is not None
         assert scheduler.allocation_report.status == "PG_READY"
-        worker_group = scheduler.pg_manager.get_worker_group("worker")
+        worker_group = scheduler.placement_group_manager.get_worker_group("worker")
         assert worker_group.rank_to_bundle == (0,)
         node_id = ray.get(
             report_node_id.options(
@@ -92,7 +94,7 @@ def test_plain_ray_cluster_materializes_recipe(ray_cluster) -> None:
         worker_group.attest((node_id,))
     finally:
         if scheduler is not None and scheduler.allocation_report is not None:
-            scheduler.pg_manager.release_job_pg()
+            scheduler.placement_group_manager.release_job_placement_group()
 
 
 def test_plain_ray_cluster_materializes_multiple_accelerator_resources(
@@ -113,7 +115,7 @@ def test_plain_ray_cluster_materializes_multiple_accelerator_resources(
         }
         graph = placement_graph(
             nodes={
-                "accelerated": Node(
+                "accelerated": GraphNode(
                     name="accelerated",
                     spmd_config=SPMDConfig(
                         spmd_id="accelerated",
@@ -129,16 +131,16 @@ def test_plain_ray_cluster_materializes_multiple_accelerator_resources(
             constraints=(),
             objective=AFFINITY_FIRST,
         )
-        scheduler = Scheduler(
+        scheduler = ClusterPlacementScheduler(
             graph=graph,
             placement_recipe=recipe,
             placement_runtime=PlacementRuntimeConfig(
-                solve_timeout_s=10, pg_timeout_s=10
+                solve_timeout_s=10, placement_group_timeout_s=10
             ),
         )
 
         assert asyncio.run(scheduler.allocate_resources()) is None
-        worker_group = scheduler.pg_manager.get_worker_group("accelerated")
+        worker_group = scheduler.placement_group_manager.get_worker_group("accelerated")
         node_id = ray.get(
             report_node_id.options(
                 num_cpus=0,
@@ -153,17 +155,17 @@ def test_plain_ray_cluster_materializes_multiple_accelerator_resources(
         worker_group.attest((node_id,))
     finally:
         if scheduler is not None and scheduler.allocation_report is not None:
-            scheduler.pg_manager.release_job_pg()
+            scheduler.placement_group_manager.release_job_placement_group()
 
 
 def test_plain_ray_cluster_surfaces_real_pg_timeout(ray_cluster) -> None:
     ray_cluster(num_cpus=1)
     blocker = None
-    manager = PGManager()
+    manager = PlacementGroupManager()
     try:
         graph = placement_graph(
             nodes={
-                "worker": Node(
+                "worker": GraphNode(
                     name="worker",
                     spmd_config=SPMDConfig(
                         spmd_id="worker",
@@ -179,11 +181,11 @@ def test_plain_ray_cluster_surfaces_real_pg_timeout(ray_cluster) -> None:
             constraints=(),
             objective=AFFINITY_FIRST,
         )
-        scheduler = Scheduler(
+        scheduler = ClusterPlacementScheduler(
             graph=graph,
             placement_recipe=recipe,
             placement_runtime=PlacementRuntimeConfig(
-                solve_timeout_s=10, pg_timeout_s=10
+                solve_timeout_s=10, placement_group_timeout_s=10
             ),
         )
         snapshot = scheduler._capture_snapshot()
@@ -195,7 +197,7 @@ def test_plain_ray_cluster_surfaces_real_pg_timeout(ray_cluster) -> None:
 
         with pytest.raises(PlacementGroupTimeoutError):
             asyncio.run(
-                manager.create_job_pg(
+                manager.create_job_placement_group(
                     plan=plan,
                     snapshot=snapshot,
                     timeout_s=0.1,

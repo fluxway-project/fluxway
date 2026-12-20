@@ -68,7 +68,7 @@ class _VisualizationSPMD:
 
 
 def _build_graph():
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("source", _VisualizationSPMD, description="producer")
     builder.add_node(
         "target",
@@ -147,13 +147,13 @@ def test_visualize_graph_projects_graph_and_compiled_graph(tmp_path):
     assert json.loads(transfer_metadata["ports"]) == ["first", "second"]
     assert json.loads(transfer_metadata["transfers"]) == [
         {
-            "logical_tuuid": 1,
+            "logical_tensor_id": 1,
             "source_port": "left",
             "target_port": "first",
             "transfer_code": 1,
         },
         {
-            "logical_tuuid": 2,
+            "logical_tensor_id": 2,
             "source_port": "right",
             "target_port": "second",
             "transfer_code": 2,
@@ -273,7 +273,7 @@ def test_visualize_graph_reads_resources_from_compiled_declaration(tmp_path):
 
 def test_visualize_graph_preserves_special_characters_and_empty_description(tmp_path):
     pytest.importorskip("model_explorer")
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node('source/<&"', _VisualizationSPMD, description="")
     builder.add_node("target", _VisualizationSPMD)
     builder.add_func_edge(

@@ -27,7 +27,7 @@ from fluxway.common.ingestion.source_scan import (
     SourceScanResult,
     SourceScanStatus,
 )
-from fluxway.common.runtime.io_lane import IOLane
+from fluxway.common.runtime.async_io_loop import AsyncIOThreadLoop
 from fluxway.common.core.metadata import metadata_digest
 from fluxway.common.types import CheckpointCut
 from fluxway.common.types.checkpoint import CheckpointCommitPermit
@@ -203,10 +203,10 @@ class IngestionLayoutPlanningComponent:
         self._accept_lock = threading.Lock()
         self._window_lock = asyncio.Lock()
         self._publication_lock = asyncio.Lock()
-        self._adapter_lane = IOLane(
+        self._adapter_lane = AsyncIOThreadLoop(
             f"fluxway-source-adapter-{self.component_id}", capacity=1
         )
-        self._lifecycle_lane = IOLane(
+        self._lifecycle_lane = AsyncIOThreadLoop(
             f"fluxway-source-lifecycle-{self.component_id}", capacity=1
         )
         self._compile_executor: ProcessPoolExecutor | None = None

@@ -211,8 +211,8 @@ def test_worker_runtime_level_accumulator_tiers_and_transport_observer() -> None
     from fluxway.monitoring.runtimes.worker import WorkerMonitorRuntime
     from fluxway.monitoring.schema import MonitorLevel
     from fluxway.rpc.contracts import TransportFrameEnvelope
-    from fluxway.rpc.transports.ray.plasma import RayActorDataPlane, RayPlasmaCodec
-    from fluxway.transport.manifest import (
+    from fluxway.rpc.transports.ray.plasma import RayPlasmaDataPlane, RayPlasmaCodec
+    from fluxway.transport.frame import (
         FrameFlag,
         PayloadRole,
         TensorEntryKind,
@@ -250,11 +250,11 @@ def test_worker_runtime_level_accumulator_tiers_and_transport_observer() -> None
     assert det_rt.hot_path_accumulator is not None
     assert det_rt.detailed_accumulator is not None
 
-    # Layer-0 TransportMetricsObserver attached to RayActorDataPlane / RayPlasmaCodec
+    # Layer-0 TransportMetricsObserver attached to RayPlasmaDataPlane / RayPlasmaCodec
     codec = RayPlasmaCodec(object_store_threshold_bytes=0)
-    dp = RayActorDataPlane(
+    dp = RayPlasmaDataPlane(
         handle=object(),
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         object_store_threshold_bytes=0,
     )
     dp.set_metrics_observer(det_rt.detailed_accumulator)
@@ -263,7 +263,7 @@ def test_worker_runtime_level_accumulator_tiers_and_transport_observer() -> None
     arr = np.ones((4, 4), dtype=np.float32)
     builder = TransportFrameBuilder(
         step=0,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=0,
         sender_world_size=1,
         flags=FrameFlag.TENSOR_TRANSFER,

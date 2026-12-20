@@ -27,7 +27,7 @@ from fluxway.common.types import (
     FlowControlState,
     HeartbeatConfig,
     SPMDConfig,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     WorkerHeartbeat,
     DrainEvent,
     RestoreOptionsByRank,
@@ -49,17 +49,19 @@ from fluxway.spmd_runtime.coordinator.synchronizer import (
     SPMDSynchronizer,
 )
 from fluxway.spmd_runtime.coordinator.executor.ray_executor import RayWorkerExecutor
-from fluxway.spmd_runtime.coordinator.snapshot.orchestrator import SnapshotOrchestrator
-from fluxway.spmd_runtime.coordinator.heartbeat import HeartbeatManager
+from fluxway.spmd_runtime.coordinator.checkpoint.orchestrator import (
+    CoordinatorCheckpointOrchestrator,
+)
+from fluxway.spmd_runtime.coordinator.heartbeat import CoordinatorHeartbeatReporter
 from fluxway.spmd_runtime.coordinator.credit import CreditManager
 from fluxway.common.runtime.components import (
     CoordinatorComponentRegistry,
     build_coordinator_component_registry,
 )
 from fluxway.profiler import ProfilerRuntimeFactory
-from fluxway.common.runtime.async_utils import consume_task_exception
+from fluxway.common.runtime.periodic_loop import consume_task_exception
 from fluxway.profiler.record import RecordingChange, ProfilerSnapshot
-from fluxway.monitoring.schema import SpmdTelemetryDetail
+from fluxway.monitoring.schema import SPMDTelemetryDetail
 from fluxway.common.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -117,7 +119,7 @@ class SPMDCoordinator:
         self._topology_ready: bool = False
         self._shutdown_task: asyncio.Task[None] | None = None
 
-        # Heartbeat tracking for HeartbeatManager to read
+        # Heartbeat tracking for CoordinatorHeartbeatReporter to read
         self._worker_heartbeats: dict[int, WorkerHeartbeat] = {}
         self._worker_heartbeat_times: dict[int, float] = {}
 
@@ -161,7 +163,7 @@ class SPMDCoordinator:
         )
         self._coordinator_component_notification_tasks: set[asyncio.Task[None]] = set()
 
-        self.snapshot_orchestrator = SnapshotOrchestrator(
+        self.snapshot_orchestrator = CoordinatorCheckpointOrchestrator(
             spmd_id=self.spmd_id,
             executor=self.executor,
             synchronizer=self.spmd_synchronizer,
@@ -172,12 +174,12 @@ class SPMDCoordinator:
             notify_component_state=self._notify_coordinator_components,
         )
 
-        self.heartbeat_manager = HeartbeatManager(
+        self.heartbeat_manager = CoordinatorHeartbeatReporter(
             spmd_id=self.spmd_id,
             num_workers=self.config.num_workers,
             heartbeat_config=HeartbeatConfig(
-                heartbeat_interval=self.config.heartbeat_interval_s,
-                heartbeat_timeout=self.config.heartbeat_timeout_s,
+                heartbeat_interval_s=self.config.heartbeat_interval_s,
+                heartbeat_timeout_s=self.config.heartbeat_timeout_s,
             ),
             profile_heartbeat=self._profile_heartbeat,
             get_coordinator_state=lambda: self.state_machine.state,
@@ -464,7 +466,7 @@ class SPMDCoordinator:
             CoordinatorState.STOPPED,
         )
 
-    async def stop(self, save_checkpoint: bool = False) -> SpmdTelemetryDetail | None:
+    async def stop(self, save_checkpoint: bool = False) -> SPMDTelemetryDetail | None:
         if save_checkpoint:
             raise ValueError(
                 "Coordinator stop requires checkpoint coordination before shutdown"
@@ -560,7 +562,7 @@ class SPMDCoordinator:
 
     async def capture_coordinator_components(
         self, checkpoint_id: str, cut: CheckpointCut
-    ) -> SpmdCheckpoint:
+    ) -> SPMDCheckpoint:
         return self.snapshot_orchestrator.capture_coordinator_components(
             checkpoint_id, cut
         )
@@ -581,7 +583,7 @@ class SPMDCoordinator:
         self,
         checkpoint_id: str,
         cut: CheckpointCut,
-        snapshot: SpmdCheckpoint,
+        snapshot: SPMDCheckpoint,
         repository_root: str,
         restore_options_by_rank: RestoreOptionsByRank | None = None,
     ) -> None:

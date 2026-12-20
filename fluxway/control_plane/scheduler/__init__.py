@@ -1,6 +1,6 @@
-"""Scheduler module for resource allocation."""
+"""ClusterPlacementScheduler module for resource allocation."""
 
-from .scheduler import Scheduler, build_topology
-from .pg_manager import PGManager
+from .scheduler import ClusterPlacementScheduler, build_topology
+from .placement_group_manager import PlacementGroupManager
 
-__all__ = ["PGManager", "Scheduler", "build_topology"]
+__all__ = ["PlacementGroupManager", "ClusterPlacementScheduler", "build_topology"]

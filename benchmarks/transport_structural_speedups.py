@@ -16,7 +16,7 @@ from numba import njit
 
 from fluxway.common.coherence import CoherenceAction
 from fluxway.transport.coherence import pack_entry_state_flags
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_AUX,
     ENTRY_COMPACT_BEGIN,
     ENTRY_EXPECTED_COUNT,
@@ -112,7 +112,7 @@ def build_current_frame(edge_count: int, rows: int, cols: int) -> TransportFrame
     segment = np.zeros((rows, cols), dtype=np.float32)
     builder = TransportFrameBuilder(
         step=7,
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         sender_rank=1,
         sender_world_size=4,
     )
@@ -145,7 +145,7 @@ def build_preallocated_frame(edge_count: int, rows: int, cols: int) -> Transport
     entry_i32 = np.zeros((edge_count, ENTRY_WIDTH), dtype=np.int32)
     entry_i32[:, ENTRY_ROUTE_CODE] = 1000 + idx
     entry_i32[:, ENTRY_STATE_FLAGS] = pack_entry_state_flags(
-        0, int(TensorEntryKind.TENSOR), CoherenceAction.BUS_RD
+        0, int(TensorEntryKind.TENSOR), CoherenceAction.READ_REQUEST
     )
     entry_i32[:, ENTRY_PAYLOAD_BEGIN] = idx
     entry_i32[:, ENTRY_PAYLOAD_COUNT] = 1

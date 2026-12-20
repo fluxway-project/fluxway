@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fluxway.common.ingestion import (
-    CompiledSegment,
+    CompiledWorkSpan,
     IngestionLayoutActivation,
     SourceWorkLease,
     WorkerLayoutDescriptor,
@@ -29,7 +29,7 @@ class SourceExecutionScope:
         self,
         *,
         acquire: Callable[
-            [int, tuple[CompiledSegment, ...]], Awaitable[tuple[SourceWorkLease, ...]]
+            [int, tuple[CompiledWorkSpan, ...]], Awaitable[tuple[SourceWorkLease, ...]]
         ],
         spawn: Callable[[Coroutine[Any, Any, None]], asyncio.Task],
         completed: Callable[[str], int],
@@ -93,7 +93,7 @@ class SourceExecutionScope:
                             "source windows must be contiguous and cannot follow terminal"
                         )
                 binding = WorkerLayoutDescriptor.decode(activation.descriptor)
-                by_step: dict[int, list[CompiledSegment]] = {}
+                by_step: dict[int, list[CompiledWorkSpan]] = {}
                 for segment in binding.segments:
                     if (
                         not activation.start_position

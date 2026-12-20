@@ -32,7 +32,7 @@ class ExecutionResult:
             raise ValueError("execution result control_requests cannot contain None")
 
 
-class ExecutionDispatcher:
+class ExecutionLayoutResolver:
     def __init__(self, layout: ExecutionLayout) -> None:
         self.layout = layout
 

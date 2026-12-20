@@ -21,9 +21,9 @@ import ray
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.profiler.config import ProfilerConfig
 from fluxway.profiler.runtime import ProfilerRuntimeFactory
-from fluxway.profiler.wrappers import TracingDataPlaneCallable
+from fluxway.profiler.wrappers import TracingDataPlaneSender
 from fluxway.rpc.contracts import (
-    DataPlaneCallable,
+    DataPlaneSender,
     DeferredPayloadHandle,
     PayloadDeviceClass,
     PeerEndpointDescriptor,
@@ -51,7 +51,7 @@ from fluxway.rpc.transports.axon import (
 from fluxway.rpc.transports.ray.plasma import RayObjectRefSegment
 from fluxway.rpc.transports.ray.rdt.config import RayRdtConfig
 from fluxway.rpc.transports.ray.resolver import DEFAULT_EXTERNAL_SEGMENT_RESOLVER
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     FrameFlag,
     PayloadRole,
     TensorEntryKind,
@@ -65,11 +65,11 @@ def _make_header(
     *,
     roles: tuple[PayloadRole, ...] | None = None,
     step: int = 0,
-    sender_spmd_code: int = 0,
+    sender_spmd_index: int = 0,
 ) -> TransportFrameHeader:
     builder = TransportFrameBuilder(
         step=step,
-        sender_spmd_code=sender_spmd_code,
+        sender_spmd_index=sender_spmd_index,
         sender_rank=0,
         sender_world_size=1,
         flags=FrameFlag.TENSOR_TRANSFER,
@@ -339,10 +339,10 @@ def test_heterogeneous_axon_raw_wire_roundtrip_zero_pickle():
         segs1,
         roles=(PayloadRole.VALUES, PayloadRole.RAGGED_LENGTHS, PayloadRole.ORIGIN),
         step=3,
-        sender_spmd_code=5,
+        sender_spmd_index=5,
     )
     cuda_vals2 = _FakeCudaArray(np.ones((2, 3), dtype=np.float32))
-    hdr2 = _make_header((cuda_vals2,), step=4, sender_spmd_code=5)
+    hdr2 = _make_header((cuda_vals2,), step=4, sender_spmd_index=5)
 
     frames = (
         TransportFrameEnvelope(header=hdr1, payload_segments=segs1),
@@ -356,7 +356,7 @@ def test_heterogeneous_axon_raw_wire_roundtrip_zero_pickle():
     assert len(packed.bulk_tensors) == 2
     assert len(packed.host_inline_segments) == 2
 
-    wire_vecs = encode_batch_for_axon_raw(frames, packed, sender_spmd_code=5)
+    wire_vecs = encode_batch_for_axon_raw(frames, packed, sender_spmd_index=5)
     sender_code, decoded = decode_batch_from_axon_raw(*wire_vecs, packed.bulk_tensors)
 
     assert sender_code == 5
@@ -454,14 +454,14 @@ async def test_axon_two_phase_endpoint_exchange_memory_policy_and_hive_anchor():
         assert desc.endpoint_meta["ucp_address"].startswith(b"ucp://")
 
         sender = await plugin.connect_peer(
-            cli_ep, desc, sender_spmd_code=3, config=cli_cfg
+            cli_ep, desc, sender_spmd_index=3, config=cli_cfg
         )
         assert isinstance(sender, AxonDataPlane)
 
         arr1 = np.array([1.0, 2.0, 3.0], dtype=np.float32)
         arr2 = np.array([4.0, 5.0], dtype=np.float32)
         env = TransportFrameEnvelope(
-            header=_make_header((arr1, arr2), step=7, sender_spmd_code=3),
+            header=_make_header((arr1, arr2), step=7, sender_spmd_index=3),
             payload_segments=(arr1, arr2),
         )
         completion = await sender.receive_transport_frames((env,))
@@ -556,13 +556,13 @@ async def test_device_fence_provider_supports_jax_gpu_and_cpu_noop():
 
 @pytest.mark.asyncio
 async def test_profiler_ocp_custom_transport_telemetry_without_isinstance():
-    """TracingDataPlaneCallable dispatches via telemetry_adapter() with zero isinstance."""
+    """TracingDataPlaneSender dispatches via telemetry_adapter() with zero isinstance."""
     profiled_calls = 0
 
-    class _CustomPluginSender(DataPlaneCallable):
-        def __init__(self, handle: Any, sender_spmd_code: int) -> None:
+    class _CustomPluginSender(DataPlaneSender):
+        def __init__(self, handle: Any, sender_spmd_index: int) -> None:
             self._handle = handle
-            self._code = sender_spmd_code
+            self._code = sender_spmd_index
 
         def telemetry_adapter(self) -> TransportTelemetryAdapter:
             return TransportTelemetryAdapter(
@@ -590,7 +590,7 @@ async def test_profiler_ocp_custom_transport_telemetry_without_isinstance():
         ProfilerConfig(trace_dir=".", run_id="ocp-test", record_on_start=True),
         process_name="worker/0",
     )
-    wrapped = TracingDataPlaneCallable(
+    wrapped = TracingDataPlaneSender(
         _CustomPluginSender(None, 0),
         factory.recorder,
         remote_spmd_id="dst",
@@ -671,7 +671,7 @@ async def test_ray_rdt_topology_validates_runtime_on_both_ends(monkeypatch):
 
     with pytest.raises(RuntimeError, match=r"NIXL.*sender to peer.*rank=2") as send:
         await DataPlaneRegistry.connect_peer(
-            None, peer, sender_spmd_code=1, config=config
+            None, peer, sender_spmd_index=1, config=config
         )
     assert send.value.__cause__ is failure
     assert initialize.call_count == 2
@@ -683,7 +683,7 @@ async def test_ray_rdt_topology_validates_runtime_on_both_ends(monkeypatch):
     links = await asyncio.gather(
         *(
             DataPlaneRegistry.connect_peer(
-                None, peer, sender_spmd_code=code, config=config
+                None, peer, sender_spmd_index=code, config=config
             )
             for code in range(8)
         )
@@ -904,7 +904,7 @@ async def test_rdt_fetch_executor_dedicated_thread_and_cancellation_rollback(
                     "torch",
                     "float32",
                     (2,),
-                    supports_target_buffers=True,
+                    supports_direct_target_buffers=True,
                     rdt_backend="nixl",
                 ),
             ),
@@ -920,7 +920,7 @@ async def test_rdt_fetch_executor_dedicated_thread_and_cancellation_rollback(
                     "torch",
                     "float32",
                     (2,),
-                    supports_target_buffers=True,
+                    supports_direct_target_buffers=True,
                     rdt_backend="nixl",
                 ),
             ),
@@ -1163,7 +1163,7 @@ def test_real_ray_async_actor_batched_rdt_and_boundary_bridge_e2e():
                 dp = DataPlaneRegistry.create(
                     "ray_rdt",
                     peer_handle,
-                    sender_spmd_code=1,
+                    sender_spmd_index=1,
                     transport_config=cfg,
                 )
                 t_torch = torch.arange(16, dtype=torch.float32)  # 64B -> RDT
@@ -1177,7 +1177,7 @@ def test_real_ray_async_actor_batched_rdt_and_boundary_bridge_e2e():
                 ) -> TransportFrameHeader:
                     b = TransportFrameBuilder(
                         step=step,
-                        sender_spmd_code=1,
+                        sender_spmd_index=1,
                         sender_rank=0,
                         sender_world_size=1,
                         flags=FrameFlag.TENSOR_TRANSFER,
@@ -1364,7 +1364,7 @@ def test_transport_host_policies_and_rdt_numpy_cuda_placed():
         SimpleNamespace(
             receive_transport_frames=lambda x: x, receive_control=lambda *a: None
         ),
-        sender_spmd_code=0,
+        sender_spmd_index=0,
     )
     assert local_dp.preserve_host_payloads is True
 
@@ -1374,7 +1374,7 @@ def test_transport_host_policies_and_rdt_numpy_cuda_placed():
             completion_mode="receiver_success",
             invoke_transport_frames=lambda *a: None,
         ),
-        sender_spmd_code=0,
+        sender_spmd_index=0,
     )
     axon_cuda = AxonDataPlane(
         SimpleNamespace(
@@ -1382,7 +1382,7 @@ def test_transport_host_policies_and_rdt_numpy_cuda_placed():
             completion_mode="receiver_success",
             invoke_transport_frames=lambda *a: None,
         ),
-        sender_spmd_code=0,
+        sender_spmd_index=0,
     )
     assert axon_cpu.preserve_host_payloads is True
     assert axon_cuda.preserve_host_payloads is False
@@ -1404,7 +1404,7 @@ def test_transport_host_policies_and_rdt_numpy_cuda_placed():
         dtype_name="float32",
         shape=(2, 2),
         batch_size=1,
-        supports_target_buffers=True,
+        supports_direct_target_buffers=True,
     )
     with patch(
         "fluxway.rpc.transports.ray.rdt.codec.is_torch_tensor", return_value=True
@@ -1432,7 +1432,7 @@ def test_torch_backend_host_scope_and_rdt_cpu_placed():
         dtype_name="float32",
         shape=(2, 2),
         batch_size=1,
-        supports_target_buffers=True,
+        supports_direct_target_buffers=True,
     )
     cpu_buf = torch.arange(4, dtype=torch.float32).reshape(2, 2)
     decoded_cpu = _decode_rdt_placed_slice(seg, [cpu_buf])
@@ -1497,9 +1497,9 @@ def test_top_level_fluxway_public_api_exports():
         "AsyncPolicy",
         "SchedulePolicy",
         "StatePolicy",
-        "BarrierConfig",
-        "StandardBarrierConfig",
-        "PeriodicBarrierConfig",
+        "InputBarrierConfig",
+        "StandardInputBarrierConfig",
+        "PeriodicInputBarrierConfig",
         "AsyncStepConfig",
         "CheckpointConfig",
         "HeartbeatConfig",
@@ -1523,9 +1523,9 @@ def test_top_level_fluxway_public_api_exports():
         "AsyncPolicy",
         "SchedulePolicy",
         "StatePolicy",
-        "BarrierConfig",
-        "StandardBarrierConfig",
-        "PeriodicBarrierConfig",
+        "InputBarrierConfig",
+        "StandardInputBarrierConfig",
+        "PeriodicInputBarrierConfig",
     ):
         assert getattr(fw, policy_attr) is getattr(graph_policy, policy_attr)
 

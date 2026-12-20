@@ -256,7 +256,7 @@ def test_running_worker_heartbeat_timeout_fails_immediately() -> None:
     coordinator, controller = _coordinator()
     coordinator._worker_heartbeat_times[0] = (
         time.time()
-        - coordinator.heartbeat_manager._heartbeat_config.heartbeat_timeout
+        - coordinator.heartbeat_manager._heartbeat_config.heartbeat_timeout_s
         - 1.0
     )
 
@@ -283,7 +283,7 @@ def test_snapshotting_worker_heartbeat_timeout_does_not_fail_coordinator() -> No
     assert coordinator.state_machine.state is CoordinatorState.SNAPSHOTTING
     coordinator._worker_heartbeat_times[0] = (
         time.time()
-        - coordinator.heartbeat_manager._heartbeat_config.heartbeat_timeout
+        - coordinator.heartbeat_manager._heartbeat_config.heartbeat_timeout_s
         - 1.0
     )
 
@@ -310,7 +310,7 @@ def test_worker_heartbeat_timeout_fails_other_live_states(
     assert coordinator.state_machine.state is live_state
     coordinator._worker_heartbeat_times[0] = (
         time.time()
-        - coordinator.heartbeat_manager._heartbeat_config.heartbeat_timeout
+        - coordinator.heartbeat_manager._heartbeat_config.heartbeat_timeout_s
         - 1.0
     )
 
@@ -329,7 +329,7 @@ def test_initializing_worker_heartbeat_age_is_governed_by_init_timeout() -> None
     coordinator.state_machine.reset()
     coordinator._worker_heartbeat_times[0] = (
         time.time()
-        - coordinator.heartbeat_manager._heartbeat_config.heartbeat_timeout
+        - coordinator.heartbeat_manager._heartbeat_config.heartbeat_timeout_s
         - 1.0
     )
 
@@ -408,8 +408,8 @@ async def test_async_heartbeat_timeout_delivers_error_and_component_transition()
     coordinator, controller = _coordinator()
     coordinator.state_machine._state = CoordinatorState.RUNNING
     coordinator._worker_heartbeat_times[0] = time.time() - 10.0
-    coordinator.heartbeat_manager._heartbeat_config.heartbeat_interval = 0.02
-    coordinator.heartbeat_manager._heartbeat_config.heartbeat_timeout = 0.05
+    coordinator.heartbeat_manager._heartbeat_config.heartbeat_interval_s = 0.02
+    coordinator.heartbeat_manager._heartbeat_config.heartbeat_timeout_s = 0.05
     coordinator.heartbeat_manager._loop._interval_s = 0.02
 
     observed_states: list[CoordinatorState] = []

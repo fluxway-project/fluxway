@@ -12,7 +12,7 @@ import ray
 
 from fluxway.common.runtime.transport import validate_non_negative_int
 from fluxway.rpc.contracts import (
-    DataPlaneCallable,
+    DataPlaneSender,
     DataPlaneServerEndpoint,
     PeerEndpointDescriptor,
     ReceiverIngressCompletion,
@@ -95,10 +95,10 @@ class RayRpcServerEndpoint(DataPlaneServerEndpoint):
         return None
 
 
-class RayRpcDataPlane(DataPlaneCallable):
+class RayRpcDataPlane(DataPlaneSender):
     """Parameterized Ray RPC DataPlane sharing send/offload/shield/control across codecs.
 
-    Subclasses (RayActorDataPlane for Plasma, RayRdtDataPlane for One-Sided RDT)
+    Subclasses (RayPlasmaDataPlane for Plasma, RayRdtDataPlane for One-Sided RDT)
     supply only a batch-level SegmentOffloadCodec, eliminating ~85% code duplication
     while keeping hot-path dispatch flat via connect-time method binding.
     """
@@ -116,13 +116,13 @@ class RayRpcDataPlane(DataPlaneCallable):
     def __init__(
         self,
         handle: Any,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         *,
         codec: SegmentOffloadCodec,
     ) -> None:
         self._handle = handle
         self._sender_spmd_code = validate_non_negative_int(
-            sender_spmd_code, field_name="sender_spmd_code"
+            sender_spmd_index, field_name="sender_spmd_index"
         )
         self._codec = codec
         self._encode_batch = codec.encode_batch

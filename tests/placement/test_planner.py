@@ -6,7 +6,7 @@ from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.graph import SPMDGraphSpec, compile_graph
 from fluxway.common.types import (
     Graph,
-    Node,
+    GraphNode,
     SPMDConfig,
 )
 from fluxway.placement.inventory import PlacementInventory
@@ -71,8 +71,8 @@ def graph_node(
     spmd_class: type,
     world_size: int,
     resource_profile: ResourceProfile | None = None,
-) -> Node:
-    return Node(
+) -> GraphNode:
+    return GraphNode(
         name=spmd_id,
         spmd_config=SPMDConfig(
             spmd_id=spmd_id,
@@ -84,7 +84,7 @@ def graph_node(
 
 
 def placement_graph(
-    nodes: Mapping[str, Node],
+    nodes: Mapping[str, GraphNode],
     *,
     name: str = "placement-test",
 ) -> Graph:

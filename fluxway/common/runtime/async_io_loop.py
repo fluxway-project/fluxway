@@ -11,7 +11,7 @@ from fluxway.common.runtime.async_close import AsyncCloseOnce
 from fluxway.common.runtime.async_operations import AsyncOperationSupervisor
 
 
-class IOLane:
+class AsyncIOThreadLoop:
     def __init__(self, name: str, *, capacity: int) -> None:
         if not name or capacity < 1:
             raise ValueError("I/O lane requires a name and positive capacity")

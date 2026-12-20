@@ -16,7 +16,7 @@ from fluxway.common.types import (
     CoordinatorState,
     HeartbeatConfig,
 )
-from fluxway.spmd_runtime.coordinator.heartbeat import HeartbeatManager
+from fluxway.spmd_runtime.coordinator.heartbeat import CoordinatorHeartbeatReporter
 
 
 @pytest.mark.asyncio
@@ -50,7 +50,7 @@ async def test_checkpointer_save_deadline_aborts_on_hang(
         controller,
         str(tmp_path / "repo"),
         interval_steps=1,
-        snapshot_timeout_s=0.05,
+        checkpoint_timeout_s=0.05,
     )
 
     with pytest.raises(TimeoutError):
@@ -124,11 +124,11 @@ def test_heartbeat_watchdog_detects_checkpoint_stalled_worker():
         )
     }
 
-    hb_mgr = HeartbeatManager(
+    hb_mgr = CoordinatorHeartbeatReporter(
         spmd_id="worker_spmd",
         num_workers=1,
         heartbeat_config=HeartbeatConfig(
-            heartbeat_interval=1.0, heartbeat_timeout=600.0
+            heartbeat_interval_s=1.0, heartbeat_timeout_s=600.0
         ),
         profile_heartbeat=False,
         get_coordinator_state=lambda: CoordinatorState.SNAPSHOTTING,
@@ -164,11 +164,11 @@ def test_heartbeat_watchdog_ignores_idle_worker_during_snapshotting():
         )
     }
 
-    hb_mgr = HeartbeatManager(
+    hb_mgr = CoordinatorHeartbeatReporter(
         spmd_id="worker_spmd",
         num_workers=1,
         heartbeat_config=HeartbeatConfig(
-            heartbeat_interval=1.0, heartbeat_timeout=600.0
+            heartbeat_interval_s=1.0, heartbeat_timeout_s=600.0
         ),
         profile_heartbeat=False,
         get_coordinator_state=lambda: CoordinatorState.SNAPSHOTTING,
@@ -192,11 +192,11 @@ def test_heartbeat_watchdog_detects_dead_worker_during_snapshotting():
     now = time.time()
     worker_times = {0: now - 650.0}
 
-    hb_mgr = HeartbeatManager(
+    hb_mgr = CoordinatorHeartbeatReporter(
         spmd_id="worker_spmd",
         num_workers=1,
         heartbeat_config=HeartbeatConfig(
-            heartbeat_interval=1.0, heartbeat_timeout=600.0
+            heartbeat_interval_s=1.0, heartbeat_timeout_s=600.0
         ),
         profile_heartbeat=False,
         get_coordinator_state=lambda: CoordinatorState.SNAPSHOTTING,

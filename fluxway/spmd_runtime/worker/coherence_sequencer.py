@@ -280,7 +280,7 @@ class _Ticket[PayloadT]:
         self.phase = new_phase
 
 
-class _SubjectLane:
+class _SubjectQueue:
     __slots__ = ("_intents",)
 
     def __init__(self) -> None:
@@ -342,7 +342,7 @@ class CoherenceSequencer[PayloadT]:
     ) -> None:
         self._retire_payload = retire_payload
         self._admit_instance = admit_instance
-        self._lanes: dict[object, _SubjectLane] = {}
+        self._lanes: dict[object, _SubjectQueue] = {}
         self._intent_index: dict[CoherenceInstance, _Intent] = {}
         self._last_issued_instance: dict[object, CoherenceInstance] = {}
         self._last_retired_instance: dict[object, CoherenceInstance] = {}
@@ -391,7 +391,7 @@ class CoherenceSequencer[PayloadT]:
     def issue_intent(self, instance: CoherenceInstance) -> None:
         self._ensure_open()
         self._capture_owner_loop()
-        lane = self._lanes.setdefault(instance.subject, _SubjectLane())
+        lane = self._lanes.setdefault(instance.subject, _SubjectQueue())
         last_instance = self._last_issued_instance.get(instance.subject)
         if last_instance is not None and instance.epoch <= last_instance.epoch:
             raise CoherenceStateTransitionError(

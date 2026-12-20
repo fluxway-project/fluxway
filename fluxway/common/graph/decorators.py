@@ -531,8 +531,8 @@ def _create_operator_wrapper(
     from fluxway.common.graph.policy import (
         ArgumentType,
         AsyncPolicy,
-        StandardBarrierConfig,
-        PeriodicBarrierConfig,
+        StandardInputBarrierConfig,
+        PeriodicInputBarrierConfig,
     )
     from fluxway.common.graph.spec import OperatorExecutionTrait, OperatorSpec
 
@@ -655,9 +655,9 @@ def _create_operator_wrapper(
             barrier_config
             if barrier_config
             else (
-                PeriodicBarrierConfig(n=periodic_barrier)
+                PeriodicInputBarrierConfig(n=periodic_barrier)
                 if periodic_barrier is not None
-                else StandardBarrierConfig()
+                else StandardInputBarrierConfig()
             )
         ),
     )

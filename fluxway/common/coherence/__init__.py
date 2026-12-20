@@ -13,7 +13,7 @@ from fluxway.common.coherence.payload_lifetime import (
     PayloadLifetime,
     PayloadRecycler,
     PayloadReleaseProof,
-    ReceiverAcceptanceReceipt,
+    ReceiverAcceptanceAck,
     ReferencePayloadRecycler,
     payload_handle,
 )
@@ -64,7 +64,7 @@ __all__ = [
     "PayloadLifetime",
     "PayloadRecycler",
     "PayloadReleaseProof",
-    "ReceiverAcceptanceReceipt",
+    "ReceiverAcceptanceAck",
     "ReferencePayloadRecycler",
     "payload_handle",
     "CoherenceError",

@@ -5,7 +5,7 @@ from __future__ import annotations
 from fluxway.monitoring.anomalies.engine import AnomalyEngine
 from fluxway.monitoring.anomalies.rules import (
     BackpressureSaturationRule,
-    DirectPlacementFallbackSpikeRule,
+    DirectBufferFallbackSpikeRule,
     HeartbeatDegradedRule,
     MemoryPressureRule,
     RankSkewRule,
@@ -18,7 +18,7 @@ from fluxway.monitoring.anomalies.rules import (
 __all__ = [
     "AnomalyEngine",
     "BackpressureSaturationRule",
-    "DirectPlacementFallbackSpikeRule",
+    "DirectBufferFallbackSpikeRule",
     "HeartbeatDegradedRule",
     "MemoryPressureRule",
     "RankSkewRule",

@@ -26,7 +26,7 @@ from fluxway import (
     workers,
 )
 from fluxway.example.recommendation.source_adapter import RecommendationSourceDescriptor
-from fluxway.control_plane.checkpointer.directory import CheckpointDirectory
+from fluxway.control_plane.checkpointer.directory import ManagedCheckpointDir
 from fluxway.profiler import ProfilerDiagnostic, ProfilerLevel
 
 
@@ -111,7 +111,7 @@ def _build_ray_init_kwargs(args):
 
 
 def _clear_checkpoint_dir(checkpoint_dir: str | Path) -> None:
-    CheckpointDirectory.clear(checkpoint_dir)
+    ManagedCheckpointDir.clear(checkpoint_dir)
 
 
 def _jax_runtime_env(platform: str) -> dict[str, dict[str, str]]:

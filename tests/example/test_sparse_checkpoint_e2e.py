@@ -13,12 +13,12 @@ from fluxway.resources import ResourceProfile
 from fluxway.common.types.checkpoint import (
     CheckpointComponentCapability,
     CheckpointCommitPermit,
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CheckpointCut,
     CheckpointAssembly,
     SaveCheckpointRequest,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     StepReference,
     CheckpointCleanupBlocked,
     TopologySnapshot,
@@ -107,7 +107,7 @@ class _LocalLanceController:
             cut=cut,
             framework_state={},
             spmds={
-                "embedding": SpmdCheckpoint(
+                "embedding": SPMDCheckpoint(
                     source_topology=self.topology,
                     runtime_state={
                         "drain_boundary": DrainBoundary(
@@ -192,7 +192,7 @@ async def _acknowledge_owner_save(root, permit):
     )
     component.bind_to_spmd("embedding")
     await component.open(
-        CheckpointRuntime(CheckpointRuntimeRole.CONTROL, str(root), "embedding")
+        CheckpointRuntimeContext(CheckpointRuntimeRole.CONTROL, str(root), "embedding")
     )
     try:
         await component.acknowledge_save(permit)
@@ -767,14 +767,14 @@ async def test_sparse_checkpoint_graph_node_isolation(
 
     await asyncio.gather(
         left_registry.open_all(
-            CheckpointRuntime(
+            CheckpointRuntimeContext(
                 CheckpointRuntimeRole.CONTROL,
                 str(tmp_path / "left"),
                 "left",
             )
         ),
         right_registry.open_all(
-            CheckpointRuntime(
+            CheckpointRuntimeContext(
                 CheckpointRuntimeRole.CONTROL,
                 str(tmp_path / "right"),
                 "right",
@@ -845,7 +845,9 @@ async def test_two_default_sparse_graph_nodes_publish_distinct_weights(tmp_path)
             strict=True,
         ):
             storage = LocalLanceStorageFactory()(
-                CheckpointRuntime(CheckpointRuntimeRole.CONTROL, str(tmp_path), name),
+                CheckpointRuntimeContext(
+                    CheckpointRuntimeRole.CONTROL, str(tmp_path), name
+                ),
                 "embedding",
             )
             try:

@@ -5,7 +5,7 @@ from collections.abc import Callable
 from typing import Any
 
 from fluxway.common.core.logging import get_logger
-from fluxway.common.runtime.async_utils import PeriodicAsyncLoop
+from fluxway.common.runtime.periodic_loop import PeriodicAsyncLoop
 from fluxway.common.types import (
     DEFAULT_INACTIVITY_TIMEOUT_SECS,
     CoordinatorEvent,
@@ -19,7 +19,7 @@ from fluxway.common.types import (
 logger = get_logger(__name__)
 
 
-class HeartbeatManager:
+class CoordinatorHeartbeatReporter:
     """Manages the non-blocking async heartbeat loop for the SPMD Coordinator."""
 
     def __init__(
@@ -59,7 +59,7 @@ class HeartbeatManager:
         self._build_telemetry_summary = build_telemetry_summary
 
         self._loop = PeriodicAsyncLoop(
-            self._heartbeat_config.heartbeat_interval,
+            self._heartbeat_config.heartbeat_interval_s,
             self._tick,
             on_error=self._on_tick_error,
         )
@@ -137,7 +137,7 @@ class HeartbeatManager:
         timeout_limit = (
             self._inactivity_timeout_s
             if coordinator_state is CoordinatorState.SNAPSHOTTING
-            else self._heartbeat_config.heartbeat_timeout
+            else self._heartbeat_config.heartbeat_timeout_s
         )
 
         worker_times = self.get_worker_heartbeat_times()

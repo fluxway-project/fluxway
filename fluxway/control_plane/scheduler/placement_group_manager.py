@@ -19,16 +19,16 @@ from fluxway.placement.worker_group import SPMDWorkerGroup
 logger = logging.getLogger(__name__)
 
 
-class PGManager:
+class PlacementGroupManager:
     def __init__(self) -> None:
         self._job_pg: PlacementGroup | None = None
         self._worker_groups: dict[str, SPMDWorkerGroup] = {}
 
     @property
-    def has_job_pg(self) -> bool:
+    def has_job_placement_group(self) -> bool:
         return self._job_pg is not None
 
-    async def create_job_pg(
+    async def create_job_placement_group(
         self,
         *,
         plan: ResolvedPlacementPlan,
@@ -97,7 +97,7 @@ class PGManager:
         self._job_pg = pg
         self._worker_groups = worker_groups
         logger.info(
-            "placement.pg.ready pg_id=%s bundles=%s wait_duration=%s",
+            "placement.pg.ready placement_group_id=%s bundles=%s wait_duration=%s",
             getattr(pg, "id", None),
             len(bundles),
             asyncio.get_running_loop().time() - started,
@@ -159,7 +159,7 @@ class PGManager:
                 f"SPMD {spmd_id!r} has no worker-group allocation"
             ) from error
 
-    def release_job_pg(self) -> None:
+    def release_job_placement_group(self) -> None:
         if self._job_pg is None:
             raise RuntimeError("job placement group does not exist")
         remove_placement_group(self._job_pg)

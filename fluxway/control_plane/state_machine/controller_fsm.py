@@ -11,7 +11,7 @@ from fluxway.control_plane.state_machine.controller_transitions import (
 )
 
 if TYPE_CHECKING:
-    from fluxway.control_plane.controller import ControllerActor
+    from fluxway.control_plane.controller import ControlPlaneController
 
 logger = get_logger(__name__)
 
@@ -24,7 +24,7 @@ class ControllerStateMachine:
     and coordinator reports. Supports async callbacks for Ray Actor.
     """
 
-    def __init__(self, controller: "ControllerActor"):  # type: ignore
+    def __init__(self, controller: "ControlPlaneController"):  # type: ignore
         """
         Initialize ControllerStateMachine.
 

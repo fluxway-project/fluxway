@@ -207,7 +207,7 @@ class MemoryPressureRule:
         return anomalies
 
 
-class DirectPlacementFallbackSpikeRule:
+class DirectBufferFallbackSpikeRule:
     """Detects elevated receiver direct-placement fallback rates."""
 
     rule_id = "direct_placement_fallback_spike"
@@ -319,7 +319,7 @@ def default_coordinator_rules() -> tuple[AnomalyRule, ...]:
         StragglerRankRule(),
         RankSkewRule(),
         MemoryPressureRule(),
-        DirectPlacementFallbackSpikeRule(),
+        DirectBufferFallbackSpikeRule(),
         BackpressureSaturationRule(),
     )
 
@@ -330,7 +330,7 @@ def default_controller_rules() -> tuple[AnomalyRule, ...]:
 
 __all__ = [
     "BackpressureSaturationRule",
-    "DirectPlacementFallbackSpikeRule",
+    "DirectBufferFallbackSpikeRule",
     "HeartbeatDegradedRule",
     "MemoryPressureRule",
     "RankSkewRule",

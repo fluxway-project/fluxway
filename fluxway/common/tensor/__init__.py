@@ -2,7 +2,7 @@
 
 from fluxway.common.tensor.backend import (
     HybridBackend,
-    JAXViewWrapper,
+    JaxViewWrapper,
     JaxBackend,
     TensorBackend,
     TensorBackendRegistration,
@@ -46,7 +46,7 @@ from fluxway.common.tensor.dtype import (
     PayloadDType,
     is_gpu_device_type,
 )
-from fluxway.common.tensor.execution import compile
+from fluxway.common.tensor.jit import jit_compile
 from fluxway.common.tensor.index_descriptor import (
     ContinuousIndex,
     ExplicitIndex,
@@ -107,7 +107,7 @@ __all__ = [
     "IndexPattern",
     "IndexedChunkPartition",
     "IndexedModuloPartition",
-    "JAXViewWrapper",
+    "JaxViewWrapper",
     "JaxBackend",
     "P",
     "PartitionSpec",
@@ -126,7 +126,7 @@ __all__ = [
     "TransportTensor",
     "TransportTensorProtocol",
     "as_native_zerocopy",
-    "compile",
+    "jit_compile",
     "configure_worker_backend",
     "decode_ndarray_bytes",
     "dlpack_device",

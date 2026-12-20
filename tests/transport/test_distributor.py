@@ -18,7 +18,7 @@ from fluxway.transport.communication import (
     TransportRoutingMode,
     _pack_payloads_by_plan,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_EXPECTED_COUNT,
     ENTRY_STATE_FLAGS,
     PAYLOAD_VALID_COUNT,
@@ -44,7 +44,7 @@ async def _capture(local_rank, local_data, source, target, **kwargs):
                     (
                         CoherenceInstance(
                             CoherenceSubject(
-                                int(kwargs["sender_spmd_code"]),
+                                int(kwargs["sender_spmd_index"]),
                                 int(kwargs["sender_rank"]),
                                 code,
                             ),
@@ -97,7 +97,7 @@ def test_colocation_dispatch_uses_two_payload_segments():
             target,
             transfer_codes=[101, 102],
             step=1,
-            sender_spmd_code=6,
+            sender_spmd_index=6,
             sender_rank=0,
             sender_world_size=mesh.size,
         )
@@ -204,7 +204,7 @@ def test_cuda_frame_retentions_header_on_host_and_all_payloads_on_device():
             target,
             transfer_codes=17,
             step=0,
-            sender_spmd_code=3,
+            sender_spmd_index=3,
             sender_rank=0,
             sender_world_size=1,
             routing_mode=TransportRoutingMode.RECEIPT,
@@ -260,7 +260,7 @@ def test_mirror_backflow_drops_static_padding_receipt_rows():
             target,
             transfer_codes=1,
             step=0,
-            sender_spmd_code=3,
+            sender_spmd_index=3,
             sender_rank=0,
             sender_world_size=1,
             routing_mode=TransportRoutingMode.RECEIPT,
@@ -299,7 +299,7 @@ def test_receipt_routing_preserves_complete_ragged_rows():
             target,
             transfer_codes=17,
             step=0,
-            sender_spmd_code=3,
+            sender_spmd_index=3,
             sender_rank=0,
             sender_world_size=1,
             routing_mode=TransportRoutingMode.RECEIPT,
@@ -333,7 +333,7 @@ def test_grouped_numpy_receipt_avoids_payload_sorting():
             target,
             transfer_codes=1,
             step=4,
-            sender_spmd_code=3,
+            sender_spmd_index=3,
             sender_rank=0,
             sender_world_size=1,
             routing_mode=TransportRoutingMode.RECEIPT,
@@ -374,7 +374,7 @@ def test_unordered_numpy_mirror_retentions_general_sorting_contract():
             target,
             transfer_codes=1,
             step=4,
-            sender_spmd_code=3,
+            sender_spmd_index=3,
             sender_rank=0,
             sender_world_size=1,
             routing_mode=TransportRoutingMode.RECEIPT,
@@ -416,7 +416,7 @@ def test_content_source_to_static_target_retentions_origin_descriptor_symbolic(
             target,
             transfer_codes=201,
             step=2,
-            sender_spmd_code=7,
+            sender_spmd_index=7,
             sender_rank=0,
             sender_world_size=src_mesh.size,
         )
@@ -462,7 +462,7 @@ def test_mirror_routing_builds_single_expected_frame():
         target_id=42,
         groups=distributor._dest_agg[42],
         step=1,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=0,
         sender_world_size=1,
     )
@@ -487,7 +487,7 @@ def test_mirror_routing_builds_single_expected_frame():
 )
 def test_scatter_send_and_frame_build_for_extended_dlpack_dtypes(dtype_name):
     from fluxway.common.tensor.dtype import DTypeRegistry
-    from fluxway.transport.manifest import PAYLOAD_DTYPE
+    from fluxway.transport.frame import PAYLOAD_DTYPE
 
     backend = get_backend()
     spec = DTypeRegistry.resolve(dtype_name)
@@ -531,7 +531,7 @@ def test_scatter_send_and_frame_build_for_extended_dlpack_dtypes(dtype_name):
                 target,
                 transfer_codes=31,
                 step=0,
-                sender_spmd_code=1,
+                sender_spmd_index=1,
                 sender_rank=0,
                 sender_world_size=1,
                 routing_mode=TransportRoutingMode.RECEIPT,

@@ -44,7 +44,7 @@ from fluxway.transport.coherence import (
     LAYOUT_FLAG_ORIGIN,
     LAYOUT_FLAG_RAGGED,
 )
-from fluxway.transport.manifest import TensorEntryKind
+from fluxway.transport.frame import TensorEntryKind
 
 if TYPE_CHECKING:
     from fluxway.spmd_runtime.worker.assembly.strategies import (
@@ -78,7 +78,7 @@ class _PlacedStaticShardRecord:
     compact_params: tuple[int, ...] | None
 
 
-class PlacementSink(ABC):
+class TargetBufferSink(ABC):
     """Closed polymorphic OCP contract for receiver-side direct-placement sinks."""
 
     supports_pre_receive_reservation: ClassVar[bool] = False
@@ -105,7 +105,7 @@ class PlacementSink(ABC):
         *,
         op_name: str,
         transfer_code: int,
-        logical_tuuid: int,
+        logical_tensor_id: int,
         step: int,
         consumer_rank: int,
         target_layout: PhysicalLayout,
@@ -114,7 +114,7 @@ class PlacementSink(ABC):
     ) -> None:
         self._op_name = op_name
         self._transfer_code = transfer_code
-        self._logical_tuuid = logical_tuuid
+        self._logical_tuuid = logical_tensor_id
         self._step = step
         self._consumer_rank = consumer_rank
         self._target_layout = target_layout
@@ -128,7 +128,7 @@ class PlacementSink(ABC):
     def _format_context(self) -> str:
         return (
             f"op '{self._op_name}' (transfer_code={self._transfer_code}, "
-            f"logical_tuuid={self._logical_tuuid}, rank {self._consumer_rank}, "
+            f"logical_tensor_id={self._logical_tuuid}, rank {self._consumer_rank}, "
             f"step {self._step})"
         )
 
@@ -146,7 +146,7 @@ class PlacementSink(ABC):
         consumer_rank: int,
         device_str: str,
         backend_name: str,
-    ) -> PlacementSink: ...
+    ) -> TargetBufferSink: ...
 
     @classmethod
     def should_offload_payload(cls, payload: Any) -> bool:
@@ -244,7 +244,7 @@ class PlacementSink(ABC):
     def release(self) -> None: ...
 
 
-class ContiguousSliceSink(PlacementSink):
+class ContiguousSliceSink(TargetBufferSink):
     """Direct target-slice sink for canonical dim-0 static ``ChunkPartition`` M:N."""
 
     supports_pre_receive_reservation: ClassVar[bool] = True
@@ -268,7 +268,7 @@ class ContiguousSliceSink(PlacementSink):
         *,
         op_name: str,
         transfer_code: int,
-        logical_tuuid: int,
+        logical_tensor_id: int,
         step: int,
         consumer_rank: int,
         source_layout: PhysicalLayout,
@@ -280,7 +280,7 @@ class ContiguousSliceSink(PlacementSink):
         super().__init__(
             op_name=op_name,
             transfer_code=transfer_code,
-            logical_tuuid=logical_tuuid,
+            logical_tensor_id=logical_tensor_id,
             step=step,
             consumer_rank=consumer_rank,
             target_layout=target_layout,
@@ -310,7 +310,7 @@ class ContiguousSliceSink(PlacementSink):
         return cls(
             op_name=spec.op_name,
             transfer_code=spec.transfer_code,
-            logical_tuuid=spec.logical_tuuid,
+            logical_tensor_id=spec.logical_tensor_id,
             step=step,
             consumer_rank=consumer_rank,
             source_layout=spec.source_layout,
@@ -727,7 +727,7 @@ class ContiguousSliceSink(PlacementSink):
             self._in_flight_ranks.clear()
 
 
-class IndexedScatterSink(PlacementSink):
+class IndexedScatterSink(TargetBufferSink):
     """Slot-addressed scatter sink projecting global indices into a static target buffer."""
 
     __slots__ = (
@@ -748,7 +748,7 @@ class IndexedScatterSink(PlacementSink):
         *,
         op_name: str,
         transfer_code: int,
-        logical_tuuid: int,
+        logical_tensor_id: int,
         step: int,
         consumer_rank: int,
         target_layout: PhysicalLayout,
@@ -758,7 +758,7 @@ class IndexedScatterSink(PlacementSink):
         super().__init__(
             op_name=op_name,
             transfer_code=transfer_code,
-            logical_tuuid=logical_tuuid,
+            logical_tensor_id=logical_tensor_id,
             step=step,
             consumer_rank=consumer_rank,
             target_layout=target_layout,
@@ -789,7 +789,7 @@ class IndexedScatterSink(PlacementSink):
         return cls(
             op_name=spec.op_name,
             transfer_code=spec.transfer_code,
-            logical_tuuid=spec.logical_tuuid,
+            logical_tensor_id=spec.logical_tensor_id,
             step=step,
             consumer_rank=consumer_rank,
             target_layout=spec.target_layout,
@@ -1001,7 +1001,7 @@ class IndexedScatterSink(PlacementSink):
         if effective_global_shape is None:
             raise ValueError(
                 f"[Fluxway Assembly Error] Dynamic-to-Static conversion failed for "
-                f"transfer_code={self._transfer_code}, logical_tuuid={self._logical_tuuid}. "
+                f"transfer_code={self._transfer_code}, logical_tensor_id={self._logical_tuuid}. "
                 "Global shape information is missing. Inference from raw indices is forbidden. "
                 "Please Ensure the producer TransportTensor has global_shape set."
             )
@@ -1277,6 +1277,6 @@ class IndexedScatterSink(PlacementSink):
 __all__ = [
     "ContiguousSliceSink",
     "IndexedScatterSink",
-    "PlacementSink",
+    "TargetBufferSink",
     "is_non_canonical_or_ragged",
 ]

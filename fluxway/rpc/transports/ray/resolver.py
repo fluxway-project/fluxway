@@ -13,7 +13,7 @@ from typing import Any
 
 from fluxway.rpc.contracts import (
     ReservedTargetSlice,
-    TargetPlacementProvider,
+    TargetBufferReservationProvider,
     TransportFrameEnvelope,
 )
 
@@ -149,7 +149,9 @@ class ExternalSegmentDecoderEntry:
     pre_get: Callable[[Any, Any], None] | None = None
     native_await: bool = False
     prepare_target_buffers: (
-        Callable[[Any, list[tuple[Any, Any, int, int]], TargetPlacementProvider], Any]
+        Callable[
+            [Any, list[tuple[Any, Any, int, int]], TargetBufferReservationProvider], Any
+        ]
         | None
     ) = None
     decode_placed: Callable[[Any, Any], Any] | None = None
@@ -213,7 +215,7 @@ def _select_fetch_executor(
 
 
 def _release_all_reservations(
-    placement_provider: TargetPlacementProvider,
+    placement_provider: TargetBufferReservationProvider,
     reservations: tuple[Mapping[int, ReservedTargetSlice], ...],
 ) -> None:
     for frame_res in reservations:
@@ -280,7 +282,7 @@ async def _run_on_executors_async[T](
 def _fetch_batch(
     pending_fetches: _PendingRefFetches,
     batch_get: _BatchGet | None,
-    placement_provider: TargetPlacementProvider | None,
+    placement_provider: TargetBufferReservationProvider | None,
 ) -> _FetchBatchResult:
     # Strong-reference anchor keeping target buffers and backing storage alive
     # across ray.get() (Ray 2.61 RDTManager holds weakrefs only).
@@ -360,7 +362,8 @@ class UnifiedExternalSegmentResolver:
         native_await: bool = False,
         prepare_target_buffers: (
             Callable[
-                [Any, list[tuple[Any, Any, int, int]], TargetPlacementProvider], Any
+                [Any, list[tuple[Any, Any, int, int]], TargetBufferReservationProvider],
+                Any,
             ]
             | None
         ) = None,
@@ -492,7 +495,7 @@ class UnifiedExternalSegmentResolver:
         *,
         placed_frame_segments: set[tuple[int, int]] | None,
         reservations: tuple[Mapping[int, ReservedTargetSlice], ...],
-        placement_provider: TargetPlacementProvider | None,
+        placement_provider: TargetBufferReservationProvider | None,
     ) -> tuple[TransportFrameEnvelope, ...]:
         try:
             return self._decode(frames, plan, values, placed_frame_segments)
@@ -506,7 +509,7 @@ class UnifiedExternalSegmentResolver:
         frames: tuple[TransportFrameEnvelope, ...],
         *,
         batch_get: _BatchGet | None = None,
-        placement_provider: TargetPlacementProvider | None = None,
+        placement_provider: TargetBufferReservationProvider | None = None,
     ) -> tuple[TransportFrameEnvelope, ...]:
         pending_fetches, plan, executors = self._collect(frames)
         if not pending_fetches:
@@ -529,7 +532,7 @@ class UnifiedExternalSegmentResolver:
         pending_fetches: _PendingRefFetches,
         executors: tuple[ExclusiveThreadExecutor, ...],
         batch_get: _BatchGet | None,
-        placement_provider: TargetPlacementProvider | None,
+        placement_provider: TargetBufferReservationProvider | None,
     ) -> _FetchBatchResult:
         on_cancelled: Callable[[_FetchBatchResult], None] | None = None
         if placement_provider is not None:
@@ -553,7 +556,7 @@ class UnifiedExternalSegmentResolver:
         frames: tuple[TransportFrameEnvelope, ...],
         *,
         batch_get: _BatchGet | None = None,
-        placement_provider: TargetPlacementProvider | None = None,
+        placement_provider: TargetBufferReservationProvider | None = None,
     ) -> tuple[TransportFrameEnvelope, ...]:
         pending_fetches, plan, executors = self._collect(frames)
         if not pending_fetches:

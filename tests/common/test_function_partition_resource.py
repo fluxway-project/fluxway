@@ -3,10 +3,10 @@ import pytest
 import ray.cloudpickle
 
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.runtime.resource_registry import (
-    ResourceHandle,
-    ResourceRegistry,
-    bind_resource_registry,
+from fluxway.common.runtime.shared_object_registry import (
+    SharedObjectHandle,
+    SharedObjectRegistry,
+    bind_shared_object_registry,
 )
 from fluxway.common.tensor.backend import use_backend
 from fluxway.common.tensor.sharding import (
@@ -45,30 +45,30 @@ def test_function_partition_with_resource_handle_dict_coercion() -> None:
         target={"namespace": "routing", "resource_id": "slot_0"},
         arguments={"offset": 2},
     )
-    assert isinstance(partition.target, ResourceHandle)
+    assert isinstance(partition.target, SharedObjectHandle)
     assert partition.target.namespace == "routing"
     assert partition.target.resource_id == "slot_0"
     assert partition.arguments["offset"] == 2
 
 
 def test_function_partition_rejects_unsupported_target_type() -> None:
-    with pytest.raises(TypeError, match="must be callable or ResourceHandle"):
+    with pytest.raises(TypeError, match="must be callable or SharedObjectHandle"):
         FunctionPartition(target=123)
 
 
 @pytest.mark.parametrize("dtype", ("int32", "uint32", "int64", "uint64"))
 def test_function_partition_resource_handle_dlpack_zero_copy(dtype: str) -> None:
     ranks = np.asarray([2, 6, 0, 1, 0], dtype=dtype)
-    handle = ResourceHandle(namespace="routing", resource_id="dlpack_provider")
+    handle = SharedObjectHandle(namespace="routing", resource_id="dlpack_provider")
     partition = FunctionPartition(target=handle)
 
-    registry = ResourceRegistry()
+    registry = SharedObjectRegistry()
     registry.register(
         "routing", "dlpack_provider", NativeRankProvider(NativeRanks(ranks))
     )
 
     keys = np.arange(len(ranks), dtype=np.int32)
-    with bind_resource_registry(registry), use_backend("numba_cpu"):
+    with bind_shared_object_registry(registry), use_backend("numba_cpu"):
         output = partition(keys, dim_size=len(keys), num_workers=7)
         assert output.dtype == ranks.dtype
         assert np.shares_memory(output, ranks)
@@ -84,12 +84,12 @@ def test_function_partition_resource_handle_dlpack_zero_copy(dtype: str) -> None
             axis_indices=(LiteralIndices(length=len(keys), values=keys),),
         )
         plan = TransportPlanner.compute_plan(src_local_rank=0, domain=domain)
-        np.testing.assert_array_equal(np.asarray(plan.dest_devices).ravel(), ranks)
+        np.testing.assert_array_equal(np.asarray(plan.target_devices).ravel(), ranks)
         np.testing.assert_array_equal(plan.send_counts, [2, 1, 1, 0, 0, 0, 1])
 
 
 def test_function_partition_resource_handle_cloudpickle_roundtrip() -> None:
-    handle = ResourceHandle(namespace="routing", resource_id="dynamic_modulo")
+    handle = SharedObjectHandle(namespace="routing", resource_id="dynamic_modulo")
     partition = FunctionPartition(target=handle, arguments={"offset": 3})
 
     config = ShardingConfig(
@@ -97,7 +97,7 @@ def test_function_partition_resource_handle_cloudpickle_roundtrip() -> None:
         axis=["shard"],
         strategy=partition,
     )
-    registry = ResourceRegistry()
+    registry = SharedObjectRegistry()
 
     def route_fn(values, *, partition_count: int, domain_size: int, offset: int):
         del domain_size
@@ -105,7 +105,7 @@ def test_function_partition_resource_handle_cloudpickle_roundtrip() -> None:
 
     registry.register("routing", "dynamic_modulo", route_fn)
 
-    with bind_resource_registry(registry):
+    with bind_shared_object_registry(registry):
         spec = config.to_spec()
 
     # Serialization across process boundary (e.g., Coordinator -> Worker)
@@ -117,7 +117,7 @@ def test_function_partition_resource_handle_cloudpickle_roundtrip() -> None:
     assert restored_spec.strategy.arguments["offset"] == 3
 
     values = np.asarray([0, 1, 7, 8], dtype=np.int32)
-    with bind_resource_registry(registry), use_backend("numba_cpu"):
+    with bind_shared_object_registry(registry), use_backend("numba_cpu"):
         routed = restored_spec.strategy(values, dim_size=16, num_workers=8)
         np.testing.assert_array_equal(np.asarray(routed), np.asarray([3, 4, 2, 3]))
 
@@ -125,12 +125,12 @@ def test_function_partition_resource_handle_cloudpickle_roundtrip() -> None:
 def test_function_partition_resource_handle_unbound_registry_fails_only_on_execution() -> (
     None
 ):
-    handle = ResourceHandle(namespace="routing", resource_id="slot_0")
+    handle = SharedObjectHandle(namespace="routing", resource_id="slot_0")
     partition = FunctionPartition(target=handle)
 
     with (
         use_backend("numba_cpu"),
-        pytest.raises(RuntimeError, match="No active ResourceRegistry bound"),
+        pytest.raises(RuntimeError, match="No active SharedObjectRegistry bound"),
     ):
         partition(np.asarray([0]), dim_size=1, num_workers=1)
 
@@ -138,20 +138,20 @@ def test_function_partition_resource_handle_unbound_registry_fails_only_on_execu
 def test_function_partition_resource_handle_contract_allows_control_plane_binding() -> (
     None
 ):
-    handle = ResourceHandle(namespace="routing", resource_id="worker_local")
+    handle = SharedObjectHandle(namespace="routing", resource_id="worker_local")
     partition = FunctionPartition(target=handle)
     ShardingConfig(type="dynamic", axis=["shard"], strategy=partition).to_spec()
 
 
 def test_function_partition_resource_handle_rejects_non_callable_resource() -> None:
-    handle = ResourceHandle(namespace="routing", resource_id="not_a_func")
+    handle = SharedObjectHandle(namespace="routing", resource_id="not_a_func")
     partition = FunctionPartition(target=handle)
 
-    registry = ResourceRegistry()
+    registry = SharedObjectRegistry()
     registry.register("routing", "not_a_func", "non_callable_object")
 
     with (
-        bind_resource_registry(registry),
+        bind_shared_object_registry(registry),
         use_backend("numba_cpu"),
         pytest.raises(TypeError, match="not callable"),
     ):
@@ -159,12 +159,12 @@ def test_function_partition_resource_handle_rejects_non_callable_resource() -> N
 
 
 def test_function_partition_resource_handle_missing_resource_raises() -> None:
-    handle = ResourceHandle(namespace="routing", resource_id="unregistered")
+    handle = SharedObjectHandle(namespace="routing", resource_id="unregistered")
     partition = FunctionPartition(target=handle)
 
-    registry = ResourceRegistry()
+    registry = SharedObjectRegistry()
     with (
-        bind_resource_registry(registry),
+        bind_shared_object_registry(registry),
         use_backend("numba_cpu"),
         pytest.raises(RuntimeError, match="not found"),
     ):
@@ -179,7 +179,7 @@ def test_parse_partition_strategy_function_with_resource_handle() -> None:
     }
     strategy = _parse_partition_strategy(raw)
     assert isinstance(strategy, FunctionPartition)
-    assert isinstance(strategy.target, ResourceHandle)
+    assert isinstance(strategy.target, SharedObjectHandle)
     assert strategy.target.namespace == "routing"
     assert strategy.target.resource_id == "slot_42"
     assert strategy.arguments["shift"] == 5

@@ -1,5 +1,5 @@
 """
-HeartbeatManager for managing SPMD coordinator heartbeats.
+CoordinatorHeartbeatMonitor for managing SPMD coordinator heartbeats.
 
 Responsibilities:
 - Maintain heartbeat state for all SPMD coordinators
@@ -40,7 +40,7 @@ class HeartbeatObserver(Protocol):
     def timeout_check(self, *, spmd_id: str, elapsed_ms: int) -> None: ...
 
 
-class HeartbeatManager:
+class CoordinatorHeartbeatMonitor:
     """
     Manages heartbeats from all SPMD coordinators.
 
@@ -57,7 +57,7 @@ class HeartbeatManager:
         observer: HeartbeatObserver | None = None,
     ):
         """
-        Initialize HeartbeatManager.
+        Initialize CoordinatorHeartbeatMonitor.
 
         Args:
             config: Heartbeat configuration
@@ -304,7 +304,7 @@ class HeartbeatManager:
             return False
 
         # Check if heartbeat is recent
-        if time.time() - heartbeat.timestamp > self._config.heartbeat_timeout:
+        if time.time() - heartbeat.timestamp > self._config.heartbeat_timeout_s:
             return False
 
         return True
@@ -426,7 +426,7 @@ class HeartbeatManager:
             except Exception as e:
                 logger.error(f"Error in heartbeat monitoring loop: {e}")
 
-            await asyncio.sleep(self._config.heartbeat_interval)
+            await asyncio.sleep(self._config.heartbeat_interval_s)
 
         logger.debug("Heartbeat monitor loop ended")
 
@@ -455,7 +455,8 @@ class HeartbeatManager:
                             elapsed_ms=0,
                         )
                 elif (
-                    current_time - heartbeat.timestamp > self._config.heartbeat_timeout
+                    current_time - heartbeat.timestamp
+                    > self._config.heartbeat_timeout_s
                 ):
                     # Heartbeat timeout
                     self._missed_counts[spmd_id] = (
@@ -465,7 +466,7 @@ class HeartbeatManager:
                     age = current_time - heartbeat.timestamp
                     logger.heartbeat(
                         f"Heartbeat check spmd_id={spmd_id} result=timeout "
-                        f"age={age:.2f}s timeout={self._config.heartbeat_timeout}s "
+                        f"age={age:.2f}s timeout={self._config.heartbeat_timeout_s}s "
                         f"missed={missed}/{self._config.max_missed_heartbeats}"
                     )
                     if self._observer is not None:

@@ -34,84 +34,6 @@ class SPMDState(FluxwayBaseSchema):
 
 
 # =============================================================================
-# Handle Types (Section 3.2.1, 6.1)
-# =============================================================================
-
-
-class LogicalHandle(FluxwayBaseSchema):
-    """
-    Logical handle providing a stable interface.
-
-    Logical handles don't change when nodes are evicted and restored.
-    """
-
-    logical_id: str
-    spmd_id: str
-    worker_id: str
-
-
-class ActualHandle(FluxwayBaseSchema):
-    """
-    Actual handle corresponding to a Ray Actor.
-
-    May change when nodes are evicted and rebuilt.
-    """
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    actor_handle: Any  # ray.actor.ActorHandle
-    worker_id: str
-    created_at: float = 0.0  # Creation timestamp
-
-
-class NodeView(FluxwayBaseSchema):
-    """
-    Worker's view of the SPMD topology.
-
-    Maintains logical handle mappings for predecessors and successors.
-    """
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    current_spmd_id: str = ""
-    current_worker_id: str = ""
-    predecessor_logical_handles: dict[str, list[LogicalHandle]] = Field(
-        default_factory=dict
-    )
-    successor_logical_handles: dict[str, list[LogicalHandle]] = Field(
-        default_factory=dict
-    )
-    handle_mapping: dict[str, ActualHandle] = Field(default_factory=dict)
-
-    def get_predecessor_handles(self, spmd_id: str) -> list[LogicalHandle]:
-        """Get all logical handles for a predecessor SPMD."""
-        # TODO: Implement handle lookup
-        return self.predecessor_logical_handles.get(spmd_id, [])
-
-    def get_successor_handles(self, spmd_id: str) -> list[LogicalHandle]:
-        """Get all logical handles for a successor SPMD."""
-        # TODO: Implement handle lookup
-        return self.successor_logical_handles.get(spmd_id, [])
-
-    def call_logical_handle(self, logical_id: str, method: str, *args, **kwargs):
-        """
-        Call a method through logical handle, auto-mapping to actual handle.
-
-        TODO: Implement auto-mapping logic
-        TODO: Handle node eviction and recovery
-        TODO: Implement retry mechanism
-        """
-
-    def update_handle_mapping(self, logical_id: str, actual_handle: ActualHandle):
-        """Update handle mapping when node changes."""
-        # TODO: Implement mapping update
-
-    def handle_node_eviction(self, spmd_id: str):
-        """Handle node eviction and trigger recovery."""
-        # TODO: Implement eviction handling
-
-
-# =============================================================================
 # Coordinator and Worker Status Types (for heartbeat and state management)
 # =============================================================================
 
@@ -309,8 +231,8 @@ class FlowControlState(FluxwayBaseSchema):
 class HeartbeatConfig(FluxwayBaseSchema):
     """Heartbeat configuration."""
 
-    heartbeat_interval: float = 10.0  # Heartbeat interval (seconds)
-    heartbeat_timeout: float = 600.0  # Heartbeat timeout (seconds)
+    heartbeat_interval_s: float = 10.0  # Heartbeat interval (seconds)
+    heartbeat_timeout_s: float = 600.0  # Heartbeat timeout (seconds)
     max_missed_heartbeats: int = 60  # Maximum missed heartbeats before error
 
 
@@ -348,7 +270,7 @@ class CheckpointConfig(FluxwayBaseSchema):
 
     repository_dir: str
     interval_steps: int
-    snapshot_timeout_s: float = Field(
+    checkpoint_timeout_s: float = Field(
         default_factory=lambda: float(
             os.environ.get(
                 "FLUXWAY_SNAPSHOT_TIMEOUT_SECS",
@@ -372,8 +294,8 @@ class CheckpointConfig(FluxwayBaseSchema):
             raise ValueError("repository_dir must be non-empty")
         if self.interval_steps < 1:
             raise ValueError("interval_steps must be positive")
-        if self.snapshot_timeout_s <= 0:
-            raise ValueError("snapshot_timeout_s must be positive")
+        if self.checkpoint_timeout_s <= 0:
+            raise ValueError("checkpoint_timeout_s must be positive")
         if self.inactivity_timeout_s <= 0:
             raise ValueError("inactivity_timeout_s must be positive")
         if any(not domain for domain in self.retention_domains):
@@ -407,13 +329,13 @@ class AsyncStepConfig(FluxwayBaseSchema):
     """Configuration for async step difference control."""
 
     max_steps: int | None = None  # Maximum steps to run (global limit)
-    node_max_steps: dict[str, int] = Field(
+    spmd_max_steps: dict[str, int] = Field(
         default_factory=dict
     )  # Per-node step overrides
     default_max_inflight_steps: int = (
         1  # Maximum generic step difference for flow control
     )
-    min_lock_duration: float = (
+    min_lock_duration_s: float = (
         1.0  # Minimum lock duration (prevent frequent lock/unlock)
     )
 

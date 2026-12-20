@@ -67,7 +67,7 @@ def test_async_policy_is_the_only_operator_async_fact_source():
     assert runtime.max_inflight_steps == 2
     assert runtime.commit_policy == "relaxed"
     assert runtime.state is _ASYNC_POLICY.state
-    assert runtime.state.resources == ()
+    assert runtime.state.lock_domains == ()
     assert runtime.schedule is _ASYNC_POLICY.schedule
     assert runtime.priority == 7
     assert runtime.max_staleness == 2
@@ -84,11 +84,11 @@ def test_async_policy_and_nested_policies_are_immutable():
     with pytest.raises(ValidationError, match="frozen"):
         _ASYNC_POLICY.schedule.base_priority = 8  # type: ignore[misc]
     with pytest.raises(ValidationError, match="frozen"):
-        _ASYNC_POLICY.state.resources = ("cache",)  # type: ignore[misc]
+        _ASYNC_POLICY.state.lock_domains = ("cache",)  # type: ignore[misc]
 
 
 def test_compiled_graph_reuses_operator_spec_and_ray_preserves_semantics():
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("pipeline", _AsyncPolicySPMD)
     builder.add_func_edge(
         "pipeline",

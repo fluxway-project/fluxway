@@ -4,13 +4,13 @@
 from fluxway.common.core.logging import ensure_logging_configured
 
 
-from .graph import Builder, FunctionalGraph
-from .scheduler import Scheduler
+from .graph import GraphBuilder, FunctionalGraph
+from .scheduler import ClusterPlacementScheduler
 from .spmd_manager import SPMDManager, SPMDHandle
-from .state_manager import StateManager
-from .heartbeat import HeartbeatManager
+from .snapshot_store import ControlPlaneSnapshotStore
+from .heartbeat import CoordinatorHeartbeatMonitor
 from .state_machine import ControllerStateMachine
-from .async_manager import AsyncStepManager
+from .step_progress import StepProgressTracker
 from .errors import ExecutionFailedError
 from fluxway.common.runtime.components import (
     ControlPlaneComponent,
@@ -26,7 +26,7 @@ from .ingestion import (
     AlgebraicLayoutCompiler,
     CanonicalWorkInterval,
     CompiledIngestionLayout,
-    CompiledSegment,
+    CompiledWorkSpan,
     DirectIngestionSourceDescriptor,
     EncodedWorkerLayoutDescriptor,
     SourceLayoutCompletion,
@@ -55,22 +55,22 @@ from .checkpointer import (
     SaveSession,
     CheckpointCut,
     FluxwayCheckpointer,
-    StateCheckpointComponent,
+    InlineCheckpointComponent,
     SafeTensorsCheckpointComponent,
-    WorkerLocalCheckpointComponent,
+    CloudpickleCheckpointComponent,
     OrbaxCheckpointComponent,
 )
 
 __all__ = [
-    "Builder",
+    "GraphBuilder",
     "FunctionalGraph",
-    "Scheduler",
+    "ClusterPlacementScheduler",
     "SPMDManager",
     "SPMDHandle",
-    "StateManager",
-    "HeartbeatManager",
+    "ControlPlaneSnapshotStore",
+    "CoordinatorHeartbeatMonitor",
     "ControllerStateMachine",
-    "AsyncStepManager",
+    "StepProgressTracker",
     "ExecutionFailedError",
     "ControlPlaneComponent",
     "ControlPlaneComponentRegistry",
@@ -93,7 +93,7 @@ __all__ = [
     "AlgebraicLayoutCompiler",
     "CanonicalWorkInterval",
     "CompiledIngestionLayout",
-    "CompiledSegment",
+    "CompiledWorkSpan",
     "IngestionLayoutPlanningComponent",
     "IngestionLayoutReceiver",
     "LayoutCompileRequest",
@@ -113,9 +113,9 @@ __all__ = [
     "CheckpointComponentRegistration",
     "CheckpointComponentRegistry",
     "CheckpointCut",
-    "StateCheckpointComponent",
+    "InlineCheckpointComponent",
     "SafeTensorsCheckpointComponent",
-    "WorkerLocalCheckpointComponent",
+    "CloudpickleCheckpointComponent",
     "OrbaxCheckpointComponent",
 ]
 

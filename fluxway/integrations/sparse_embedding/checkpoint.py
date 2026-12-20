@@ -29,14 +29,14 @@ from sparse_embedding.checkpoint.base import (  # type: ignore
     SparseCheckpointStorage,
 )
 
-from fluxway.common.runtime.io_lane import IOLane
+from fluxway.common.runtime.async_io_loop import AsyncIOThreadLoop
 
 from fluxway.common.types.checkpoint import (
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     CheckpointObjectSpec,
     CheckpointComponentPublication,
     CheckpointObjectRecord,
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CheckpointComponentSpec,
     CheckpointCommitPermit,
@@ -68,7 +68,7 @@ from fluxway.common.types.checkpoint_component import (
 class SparseCheckpointStorageFactory(Protocol):
     def __call__(
         self,
-        runtime: CheckpointRuntime,
+        runtime: CheckpointRuntimeContext,
         component_id: str,
     ) -> SparseCheckpointStorage: ...
 
@@ -79,7 +79,7 @@ class LocalLanceStorageFactory:
 
     def __call__(
         self,
-        runtime: CheckpointRuntime,
+        runtime: CheckpointRuntimeContext,
         component_id: str,
     ) -> SparseCheckpointStorage:
         root = (
@@ -97,12 +97,12 @@ class GravitinoLanceStorageFactory:
     namespace: tuple[str, str]
     location: str
     max_storage_bytes: int | None = None
-    lock_timeout_seconds: float = 60.0
-    lock_ttl_seconds: float = 300.0
+    lock_timeout_s: float = 60.0
+    lock_ttl_s: float = 300.0
 
     def __call__(
         self,
-        runtime: CheckpointRuntime,
+        runtime: CheckpointRuntimeContext,
         component_id: str,
     ) -> SparseCheckpointStorage:
         storage_component = f"{runtime.spmd_id}.{component_id}"
@@ -115,8 +115,8 @@ class GravitinoLanceStorageFactory:
             component_id=storage_component,
             location=storage_location,
             max_storage_bytes=self.max_storage_bytes,
-            lock_timeout_seconds=self.lock_timeout_seconds,
-            lock_ttl_seconds=self.lock_ttl_seconds,
+            lock_timeout_seconds=self.lock_timeout_s,
+            lock_ttl_seconds=self.lock_ttl_s,
             provision=runtime.role is CheckpointRuntimeRole.CONTROL,
         )
 
@@ -183,9 +183,9 @@ class SparseEmbeddingCheckpointComponent(
         self._lineage_name = lineage_name
         self._partition_spec = partition_spec
         self._active_parent_handle: bytes | None = None
-        self._runtime: CheckpointRuntime | None = None
+        self._runtime: CheckpointRuntimeContext | None = None
         self._storage: SparseCheckpointStorage | None = None
-        self._io_lane = IOLane("sparse-checkpoint", capacity=1)
+        self._io_lane = AsyncIOThreadLoop("sparse-checkpoint", capacity=1)
 
     @property
     def descriptor(self) -> CheckpointComponentSpec:
@@ -232,7 +232,7 @@ class SparseEmbeddingCheckpointComponent(
             object_cleanup=self,
         )
 
-    async def open(self, runtime: CheckpointRuntime) -> None:
+    async def open(self, runtime: CheckpointRuntimeContext) -> None:
         if self._bound_spmd_id is None:
             self.bind_to_spmd(runtime.spmd_id)
         else:
@@ -255,7 +255,7 @@ class SparseEmbeddingCheckpointComponent(
                     f"sparse checkpoint lane cleanup failed: {type(cleanup).__name__}: {cleanup}"
                 )
             else:
-                self._io_lane = IOLane("sparse-checkpoint", capacity=1)
+                self._io_lane = AsyncIOThreadLoop("sparse-checkpoint", capacity=1)
             raise
         self._storage = storage
         self._runtime = runtime
@@ -345,7 +345,7 @@ class SparseEmbeddingCheckpointComponent(
             storage_locator,
         )
         version_id = committed.version_id
-        checkpoint_object = CheckpointObjectRef(
+        checkpoint_object = CheckpointArtifactRef(
             component_id=self.descriptor.component_id,
             checkpoint_object_id=self.descriptor.component_id,
             version_id=version_id,
@@ -443,9 +443,9 @@ class SparseEmbeddingCheckpointComponent(
 
     async def hold_checkpoint_object(
         self,
-        checkpoint_object: CheckpointObjectRef,
+        checkpoint_object: CheckpointArtifactRef,
         lease_holder_id: str,
-        ttl_seconds: float,
+        ttl_s: float,
         request_id: str,
     ) -> CheckpointHold:
         self._require_control()
@@ -454,21 +454,21 @@ class SparseEmbeddingCheckpointComponent(
             lease = await self._io(
                 self._require_storage().acquire_checkpoint_lease,
                 checkpoint_object.storage_locator,
-                SparseLeaseRequest(lease_holder_id, ttl_seconds, request_id),
+                SparseLeaseRequest(lease_holder_id, ttl_s, request_id),
             )
         except CheckpointConflictError as error:
             raise LeaseConflictError(str(error)) from error
         return self._from_sparse_lease(checkpoint_object, lease)
 
     async def renew_checkpoint_hold(
-        self, lease: CheckpointHold, ttl_seconds: float
+        self, lease: CheckpointHold, ttl_s: float
     ) -> CheckpointHold:
         self._require_control()
         try:
             renewed = await self._io(
                 self._require_storage().renew_checkpoint_lease,
                 self._to_sparse_lease(lease),
-                ttl_seconds,
+                ttl_s,
             )
         except CheckpointConflictError as error:
             raise LeaseConflictError(str(error)) from error
@@ -564,7 +564,7 @@ class SparseEmbeddingCheckpointComponent(
 
     async def compact_checkpoint(
         self,
-        checkpoint_object: CheckpointObjectRef,
+        checkpoint_object: CheckpointArtifactRef,
     ) -> None:
         self._require_control()
         self._validate_checkpoint_object(checkpoint_object)
@@ -596,7 +596,7 @@ class SparseEmbeddingCheckpointComponent(
                     f"sparse checkpoint lane close failed: {type(error).__name__}: {error}"
                 )
         else:
-            self._io_lane = IOLane("sparse-checkpoint", capacity=1)
+            self._io_lane = AsyncIOThreadLoop("sparse-checkpoint", capacity=1)
         if primary is not None:
             raise primary
 
@@ -639,7 +639,7 @@ class SparseEmbeddingCheckpointComponent(
         return self._storage
 
     def _validate_checkpoint_object(
-        self, checkpoint_object: CheckpointObjectRef
+        self, checkpoint_object: CheckpointArtifactRef
     ) -> None:
         if checkpoint_object.component_id != self.descriptor.component_id:
             raise ValueError("sparse checkpoint_object belongs to another component")
@@ -652,7 +652,7 @@ class SparseEmbeddingCheckpointComponent(
 
     @staticmethod
     def _from_sparse_lease(
-        checkpoint_object: CheckpointObjectRef, lease: SparseCheckpointLease
+        checkpoint_object: CheckpointArtifactRef, lease: SparseCheckpointLease
     ) -> CheckpointHold:
         return CheckpointHold(
             lease_id=lease.lease_id,
@@ -738,7 +738,7 @@ async def compact_sparse_checkpoints(
     component_id: str = "embedding",
     storage_factory: SparseCheckpointStorageFactory | None = None,
 ) -> None:
-    runtime = CheckpointRuntime(
+    runtime = CheckpointRuntimeContext(
         role=CheckpointRuntimeRole.CONTROL,
         repository_root=str(repository_root),
         spmd_id=spmd_id,

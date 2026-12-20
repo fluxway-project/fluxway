@@ -21,7 +21,7 @@ from fluxway.placement import (
     support,
     workers,
 )
-from fluxway.control_plane.scheduler import Scheduler, build_topology
+from fluxway.control_plane.scheduler import ClusterPlacementScheduler, build_topology
 
 from .test_planner import graph_node, placement_graph, placement_inventory, scenario
 
@@ -64,23 +64,29 @@ def test_scheduler_exposes_pg_ready_allocation_report(monkeypatch) -> None:
     graph, recipe, snapshot = scenario(1)
     fake_pg = type("FakePG", (), {"id": "pg-1"})()
 
-    async def create_job_pg(*, plan, snapshot, timeout_s):
+    async def create_job_placement_group(*, plan, snapshot, timeout_s):
         return fake_pg
 
-    scheduler = Scheduler(
+    scheduler = ClusterPlacementScheduler(
         graph=graph,
         placement_recipe=recipe,
-        placement_runtime=PlacementRuntimeConfig(solve_timeout_s=10, pg_timeout_s=7),
+        placement_runtime=PlacementRuntimeConfig(
+            solve_timeout_s=10, placement_group_timeout_s=7
+        ),
     )
     monkeypatch.setattr(scheduler, "_capture_snapshot", lambda: snapshot)
-    monkeypatch.setattr(scheduler.pg_manager, "create_job_pg", create_job_pg)
+    monkeypatch.setattr(
+        scheduler.placement_group_manager,
+        "create_job_placement_group",
+        create_job_placement_group,
+    )
 
     asyncio.run(scheduler.allocate_resources())
 
     report = scheduler.allocation_report
     assert report is not None
     assert report.status == "PG_READY"
-    assert report.pg_id == "pg-1"
+    assert report.placement_group_id == "pg-1"
     assert report.recipe == recipe
     assert report.capacity == snapshot
     assert [result.satisfied for result in report.constraint_results] == [
@@ -98,18 +104,24 @@ def test_scheduler_marks_report_ready_after_all_workers_attest(
 ) -> None:
     graph, recipe, snapshot = scenario(1)
     spmd_manager = AsyncMock()
-    scheduler = Scheduler(
+    scheduler = ClusterPlacementScheduler(
         spmd_manager=spmd_manager,
         graph=graph,
         placement_recipe=recipe,
-        placement_runtime=PlacementRuntimeConfig(solve_timeout_s=10, pg_timeout_s=7),
+        placement_runtime=PlacementRuntimeConfig(
+            solve_timeout_s=10, placement_group_timeout_s=7
+        ),
     )
 
-    async def create_job_pg(*, plan, snapshot, timeout_s):
+    async def create_job_placement_group(*, plan, snapshot, timeout_s):
         return type("FakePG", (), {"id": "pg-ready"})()
 
     monkeypatch.setattr(scheduler, "_capture_snapshot", lambda: snapshot)
-    monkeypatch.setattr(scheduler.pg_manager, "create_job_pg", create_job_pg)
+    monkeypatch.setattr(
+        scheduler.placement_group_manager,
+        "create_job_placement_group",
+        create_job_placement_group,
+    )
     with caplog.at_level(logging.INFO):
         asyncio.run(scheduler.allocate_resources())
         assert scheduler.resolved_plan is not None
@@ -142,7 +154,7 @@ def test_scheduler_marks_report_ready_after_all_workers_attest(
 
         spmd_manager.start_spmd.side_effect = start_spmd
         monkeypatch.setattr(
-            scheduler.pg_manager,
+            scheduler.placement_group_manager,
             "get_worker_group",
             lambda spmd_id: groups[spmd_id],
         )
@@ -205,10 +217,12 @@ def test_infeasible_scheduler_run_records_one_failed_summary(
     snapshot = ClusterSnapshot.from_nodes(
         (ClusterNode(node_id="cpu", resources={"CPU": 1}),)
     )
-    scheduler = Scheduler(
+    scheduler = ClusterPlacementScheduler(
         graph=graph,
         placement_recipe=recipe,
-        placement_runtime=PlacementRuntimeConfig(solve_timeout_s=10, pg_timeout_s=7),
+        placement_runtime=PlacementRuntimeConfig(
+            solve_timeout_s=10, placement_group_timeout_s=7
+        ),
     )
     monkeypatch.setattr(scheduler, "_capture_snapshot", lambda: snapshot)
 
@@ -232,7 +246,7 @@ def test_topology_failure_releases_job_pg_and_records_one_failed_summary(
     graph, recipe, snapshot = scenario(1)
     spmd_manager = MagicMock()
     spmd_manager.establish_topology.side_effect = ValueError("topology failed")
-    scheduler = Scheduler(
+    scheduler = ClusterPlacementScheduler(
         spmd_manager=spmd_manager,
         graph=graph,
         placement_recipe=recipe,
@@ -241,14 +255,18 @@ def test_topology_failure_releases_job_pg_and_records_one_failed_summary(
     fake_pg = type("FakePG", (), {"id": "pg-topology"})()
     removed = []
 
-    async def create_job_pg(*, plan, snapshot, timeout_s):
-        scheduler.pg_manager._job_pg = fake_pg
+    async def create_job_placement_group(*, plan, snapshot, timeout_s):
+        scheduler.placement_group_manager._job_pg = fake_pg
         return fake_pg
 
     monkeypatch.setattr(scheduler, "_capture_snapshot", lambda: snapshot)
-    monkeypatch.setattr(scheduler.pg_manager, "create_job_pg", create_job_pg)
     monkeypatch.setattr(
-        "fluxway.control_plane.scheduler.pg_manager.remove_placement_group",
+        scheduler.placement_group_manager,
+        "create_job_placement_group",
+        create_job_placement_group,
+    )
+    monkeypatch.setattr(
+        "fluxway.control_plane.scheduler.placement_group_manager.remove_placement_group",
         removed.append,
     )
 
@@ -269,7 +287,7 @@ def test_topology_failure_releases_job_pg_and_records_one_failed_summary(
     assert scheduler.allocation_report is not None
     assert scheduler.allocation_report.status == "FAILED"
     assert scheduler.allocation_report.error == "topology failed"
-    assert scheduler.pg_manager.has_job_pg is False
+    assert scheduler.placement_group_manager.has_job_placement_group is False
     assert removed == [fake_pg]
     summaries = [
         record.getMessage()

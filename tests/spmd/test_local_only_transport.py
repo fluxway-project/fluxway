@@ -8,9 +8,9 @@ import pytest
 from fluxway.common.graph.decorators import operator, spmd
 from fluxway.common.graph.context import OperatorInstanceContainer
 from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
-from fluxway.control_plane.graph.builder import Builder
+from fluxway.control_plane.graph.builder import GraphBuilder
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
-from fluxway.rpc import LocalWorkerDataPlane, RayActorDataPlane
+from fluxway.rpc import LocalWorkerDataPlane, RayPlasmaDataPlane
 from fluxway.resources import ResourceProfile
 from fluxway.spmd_runtime.worker.data_plane import (
     CompiledDependencyCondition,
@@ -20,7 +20,7 @@ from fluxway.spmd_runtime.worker.data_plane import (
 )
 from fluxway.spmd_runtime.worker.mailbox import WorkerMailbox, create_worker_mailbox
 from fluxway.spmd_runtime.worker.data_plane_executor import _validate_local_only_batch
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionResult,
     ExecutionStatus,
 )
@@ -36,7 +36,7 @@ from fluxway.common.coherence import (
 )
 from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
 from fluxway.transport.communication import TransportFrameBatch
-from fluxway.transport.manifest import DependencyDecision
+from fluxway.transport.frame import DependencyDecision
 
 _LOCAL_SPEC = {"type": "static", "axis": []}
 
@@ -107,7 +107,7 @@ async def _receive_control(_op_name, _step, _names, _values):
 
 
 def _local_only_config(*, condition_fn=None):
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node("A", _LocalOnlyTransportSPMD)
     builder.add_func_edge(
         "A",
@@ -123,7 +123,7 @@ def _local_only_config(*, condition_fn=None):
 
 
 def _local_fanout_config():
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node("A", _LocalFanoutTransportSPMD)
     for consumer in ("consume_a", "consume_b"):
         builder.add_func_edge(
@@ -139,7 +139,7 @@ def _local_fanout_config():
 
 
 def _local_pipeline_config():
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node("A", _LocalPipelineTransportSPMD)
     builder.add_func_edge(
         "A",
@@ -206,7 +206,7 @@ def _bind_direct_local_fast_path(stub, raw_cls):
                     CoherenceSubject(
                         stub._local_spmd_code,
                         stub.rank,
-                        route.logical_tuuid,
+                        route.logical_tensor_id,
                     ),
                     0,
                 )
@@ -272,7 +272,7 @@ def test_local_only_successor_uses_direct_worker_data_plane():
 
     handler = send_context.successor_handlers[0][0]
     assert isinstance(handler, LocalWorkerDataPlane)
-    assert not isinstance(handler, RayActorDataPlane)
+    assert not isinstance(handler, RayPlasmaDataPlane)
     assert send_context.compiled_plan.successor_routes[0].local_only is True
 
 
@@ -318,7 +318,7 @@ def test_local_only_batch_rejects_non_local_rank():
         op_name="produce",
         source_spmd_id="A",
         rank=0,
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         sender_world_size=2,
         successor_routes=(route,),
         output_count=1,
@@ -798,7 +798,7 @@ def test_transport_send_context_is_compiled_once_for_mixed_local_routes():
         op_name="source",
         source_spmd_id="source",
         rank=0,
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         sender_world_size=1,
         successor_routes=routes,
         output_count=0,
@@ -844,7 +844,7 @@ def test_transport_send_context_reuses_all_remote_plan():
         op_name="source",
         source_spmd_id="source",
         rank=0,
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         sender_world_size=1,
         successor_routes=(route,),
         output_count=0,

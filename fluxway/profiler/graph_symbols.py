@@ -26,7 +26,7 @@ class OperatorTraceSymbol:
 
 @dataclass(frozen=True, slots=True)
 class LogicalTensorTraceSymbol:
-    logical_tuuid: int
+    logical_tensor_id: int
     source_operator: OperatorKey
     source_port: str
 
@@ -41,7 +41,7 @@ class LogicalTensorTraceSymbol:
 @dataclass(frozen=True, slots=True)
 class TransferTraceSymbol:
     transfer_code: int
-    logical_tuuid: int
+    logical_tensor_id: int
     source_operator: OperatorKey
     source_port: str
     target_operator: OperatorKey
@@ -82,14 +82,14 @@ class GraphTraceSymbols:
                         f"{symbol.transfer_code}"
                     ),
                 )
-        for logical_tuuid, symbol in self.logical_tensors.items():
-            if logical_tuuid != symbol.logical_tuuid:
+        for logical_tensor_id, symbol in self.logical_tensors.items():
+            if logical_tensor_id != symbol.logical_tensor_id:
                 raise GraphTraceSymbolConflict(
                     symbol_kind="logical_tensor",
-                    identity=logical_tuuid,
+                    identity=logical_tensor_id,
                     detail=(
                         "mapping key differs from symbol logical TUUID "
-                        f"{symbol.logical_tuuid}"
+                        f"{symbol.logical_tensor_id}"
                     ),
                 )
         _validate_symbol_references(
@@ -157,16 +157,16 @@ class GraphTraceSymbols:
                             f"logical tensor count {len(output_uuids)}"
                         ),
                     )
-                for logical_tuuid, source_port in zip(
+                for logical_tensor_id, source_port in zip(
                     output_uuids,
                     output_ports,
                     strict=True,
                 ):
                     _insert_unique(
                         logical_tensors,
-                        logical_tuuid,
+                        logical_tensor_id,
                         LogicalTensorTraceSymbol(
-                            logical_tuuid=logical_tuuid,
+                            logical_tensor_id=logical_tensor_id,
                             source_operator=compiled_operator.key,
                             source_port=source_port,
                         ),
@@ -181,7 +181,7 @@ class GraphTraceSymbols:
                     transfer.transfer_code,
                     TransferTraceSymbol(
                         transfer_code=transfer.transfer_code,
-                        logical_tuuid=transfer.logical_tuuid,
+                        logical_tensor_id=transfer.logical_tensor_id,
                         source_operator=dependency.source_operator.key,
                         source_port=transfer.spec.source.name,
                         target_operator=dependency.target_operator.key,
@@ -224,13 +224,13 @@ class GraphTraceSymbols:
                 identity=transfer_code,
             ) from exc
 
-    def tensor(self, logical_tuuid: int) -> LogicalTensorTraceSymbol:
+    def tensor(self, logical_tensor_id: int) -> LogicalTensorTraceSymbol:
         try:
-            return self.logical_tensors[logical_tuuid]
+            return self.logical_tensors[logical_tensor_id]
         except KeyError as exc:
             raise MissingGraphTraceSymbol(
                 symbol_kind="logical_tensor",
-                identity=logical_tuuid,
+                identity=logical_tensor_id,
             ) from exc
 
 
@@ -253,18 +253,18 @@ def _validate_symbol_references(
     transfers: Mapping[int, TransferTraceSymbol],
     logical_tensors: Mapping[int, LogicalTensorTraceSymbol],
 ) -> None:
-    for logical_tuuid, tensor in logical_tensors.items():
+    for logical_tensor_id, tensor in logical_tensors.items():
         source = operators.get(tensor.source_operator)
         if source is None:
             raise GraphTraceSymbolConflict(
                 symbol_kind="logical_tensor",
-                identity=logical_tuuid,
+                identity=logical_tensor_id,
                 detail=f"unknown source operator {tensor.source_operator!r}",
             )
         if tensor.source_port not in source.output_data_ports:
             raise GraphTraceSymbolConflict(
                 symbol_kind="logical_tensor",
-                identity=logical_tuuid,
+                identity=logical_tensor_id,
                 detail=f"unknown source output port {tensor.source_port!r}",
             )
     for transfer_code, transfer in transfers.items():
@@ -294,12 +294,12 @@ def _validate_symbol_references(
                 identity=transfer_code,
                 detail=f"unknown target input port {transfer.target_port!r}",
             )
-        tensor = logical_tensors.get(transfer.logical_tuuid)
+        tensor = logical_tensors.get(transfer.logical_tensor_id)
         if tensor is None:
             raise GraphTraceSymbolConflict(
                 symbol_kind="transfer",
                 identity=transfer_code,
-                detail=f"unknown logical TUUID {transfer.logical_tuuid}",
+                detail=f"unknown logical TUUID {transfer.logical_tensor_id}",
             )
         if (
             tensor.source_operator != transfer.source_operator

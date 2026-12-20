@@ -15,7 +15,7 @@ from fluxway.common.types import (
 )
 from fluxway.common.types.drain import DrainAdmission
 from fluxway.common.core.logging import get_logger
-from fluxway.common.runtime.async_utils import consume_task_exception
+from fluxway.common.runtime.periodic_loop import consume_task_exception
 from fluxway.common.runtime.effect_scheduler import (
     BoundedLifecycleEffectScheduler,
     LifecycleEffectSubmission,
@@ -25,11 +25,11 @@ from fluxway.control_plane.errors import ExecutionFailedError
 logger = get_logger(__name__)
 
 if TYPE_CHECKING:
-    from fluxway.control_plane.controller import ControllerActor
+    from fluxway.control_plane.controller import ControlPlaneController
 
 
 class ExecutionLifecycle:
-    def __init__(self, controller: ControllerActor) -> None:
+    def __init__(self, controller: ControlPlaneController) -> None:
         self._controller = controller
         self._delivery: tuple[DrainAdmission, asyncio.Task[None]] | None = None
         self._operations: set[asyncio.Task[None]] = set()

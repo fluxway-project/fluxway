@@ -44,8 +44,8 @@ class CoherenceState(IntEnum):
 
 class CoherenceAction(IntEnum):
     NONE = 0
-    BUS_RD = 1
-    RFO = 2
+    READ_REQUEST = 1
+    WRITE_OWNERSHIP_REQUEST = 2
     SNOOP_INVALIDATE = 4
     GRANT_RETURN = 5
     OWNERSHIP_GRANT = 7
@@ -88,17 +88,17 @@ class PhysicalMutability(StrEnum):
 
 
 class CoherenceEvent(IntEnum):
-    PrRd = 1
-    PrWr = 2
-    TxBusRd = 3
-    RxBusRd = 4
+    LOCAL_READ = 1
+    LOCAL_WRITE = 2
+    SEND_READ_REQUEST = 3
+    RECV_READ_REQUEST = 4
     PublishLocal = 5
     TxGrantReturn = 6
     TxOwnershipGrant = 7
     RxOwnershipGrant = 8
     TxOwnershipCancel = 9
-    RxSnoopInval = 10
-    AckSnoopInval = 11
+    RECV_INVALIDATE = 10
+    ACK_INVALIDATE = 11
 
 
 class TransitionStatus(StrEnum):
@@ -146,29 +146,29 @@ class TransitionResult:
 
 @dataclass(frozen=True, slots=True, order=True)
 class CoherenceSubject:
-    owner_spmd_code: int
+    owner_spmd_index: int
     owner_rank: int
-    logical_tuuid: int
+    logical_tensor_id: int
 
     def __post_init__(self) -> None:
-        if type(self.owner_spmd_code) is not int:
+        if type(self.owner_spmd_index) is not int:
             raise TypeError(
-                f"owner_spmd_code must be an int, got {type(self.owner_spmd_code).__name__}."
+                f"owner_spmd_index must be an int, got {type(self.owner_spmd_index).__name__}."
             )
         if type(self.owner_rank) is not int:
             raise TypeError(
                 f"owner_rank must be an int, got {type(self.owner_rank).__name__}."
             )
-        if type(self.logical_tuuid) is not int:
+        if type(self.logical_tensor_id) is not int:
             raise TypeError(
-                f"logical_tuuid must be an int, got {type(self.logical_tuuid).__name__}."
+                f"logical_tensor_id must be an int, got {type(self.logical_tensor_id).__name__}."
             )
-        if self.owner_spmd_code < 0:
-            raise ValueError("owner_spmd_code must be non-negative.")
+        if self.owner_spmd_index < 0:
+            raise ValueError("owner_spmd_index must be non-negative.")
         if self.owner_rank < 0:
             raise ValueError("owner_rank must be non-negative.")
-        if self.logical_tuuid <= 0:
-            raise ValueError("logical_tuuid must be positive.")
+        if self.logical_tensor_id <= 0:
+            raise ValueError("logical_tensor_id must be positive.")
 
 
 @dataclass(frozen=True, slots=True, order=True)

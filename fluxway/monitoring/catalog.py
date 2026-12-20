@@ -223,7 +223,7 @@ class Metrics:
     WORKER_MAILBOX_ACTIVE_BARRIERS = MetricSpec(
         name="fluxway_worker_mailbox_active_barriers",
         kind=MetricKind.GAUGE,
-        description="Active pending StepBarrier count in WorkerMailbox.",
+        description="Active pending OperatorInputBarrier count in WorkerMailbox.",
         tag_keys=("spmd_id", "rank"),
     )
     WORKER_COHERENCE_INFLIGHT_PUBS = MetricSpec(

@@ -4,7 +4,7 @@ import pytest
 from fluxway.common.types.checkpoint import (
     CheckpointCommitPermit,
     CheckpointCut,
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CommitSaveSession,
     RestoreSession,
@@ -53,7 +53,9 @@ async def test_pure_nested_orbax_checkpoint_end_to_end(tmp_path):
         }
 
     component = OrbaxCheckpointComponent("dense", save_fn, restore_fn, layout_fn)
-    runtime = CheckpointRuntime(CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0)
+    runtime = CheckpointRuntimeContext(
+        CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0
+    )
     await component.open(runtime)
 
     topology = TopologySnapshot(1, (), ())

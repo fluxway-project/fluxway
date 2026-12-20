@@ -1,4 +1,4 @@
-"""JAX TensorBackend and zero-copy JAXViewWrapper implementation."""
+"""JAX TensorBackend and zero-copy JaxViewWrapper implementation."""
 
 from __future__ import annotations
 
@@ -368,7 +368,7 @@ class JaxBackend(TensorBackend):
         return self._jnp.int32
 
     def is_tensor(self, obj: Any) -> bool:
-        return isinstance(obj, self._jnp.ndarray | np.ndarray | JAXViewWrapper)
+        return isinstance(obj, self._jnp.ndarray | np.ndarray | JaxViewWrapper)
 
     def is_scalar(self, obj: Any) -> bool:
         return self.is_tensor(obj) and obj.ndim == 0
@@ -512,7 +512,7 @@ class JaxBackend(TensorBackend):
         return self.reshape(nz[0], (-1,))
 
     def dynamic_slice(self, x: Any, start: Any, size: Any) -> Any:
-        if isinstance(x, JAXViewWrapper):
+        if isinstance(x, JaxViewWrapper):
             x = x.arr[x.slices]
         # Ensure start/size are tuples for JAX compatibility
         ndim = x.ndim
@@ -530,7 +530,7 @@ class JaxBackend(TensorBackend):
 
     def get_dlpack_slice(self, tensor: Any, cursor: Any | None = None) -> Any:
         # returns a zero-copy wrapper for JAX
-        return JAXViewWrapper(tensor, cursor) if cursor is not None else tensor
+        return JaxViewWrapper(tensor, cursor) if cursor is not None else tensor
 
     def from_dlpack(self, dlpack_capsule: Any) -> Any:
         if isinstance(dlpack_capsule, np.ndarray):
@@ -557,7 +557,7 @@ class JaxBackend(TensorBackend):
         return True
 
     def get_contiguous_view(self, tensor: Any, offset: int, count: int) -> Any:
-        return JAXViewWrapper(tensor, slice(offset, offset + count))
+        return JaxViewWrapper(tensor, slice(offset, offset + count))
 
 
 def _reconstruct_jax_array(np_array):
@@ -567,7 +567,7 @@ def _reconstruct_jax_array(np_array):
         return jax.device_put(np_array)
 
 
-class JAXViewWrapper:
+class JaxViewWrapper:
     __slots__ = ("arr", "slices", "_shape", "_dtype", "_cached_sliced_arr")
 
     def __init__(self, arr, slices):
@@ -761,9 +761,9 @@ def _register_jax_view_pytree() -> None:
         if jax is None:
             return
         jax.tree_util.register_pytree_node(
-            JAXViewWrapper,
+            JaxViewWrapper,
             lambda w: ((w.arr,), w.slices),
-            lambda slices, arr_tuple: JAXViewWrapper(arr_tuple[0], slices),
+            lambda slices, arr_tuple: JaxViewWrapper(arr_tuple[0], slices),
         )
         _JAX_VIEW_PYTREE_REGISTERED = True
 

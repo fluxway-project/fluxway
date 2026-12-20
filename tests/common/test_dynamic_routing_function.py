@@ -53,7 +53,7 @@ def test_native_output_shares_buffer_and_reaches_planner(dtype) -> None:
             axis_indices=(LiteralIndices(length=len(keys), values=keys),),
         )
         plan = TransportPlanner.compute_plan(src_local_rank=0, domain=domain)
-        np.testing.assert_array_equal(np.asarray(plan.dest_devices).ravel(), ranks)
+        np.testing.assert_array_equal(np.asarray(plan.target_devices).ravel(), ranks)
         np.testing.assert_array_equal(plan.send_counts, [2, 1, 1, 0, 0, 0, 1])
 
 

@@ -4,7 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from fluxway.common.graph.policy import PeriodicBarrierConfig
+from fluxway.common.graph.policy import PeriodicInputBarrierConfig
 from fluxway.common.tensor.sharding import ReferentialRouting
 
 if TYPE_CHECKING:
@@ -40,7 +40,7 @@ def _same_step(edge: CompiledDependency, conditional: set[OperatorKey]) -> bool:
         if (
             op.key in conditional
             or op.spec.is_interleaved
-            or isinstance(op.spec.barrier_config, PeriodicBarrierConfig)
+            or isinstance(op.spec.barrier_config, PeriodicInputBarrierConfig)
             or op.execution_layout.cycle != (ranks,)
             or tuple(mesh.flatten()) != ranks
         ):
@@ -93,7 +93,7 @@ def bind_receipt_completions(
                 routing = item.source_sharding.routing
                 if (
                     not isinstance(routing, ReferentialRouting)
-                    or routing.tuuid != source.logical_tuuid
+                    or routing.logical_tensor_id != source.logical_tensor_id
                     or item.transfer_code in routes
                 ):
                     raise ValueError(f"ambiguous receipt input {path!r}")

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from fluxway.spmd_runtime.worker import SPMDWorker
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionResult,
     ExecutionStatus,
 )

@@ -12,9 +12,9 @@ from typing import Any
 from fluxway.common.types.checkpoint import (
     CheckpointCommitPermit,
     CheckpointDeadline,
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     CheckpointObjectCleanedUpError,
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CheckpointCut,
     CheckpointManifest,
@@ -68,7 +68,7 @@ class FluxwayCheckpointer:
         repository_session: CheckpointRepositorySession,
         *,
         interval_steps: int,
-        snapshot_timeout_s: float | None = None,
+        checkpoint_timeout_s: float | None = None,
         inactivity_timeout_s: float | None = None,
         retention_policy: CheckpointRetentionPolicy = CheckpointRetentionPolicy(),
         retention_domains: Mapping[str, CheckpointRetentionPolicy] | None = None,
@@ -78,10 +78,10 @@ class FluxwayCheckpointer:
     ) -> None:
         if interval_steps < 1:
             raise ValueError("interval_steps must be positive")
-        if snapshot_timeout_s is not None:
-            if snapshot_timeout_s <= 0:
-                raise ValueError("snapshot_timeout_s must be positive")
-            self._snapshot_timeout_s = snapshot_timeout_s
+        if checkpoint_timeout_s is not None:
+            if checkpoint_timeout_s <= 0:
+                raise ValueError("checkpoint_timeout_s must be positive")
+            self._snapshot_timeout_s = checkpoint_timeout_s
         else:
             self._snapshot_timeout_s = float(
                 os.environ.get(
@@ -174,7 +174,7 @@ class FluxwayCheckpointer:
                 )
 
     @property
-    def snapshot_timeout_s(self) -> float:
+    def checkpoint_timeout_s(self) -> float:
         return self._snapshot_timeout_s
 
     @property
@@ -534,9 +534,9 @@ class FluxwayCheckpointer:
     async def hold_checkpoint_object(
         self,
         spmd_id: str,
-        checkpoint_object: CheckpointObjectRef,
+        checkpoint_object: CheckpointArtifactRef,
         lease_holder_id: str,
-        ttl_seconds: float,
+        ttl_s: float,
         request_id: str,
     ) -> CheckpointHold:
         self._require_open()
@@ -553,14 +553,14 @@ class FluxwayCheckpointer:
                 "component does not expose checkpoint object lifecycle capability"
             )
         return await registration.object_lifecycle.hold_checkpoint_object(
-            checkpoint_object, lease_holder_id, ttl_seconds, request_id
+            checkpoint_object, lease_holder_id, ttl_s, request_id
         )
 
     async def renew_checkpoint_hold(
         self,
         spmd_id: str,
         lease: CheckpointHold,
-        ttl_seconds: float,
+        ttl_s: float,
     ) -> CheckpointHold:
         self._require_open()
         await self._ensure_control_components()
@@ -571,9 +571,7 @@ class FluxwayCheckpointer:
             raise RuntimeError(
                 "component does not expose checkpoint object lifecycle capability"
             )
-        return await registration.object_lifecycle.renew_checkpoint_hold(
-            lease, ttl_seconds
-        )
+        return await registration.object_lifecycle.renew_checkpoint_hold(lease, ttl_s)
 
     async def release_checkpoint_hold(
         self, spmd_id: str, lease: CheckpointHold
@@ -639,7 +637,7 @@ class FluxwayCheckpointer:
         try:
             for spmd_id, registry in self._registries.items():
                 await registry.open_all(
-                    CheckpointRuntime(
+                    CheckpointRuntimeContext(
                         role=CheckpointRuntimeRole.CONTROL,
                         repository_root=self._repository_dir,
                         spmd_id=spmd_id,

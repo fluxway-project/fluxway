@@ -4,13 +4,13 @@ Controller - Central coordination node for the Control Plane (Ray Actor).
 Based on ARCHITECTURE.md Section 2.1
 
 The Controller orchestrates the training job by coordinating:
-- HeartbeatManager: Cluster health monitoring and heartbeat aggregation
-- Scheduler: Resource allocation via Ray Placement Groups
+- CoordinatorHeartbeatMonitor: Cluster health monitoring and heartbeat aggregation
+- ClusterPlacementScheduler: Resource allocation via Ray Placement Groups
 - SPMDManager: SPMD lifecycle management
-- StateManager: Global state and checkpointing
-- HeartbeatManager: Coordinator heartbeat management
+- ControlPlaneSnapshotStore: Global state and checkpointing
+- CoordinatorHeartbeatMonitor: Coordinator heartbeat management
 - ControllerStateMachine: Lifecycle state management
-- AsyncStepManager: SPMD async step difference control
+- StepProgressTracker: SPMD async step difference control
 
 Implemented as a Ray Actor for async operation.
 """
@@ -26,7 +26,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 from fluxway.common.graph import GraphExecutionMode
 from fluxway.common.ingestion import (
-    CompiledSegment,
+    CompiledWorkSpan,
     SourceWorkAcknowledgement,
     SourceWorkLease,
 )
@@ -42,7 +42,7 @@ from fluxway.common.types import (
     CheckpointDeadline,
     CheckpointHold,
     CheckpointManifest,
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     ControllerEvent,
     ControllerState,
     DEFAULT_SNAPSHOT_TIMEOUT_SECS,
@@ -58,22 +58,22 @@ from fluxway.common.types import (
     HeartbeatConfig,
     RestoreOptions,
     SourceControlConfig,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     StepReference,
     checkpoint_position,
     reduce_drain_boundary,
 )
 from fluxway.common.core import ensure_logging_configured
 from fluxway.common.core.logging import get_logger
-from fluxway.control_plane.scheduler import Scheduler, build_topology
+from fluxway.control_plane.scheduler import ClusterPlacementScheduler, build_topology
 from fluxway.control_plane.spmd_manager import SPMDManager, SPMDHandle
-from fluxway.control_plane.state_manager import StateManager
-from fluxway.control_plane.heartbeat import HeartbeatManager
+from fluxway.control_plane.snapshot_store import ControlPlaneSnapshotStore
+from fluxway.control_plane.heartbeat import CoordinatorHeartbeatMonitor
 from fluxway.common.runtime.transport import DEFAULT_TRANSPORT_TYPE
 from fluxway.control_plane.flow_control import FlowControlManager
 from fluxway.control_plane.state_machine import ControllerStateMachine
 from fluxway.control_plane.lifecycle import ExecutionLifecycle
-from fluxway.control_plane.async_manager import AsyncStepManager
+from fluxway.control_plane.step_progress import StepProgressTracker
 from fluxway.common.runtime.components import (
     ControlPlaneComponentRegistry,
     coordinator_component_id,
@@ -209,21 +209,21 @@ def require_heartbeat_manager(func):
 
 
 @ray.remote
-class ControllerActor:
+class ControlPlaneController:
     """
     Central Controller for the Fluxway Control Plane (Ray Actor).
 
     Coordinates all components for distributed training orchestration:
     - Initializes and manages the training graph
-    - Allocates resources via Scheduler
+    - Allocates resources via ClusterPlacementScheduler
     - Manages SPMD instances via SPMDManager
-    - Tracks state via StateManager
-    - Monitors cluster health via HeartbeatManager
-    - Manages coordinator heartbeats via HeartbeatManager
+    - Tracks state via ControlPlaneSnapshotStore
+    - Monitors cluster health via CoordinatorHeartbeatMonitor
+    - Manages coordinator heartbeats via CoordinatorHeartbeatMonitor
     - Controls lifecycle via ControllerStateMachine
-    - Enforces async step limits via AsyncStepManager
+    - Enforces async step limits via StepProgressTracker
 
-    Note: Resource-related operations are proxied through Scheduler.
+    Note: Resource-related operations are proxied through ClusterPlacementScheduler.
     Controller can get SPMD view from spmd_manager but without resource info.
     """
 
@@ -249,28 +249,28 @@ class ControllerActor:
         return value
 
     @property
-    def scheduler(self) -> "Scheduler":
+    def scheduler(self) -> "ClusterPlacementScheduler":
         if "_scheduler" not in self.__dict__:
             raise AttributeError("scheduler")
         return self.__dict__["_scheduler"]
 
     @property
-    def heartbeat_manager(self) -> "HeartbeatManager":
+    def heartbeat_manager(self) -> "CoordinatorHeartbeatMonitor":
         if "_heartbeat_manager" not in self.__dict__:
             raise AttributeError("heartbeat_manager")
         value = self.__dict__["_heartbeat_manager"]
         if value is None:
-            raise RuntimeError("HeartbeatManager is not initialized")
+            raise RuntimeError("CoordinatorHeartbeatMonitor is not initialized")
         return value
 
     @property
-    def async_step_manager(self) -> "AsyncStepManager":
+    def async_step_manager(self) -> "StepProgressTracker":
         if "_async_step_manager" not in self.__dict__:
             raise AttributeError("async_step_manager")
         return self.__dict__["_async_step_manager"]
 
     @property
-    def state_manager(self) -> "StateManager":
+    def state_manager(self) -> "ControlPlaneSnapshotStore":
         if "_state_manager" not in self.__dict__:
             raise AttributeError("state_manager")
         return self.__dict__["_state_manager"]
@@ -292,9 +292,9 @@ class ControllerActor:
         return self._source_control
 
     @property
-    def snapshot_timeout_s(self) -> float:
+    def checkpoint_timeout_s(self) -> float:
         if self._checkpoint_config is not None:
-            return self._checkpoint_config.snapshot_timeout_s
+            return self._checkpoint_config.checkpoint_timeout_s
         return float(
             os.environ.get(
                 "FLUXWAY_SNAPSHOT_TIMEOUT_SECS",
@@ -350,15 +350,15 @@ class ControllerActor:
         self._execution_sequence = 0
         self._heartbeat_observer = self._profiler_runtime.heartbeat_observer()
 
-        self._state_manager = StateManager()
-        self._scheduler = Scheduler(
+        self._state_manager = ControlPlaneSnapshotStore()
+        self._scheduler = ClusterPlacementScheduler(
             spmd_manager=None,
             graph=graph,
             placement_recipe=placement_recipe,
             placement_runtime=placement_runtime or PlacementRuntimeConfig(),
         )
         self._state_machine = ControllerStateMachine(self)
-        self._async_step_manager = AsyncStepManager(
+        self._async_step_manager = StepProgressTracker(
             self._graph, self._async_step_config
         )
         self._flow_control_manager = FlowControlManager(
@@ -437,12 +437,14 @@ class ControllerActor:
         )
 
         self._spmd_manager: SPMDManager | None = None
-        self._heartbeat_manager: HeartbeatManager | None = None
+        self._heartbeat_manager: CoordinatorHeartbeatMonitor | None = None
         self._checkpointer = None
         self._drained_coordinators: set = set()
         self._ready_event = asyncio.Event()
 
-        logger.debug(f"ControllerActor created with {len(self._graph.nodes)} nodes")
+        logger.debug(
+            f"ControlPlaneController created with {len(self._graph.nodes)} nodes"
+        )
 
     def get_resource_allocation_summary(self) -> dict[str, Any]:
         """Expose scheduler resource summaries for debugging and inspection."""
@@ -494,7 +496,7 @@ class ControllerActor:
                 self.spmd_manager
             )  # Set SPMDManager on scheduler
 
-            self._heartbeat_manager = HeartbeatManager(
+            self._heartbeat_manager = CoordinatorHeartbeatMonitor(
                 config=self._heartbeat_config,
                 on_all_ready=self._on_all_coordinators_ready,
                 on_all_topology_ready=self._on_all_topology_ready,
@@ -519,7 +521,7 @@ class ControllerActor:
                     self,
                     repository_dir=self._checkpoint_config.repository_dir,
                     interval_steps=self._checkpoint_config.interval_steps,
-                    snapshot_timeout_s=self._checkpoint_config.snapshot_timeout_s,
+                    checkpoint_timeout_s=self._checkpoint_config.checkpoint_timeout_s,
                     inactivity_timeout_s=self._checkpoint_config.inactivity_timeout_s,
                     retention_policy=self._checkpoint_config.retention_policy,
                     retention_domains=self._checkpoint_config.retention_domains,
@@ -532,7 +534,7 @@ class ControllerActor:
                 if node.spmd_config is not None:
                     node.spmd_config.profiler_config = self._profiler_config
                     node.spmd_config.monitor_config = self._monitor_config
-                    limit = self._async_step_config.node_max_steps.get(
+                    limit = self._async_step_config.spmd_max_steps.get(
                         node_id, self._async_step_config.max_steps
                     )
                     if limit is not None:
@@ -555,7 +557,7 @@ class ControllerActor:
                 monitor.start()
                 if monitor.enabled:
                     monitor.start_sampling(
-                        self._heartbeat_config.heartbeat_interval,
+                        self._heartbeat_config.heartbeat_interval_s,
                         self._sample_health,
                         lambda exc: asyncio.create_task(
                             self._execution_lifecycle.fail(exc, "MONITOR")
@@ -983,7 +985,7 @@ class ControllerActor:
         return self._source_control
 
     async def acquire_source_work(
-        self, epoch: int, segments: Sequence[CompiledSegment]
+        self, epoch: int, segments: Sequence[CompiledWorkSpan]
     ) -> tuple[SourceWorkLease, ...]:
         return await self._require_source_control().acquire_work(epoch, segments)
 
@@ -1113,14 +1115,14 @@ class ControllerActor:
             )
 
     def control_stream_cuts(
-        self, spmd_payload: Mapping[str, SpmdCheckpoint]
+        self, spmd_payload: Mapping[str, SPMDCheckpoint]
     ) -> dict[str, int]:
         if not isinstance(spmd_payload, Mapping):
             raise TypeError("SPMD checkpoint payload must be a mapping")
         if any(
-            not isinstance(value, SpmdCheckpoint) for value in spmd_payload.values()
+            not isinstance(value, SPMDCheckpoint) for value in spmd_payload.values()
         ):
-            raise TypeError("SPMD checkpoint entries must be SpmdCheckpoint values")
+            raise TypeError("SPMD checkpoint entries must be SPMDCheckpoint values")
         return {}
 
     def checkpoint_state(
@@ -1494,7 +1496,7 @@ class ControllerActor:
             coordinators[spmd_id] = coordinator
 
         if deadline is None:
-            deadline = CheckpointDeadline.start(self.snapshot_timeout_s)
+            deadline = CheckpointDeadline.start(self.checkpoint_timeout_s)
 
         done_event = asyncio.Event()
         self._pending_snapshots[checkpoint_id] = {
@@ -1557,10 +1559,10 @@ class ControllerActor:
                 raise
             spmds = dict(zip(coordinators, finalized, strict=True))
             if any(
-                not isinstance(snapshot, SpmdCheckpoint) for snapshot in spmds.values()
+                not isinstance(snapshot, SPMDCheckpoint) for snapshot in spmds.values()
             ):
                 raise TypeError(
-                    "Coordinator component capture must return SpmdCheckpoint"
+                    "Coordinator component capture must return SPMDCheckpoint"
                 )
             if resolved_cut.position is not None:
                 self._snapshot_publication_context[checkpoint_id] = (
@@ -1595,7 +1597,7 @@ class ControllerActor:
         self,
         spmd_id: str,
         checkpoint_id: str,
-        snapshot: SpmdCheckpoint,
+        snapshot: SPMDCheckpoint,
         permit: CheckpointCommitPermit,
     ) -> None:
         snap_info = self._pending_snapshots.get(checkpoint_id)
@@ -1619,8 +1621,8 @@ class ControllerActor:
                 checkpoint_id,
             )
             return
-        if not isinstance(snapshot, SpmdCheckpoint):
-            raise TypeError("Coordinator snapshot metadata must be SpmdCheckpoint")
+        if not isinstance(snapshot, SPMDCheckpoint):
+            raise TypeError("Coordinator snapshot metadata must be SPMDCheckpoint")
         snap_info["reported"].add(spmd_id)
         snap_info["metadata"][spmd_id] = snapshot
         snap_info["received"] += 1
@@ -1774,9 +1776,9 @@ class ControllerActor:
                 )
         if self.heartbeat_manager is not None:
             restore_timeout = (
-                self._checkpoint_config.snapshot_timeout_s
+                self._checkpoint_config.checkpoint_timeout_s
                 if self._checkpoint_config is not None
-                else self.snapshot_timeout_s
+                else self.checkpoint_timeout_s
             )
             ready = await self.heartbeat_manager.wait_until_all_coordinators_ready(
                 timeout=restore_timeout
@@ -1848,9 +1850,9 @@ class ControllerActor:
     async def acquire_checkpoint_lease(
         self,
         spmd_id: str,
-        checkpoint_object: CheckpointObjectRef,
+        checkpoint_object: CheckpointArtifactRef,
         lease_holder_id: str,
-        ttl_seconds: float,
+        ttl_s: float,
         request_id: str,
     ) -> CheckpointHold:
         if self._checkpointer is None:
@@ -1858,22 +1860,20 @@ class ControllerActor:
                 "Checkpoint config was not provided during controller initialization"
             )
         return await self._checkpointer.hold_checkpoint_object(
-            spmd_id, checkpoint_object, lease_holder_id, ttl_seconds, request_id
+            spmd_id, checkpoint_object, lease_holder_id, ttl_s, request_id
         )
 
     async def renew_checkpoint_lease(
         self,
         spmd_id: str,
         lease: CheckpointHold,
-        ttl_seconds: float,
+        ttl_s: float,
     ) -> CheckpointHold:
         if self._checkpointer is None:
             raise RuntimeError(
                 "Checkpoint config was not provided during controller initialization"
             )
-        return await self._checkpointer.renew_checkpoint_hold(
-            spmd_id, lease, ttl_seconds
-        )
+        return await self._checkpointer.renew_checkpoint_hold(spmd_id, lease, ttl_s)
 
     async def release_checkpoint_lease(
         self, spmd_id: str, lease: CheckpointHold
@@ -2271,7 +2271,7 @@ class ControllerActor:
         Phase 1 (Export): Each SPMD starts its local DataPlaneServerEndpoint(s) and
         exports serializable PeerEndpointDescriptors upfront to avoid actor deadlock.
         Phase 2 (Connect): Each SPMD receives peer descriptors and materializes
-        peer DataPlaneCallable links locally inside the sender worker process.
+        peer DataPlaneSender links locally inside the sender worker process.
         """
         all_spmd_ids = self.spmd_manager.get_all_spmd_ids()
         if not all_spmd_ids:
@@ -2486,7 +2486,7 @@ class ControllerActor:
         for errors in spmd_cleanup_errors:
             cleanup_errors.extend(errors)
 
-        if self.scheduler.pg_manager.has_job_pg:
+        if self.scheduler.placement_group_manager.has_job_placement_group:
             try:
                 self.scheduler.release_resources()
             except Exception as error:
@@ -2579,7 +2579,7 @@ class ControllerActor:
                 await self._reclaim_all_spmds()
             except Exception as error:
                 cleanup_errors.append(error)
-        elif self.scheduler.pg_manager.has_job_pg:
+        elif self.scheduler.placement_group_manager.has_job_placement_group:
             try:
                 self.scheduler.release_resources()
             except Exception as error:
@@ -2643,7 +2643,7 @@ class ControllerActor:
         if not self.state_machine.is_running():
             return
         monitor = self._monitor
-        await monitor.evaluate_heartbeats(self._heartbeat_config.heartbeat_timeout)
+        await monitor.evaluate_heartbeats(self._heartbeat_config.heartbeat_timeout_s)
         progress = await self.get_async_step_progress()
         monitor.observe_credit_margins(
             self._flow_control_manager.credit_margins(progress)
@@ -2674,7 +2674,7 @@ class ControllerActor:
     async def get_spmd_telemetry(
         self, spmd_id: str | None = None, *, include_workers: bool = False
     ) -> Any:
-        from fluxway.monitoring.schema import SpmdTelemetryDetail, SpmdTelemetrySummary
+        from fluxway.monitoring.schema import SPMDTelemetryDetail, SPMDTelemetrySummary
 
         if spmd_id is not None:
             if include_workers:
@@ -2687,13 +2687,13 @@ class ControllerActor:
                     return await coordinator.get_telemetry.remote(include_workers=True)
             summary = self._monitor.get_spmd_summary(spmd_id)
             if summary is None:
-                summary = SpmdTelemetrySummary(
+                summary = SPMDTelemetrySummary(
                     spmd_id=spmd_id,
                     timestamp=time.time(),
                     worker_count=0,
                     reporting_workers=0,
                 )
-            return SpmdTelemetryDetail(summary=summary, workers={})
+            return SPMDTelemetryDetail(summary=summary, workers={})
 
         spmd_ids = (
             list(self._spmd_manager.get_all_spmd_ids())
@@ -2753,6 +2753,3 @@ class ControllerActor:
         if state == ControllerState.FAILED:
             raise ExecutionFailedError(self.state_machine.get_failures())
         raise RuntimeError(f"Unexpected terminal state: {state}")
-
-
-Controller = ControllerActor

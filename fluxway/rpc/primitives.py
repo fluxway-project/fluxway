@@ -132,7 +132,7 @@ def capture_payload_metadata(
     """Record producer fences once per CUDA device on the thread that built payloads.
 
     Supports PyTorch CUDA tensors (CUDA stream events), JAX GPU arrays (including
-    JAXViewWrapper), and CuPy GPU arrays.
+    JaxViewWrapper), and CuPy GPU arrays.
     """
     streams: dict[int, Any] = {}
     extra_fences: list[tuple[int, Any]] = []

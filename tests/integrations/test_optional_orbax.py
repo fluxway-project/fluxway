@@ -29,7 +29,7 @@ def test_orbax_dependencies_are_lazy_and_missing_backend_fails_explicitly(
         import fluxway
         from fluxway.control_plane import OrbaxCheckpointComponent as public
         from fluxway.control_plane.checkpointer import OrbaxCheckpointComponent
-        from fluxway.common.types.checkpoint import CheckpointRuntime, CheckpointRuntimeRole
+        from fluxway.common.types.checkpoint import CheckpointRuntimeContext, CheckpointRuntimeRole
 
         assert public is OrbaxCheckpointComponent
         assert not any(name.split(".")[0] in ("orbax", "etils") for name in blocker.attempts)
@@ -39,7 +39,7 @@ def test_orbax_dependencies_are_lazy_and_missing_backend_fails_explicitly(
         assert not blocker.attempts, blocker.attempts
 
         blocker.blocked = (sys.argv[2],)
-        runtime = CheckpointRuntime(CheckpointRuntimeRole.WORKER, sys.argv[1], "train", 0)
+        runtime = CheckpointRuntimeContext(CheckpointRuntimeRole.WORKER, sys.argv[1], "train", 0)
         try:
             asyncio.run(component.open(runtime))
         except ImportError as error:

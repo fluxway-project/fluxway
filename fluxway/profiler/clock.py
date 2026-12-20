@@ -6,9 +6,12 @@ import threading
 import time
 from typing import Any
 
-from fluxway.profiler.errors import ClockSyncUnstable, MissingAxonNativeHlc
+from fluxway.profiler.errors import (
+    ClockSyncUnstable,
+    MissingAxonNativeHybridLogicalClockError,
+)
 from fluxway.profiler.record import TraceCarrier, TraceClockSource, merge_hlc
-from fluxway.rpc.contracts import HlcClockBridge
+from fluxway.rpc.contracts import HybridLogicalClockBridge
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +55,7 @@ class ClockCalibration:
         )
 
 
-class RayFluxwayHlcBridge:
+class RayHybridLogicalClockBridge:
     def receive(self, carrier: TraceCarrier) -> TraceCarrier:
         physical, logical = merge_hlc(time.perf_counter_ns(), 0, carrier)
         return replace(
@@ -67,7 +70,7 @@ class RayFluxwayHlcBridge:
         return self.receive(carrier)
 
 
-class AxonNativeHlcBridge:
+class AxonNativeHybridLogicalClockBridge:
     def receive_result(self, carrier: TraceCarrier, result: Any) -> TraceCarrier:
         physical = getattr(result, "native_hlc_physical_ns", None)
         logical = getattr(result, "native_hlc_logical", None)
@@ -78,7 +81,7 @@ class AxonNativeHlcBridge:
                 physical = getattr(metadata, "native_hlc_physical_ns", physical)
                 logical = getattr(metadata, "native_hlc_logical", logical)
         if physical is None or logical is None or int(physical) <= 0:
-            raise MissingAxonNativeHlc(
+            raise MissingAxonNativeHybridLogicalClockError(
                 result_type=type(result).__qualname__,
                 has_metadata=metadata is not None,
             )
@@ -94,15 +97,15 @@ class AxonNativeHlcBridge:
 
 
 _CLOCK_BRIDGE_LOCK = threading.RLock()
-_CLOCK_BRIDGE_FACTORIES: dict[str, Callable[[], HlcClockBridge]] = {
-    "ray": RayFluxwayHlcBridge,
-    "axon": AxonNativeHlcBridge,
+_CLOCK_BRIDGE_FACTORIES: dict[str, Callable[[], HybridLogicalClockBridge]] = {
+    "ray": RayHybridLogicalClockBridge,
+    "axon": AxonNativeHybridLogicalClockBridge,
 }
 
 
 def register_clock_bridge(
     clock_mode: str,
-    factory: Callable[[], HlcClockBridge],
+    factory: Callable[[], HybridLogicalClockBridge],
 ) -> None:
     """Register an HLC clock bridge factory for a transport clock_mode (OCP)."""
     normalized = clock_mode.strip().lower()
@@ -114,8 +117,8 @@ def register_clock_bridge(
 
 def resolve_clock_bridge(
     clock_mode: str,
-    clock_bridge_factory: Callable[[], HlcClockBridge] | None = None,
-) -> HlcClockBridge:
+    clock_bridge_factory: Callable[[], HybridLogicalClockBridge] | None = None,
+) -> HybridLogicalClockBridge:
     """Resolve the HLC clock bridge from an explicit factory or registered clock_mode."""
     if clock_bridge_factory is not None:
         return clock_bridge_factory()

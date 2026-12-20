@@ -16,7 +16,7 @@ from fluxway.common.ingestion import (
     WorkerLayoutDescriptor,
 )
 from fluxway.common.ingestion.segment import (
-    CompiledSegment,
+    CompiledWorkSpan,
     SourceWorkAssignment,
     SourceWorkKey,
     _count,
@@ -174,7 +174,7 @@ class LogicalWorkEpoch:
 @dataclass(frozen=True, slots=True)
 class PreparedLogicalWorkPublication:
     epoch: LogicalWorkEpoch
-    additions: tuple[tuple[tuple[int, CompiledSegment], SourceWorkItem], ...]
+    additions: tuple[tuple[tuple[int, CompiledWorkSpan], SourceWorkItem], ...]
     generation: int
     descriptor_bytes: int
 
@@ -184,8 +184,8 @@ class LogicalWorkLedger:
         _count(max_in_flight_steps, "max_in_flight_steps", positive=True)
         self._max_in_flight_steps = max_in_flight_steps
         self._epochs: dict[int, LogicalWorkEpoch] = {}
-        self._bindings: dict[tuple[int, CompiledSegment], SourceWorkItem] = {}
-        self._leased: set[tuple[int, CompiledSegment]] = set()
+        self._bindings: dict[tuple[int, CompiledWorkSpan], SourceWorkItem] = {}
+        self._leased: set[tuple[int, CompiledWorkSpan]] = set()
         self._descriptor_bytes: dict[int, int] = {}
         self._leases: dict[str, SourceWorkLease] = {}
         self._acknowledged: dict[str, SourceWorkAcknowledgement] = {}
@@ -237,8 +237,8 @@ class LogicalWorkLedger:
         if descriptor_bytes is None:
             descriptor_bytes = sum(len(value.encode().encoded) for value in values)
         assignments = {value.key: value for value in epoch.assignments}
-        coverage: dict[SourceWorkKey, list[CompiledSegment]] = defaultdict(list)
-        additions: dict[tuple[int, CompiledSegment], SourceWorkItem] = {}
+        coverage: dict[SourceWorkKey, list[CompiledWorkSpan]] = defaultdict(list)
+        additions: dict[tuple[int, CompiledWorkSpan], SourceWorkItem] = {}
         for binding in values:
             for segment in binding.segments:
                 key = SourceWorkKey(epoch.epoch, segment.step, segment.assignment_id)
@@ -368,25 +368,29 @@ class LogicalWorkLedger:
             self._apply_publication(prepared)
 
     async def acquire(
-        self, epoch: int, segments: Sequence[CompiledSegment]
+        self, epoch: int, segments: Sequence[CompiledWorkSpan]
     ) -> tuple[SourceWorkLease, ...]:
         return await self._acquire(epoch, segments, available_prefix=False)
 
     async def acquire_available(
-        self, epoch: int, segments: Sequence[CompiledSegment]
+        self, epoch: int, segments: Sequence[CompiledWorkSpan]
     ) -> tuple[SourceWorkLease, ...]:
         return await self._acquire(epoch, segments, available_prefix=True)
 
     async def _acquire(
-        self, epoch: int, segments: Sequence[CompiledSegment], *, available_prefix: bool
+        self,
+        epoch: int,
+        segments: Sequence[CompiledWorkSpan],
+        *,
+        available_prefix: bool,
     ) -> tuple[SourceWorkLease, ...]:
         _count(epoch, "source acquisition epoch")
         values = tuple(segments)
         if not values or any(
-            not isinstance(value, CompiledSegment) for value in values
+            not isinstance(value, CompiledWorkSpan) for value in values
         ):
             raise TypeError(
-                "source acquisition requires nonempty CompiledSegment values"
+                "source acquisition requires nonempty CompiledWorkSpan values"
             )
         identities = tuple((epoch, value) for value in values)
         if len(set(identities)) != len(identities):

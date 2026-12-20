@@ -13,7 +13,7 @@ from fluxway.common.graph.credit import (
 )
 
 
-class _StepBarrier:
+class _GlobalStrictSyncStepGate:
     """One last-op acknowledgement per SPMD, one first-op window per step.
 
     Coordinator completion counts already cover all ranks. Local phase gates order
@@ -67,7 +67,7 @@ class FlowControlManager:
         resolved_config = config or AsyncStepConfig()
         if compiled.execution_mode is GraphExecutionMode.STRICT_SYNC:
             limits = {
-                view.spmd_id: resolved_config.node_max_steps.get(
+                view.spmd_id: resolved_config.spmd_max_steps.get(
                     view.spmd_id, resolved_config.max_steps
                 )
                 for view in compiled.spmds
@@ -79,7 +79,7 @@ class FlowControlManager:
                     f"step-barrier deadlock, got {limits!r}."
                 )
         self._barrier = (
-            _StepBarrier(compiled)
+            _GlobalStrictSyncStepGate(compiled)
             if compiled.execution_mode is GraphExecutionMode.STRICT_SYNC
             else None
         )

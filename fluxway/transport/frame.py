@@ -322,9 +322,9 @@ class TransportFrameHeader:
                     raise ValueError(
                         f"tensor transfer entry {entry_index} requires a tensor entry kind."
                     )
-                if coherence_action is not CoherenceAction.BUS_RD:
+                if coherence_action is not CoherenceAction.READ_REQUEST:
                     raise ValueError(
-                        f"tensor transfer entry {entry_index} requires BUS_RD, "
+                        f"tensor transfer entry {entry_index} requires READ_REQUEST, "
                         f"got {coherence_action.name}."
                     )
             if frame_flag is FrameFlag.ORDERING_COMPLETION:
@@ -678,14 +678,14 @@ class TransportFrameBuilder:
     def __init__(
         self,
         step: int,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         sender_rank: int,
         sender_world_size: int,
         flags: FrameFlag = FrameFlag.TENSOR_TRANSFER,
         capacity: FrameTableCapacity | None = None,
     ):
         self._step = _as_i32(step, "step")
-        self._sender_spmd_code = _as_i32(sender_spmd_code, "sender_spmd_code")
+        self._sender_spmd_code = _as_i32(sender_spmd_index, "sender_spmd_index")
         self._sender_rank = _as_i32(sender_rank, "sender_rank")
         self._sender_world_size = _as_i32(sender_world_size, "sender_world_size")
         if self._sender_world_size <= 0 or self._sender_rank >= self._sender_world_size:
@@ -746,7 +746,7 @@ class TransportFrameBuilder:
         tensor_kind: TensorEntryKind,
         expected_count: int,
         coherence_epoch: int,
-        coherence_action: CoherenceAction = CoherenceAction.BUS_RD,
+        coherence_action: CoherenceAction = CoherenceAction.READ_REQUEST,
         compact_params: list[int] | tuple[int, ...] | None = None,
         global_shape: tuple[int, ...] | None = None,
     ) -> int:

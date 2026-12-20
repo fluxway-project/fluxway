@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from ray import cloudpickle
 
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.control_plane.scheduler import Scheduler
+from fluxway.control_plane.scheduler import ClusterPlacementScheduler
 from fluxway.placement import (
     AFFINITY_FIRST,
     ClusterNode,
@@ -128,10 +128,12 @@ def test_affinity_resolve_attest_and_snapshot_ignore_runtime_node_mutation(
     monkeypatch,
 ) -> None:
     graph, recipe, snapshot, _, affine = _compiled_affinity_graph()
-    scheduler = Scheduler(
+    scheduler = ClusterPlacementScheduler(
         graph=graph,
         placement_recipe=recipe,
-        placement_runtime=PlacementRuntimeConfig(solve_timeout_s=10, pg_timeout_s=7),
+        placement_runtime=PlacementRuntimeConfig(
+            solve_timeout_s=10, placement_group_timeout_s=7
+        ),
     )
     before = placement_inventory(graph)
 
@@ -152,10 +154,14 @@ def test_affinity_resolve_attest_and_snapshot_ignore_runtime_node_mutation(
 
     monkeypatch.setattr(scheduler, "_capture_snapshot", lambda: snapshot)
 
-    async def create_job_pg(*, plan, snapshot, timeout_s):
+    async def create_job_placement_group(*, plan, snapshot, timeout_s):
         return SimpleNamespace(id="compiled-placement")
 
-    monkeypatch.setattr(scheduler.pg_manager, "create_job_pg", create_job_pg)
+    monkeypatch.setattr(
+        scheduler.placement_group_manager,
+        "create_job_placement_group",
+        create_job_placement_group,
+    )
     asyncio.run(scheduler.allocate_resources())
 
     plan = scheduler.resolved_plan

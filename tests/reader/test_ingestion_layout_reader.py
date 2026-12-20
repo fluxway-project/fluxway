@@ -9,15 +9,15 @@ import pytest
 from fluxway.common.core.metadata import pack_metadata, unpack_metadata
 
 from fluxway.common.ingestion import (
-    CompiledSegment,
+    CompiledWorkSpan,
     EncodedWorkerLayoutDescriptor,
     IngestionLayoutActivation,
     WorkerLayoutDescriptor,
 )
 from fluxway.reader.ingestion_layout import (
     IngestionLayoutSession,
-    IngestionReadSession,
-    SegmentReadChunk,
+    IngestionSpanReader,
+    SpanReadChunk,
     read_ingestion_layout,
 )
 
@@ -26,7 +26,7 @@ def encoded_descriptor(
     segments, *, expected_cardinality: int
 ) -> EncodedWorkerLayoutDescriptor:
     compiled_segments = tuple(
-        CompiledSegment(worker_id="worker-0", **item) for item in segments
+        CompiledWorkSpan(worker_id="worker-0", **item) for item in segments
     )
     return WorkerLayoutDescriptor(
         source_identity="source",
@@ -66,7 +66,7 @@ class RecordingReader:
 
     def read(self, request, *, batch_size):
         self.requests.append((request, batch_size))
-        yield SegmentReadChunk(
+        yield SpanReadChunk(
             f"{request.storage_locator}:{request.logical_start}:{request.logical_end}",
             request.cardinality,
             11,
@@ -79,7 +79,7 @@ class RecordingReader:
 
 def test_layout_reader_coalesces_adjacent_spans_and_reports_counters() -> None:
     reader = RecordingReader()
-    assert isinstance(reader, IngestionReadSession)
+    assert isinstance(reader, IngestionSpanReader)
     stream = read_ingestion_layout(
         encoded_descriptor(
             [
@@ -131,9 +131,7 @@ def test_layout_reader_rejects_duplicate_canonical_work_before_io() -> None:
 def test_layout_reader_rejects_reader_cardinality_mismatch() -> None:
     class ShortReader:
         def read(self, request, *, batch_size):
-            yield SegmentReadChunk(
-                "short", request.cardinality - 1, 1, object_opened=True
-            )
+            yield SpanReadChunk("short", request.cardinality - 1, 1, object_opened=True)
 
         def close(self) -> None:
             return None
@@ -206,7 +204,7 @@ async def test_ingestion_read_session_keeps_blocking_reads_off_the_event_loop() 
             import time
 
             time.sleep(0.05)
-            yield SegmentReadChunk([1, 2], 2, 8, True)
+            yield SpanReadChunk([1, 2], 2, 8, True)
 
         def close(self) -> None:
             return None
@@ -270,7 +268,7 @@ def test_layout_reader_handles_large_intervals_without_row_expansion() -> None:
 def test_layout_reader_accepts_reused_physical_object_without_open_event() -> None:
     class ReusingReader:
         def read(self, request, *, batch_size):
-            yield SegmentReadChunk("all", request.cardinality, 1, object_opened=False)
+            yield SpanReadChunk("all", request.cardinality, 1, object_opened=False)
 
         def close(self) -> None:
             return None
@@ -291,8 +289,8 @@ def test_layout_reader_accepts_reused_physical_object_without_open_event() -> No
 def test_layout_reader_rejects_multiple_open_events_per_request() -> None:
     class InvalidOpenReader:
         def read(self, request, *, batch_size):
-            yield SegmentReadChunk("first", 1, 1, object_opened=True)
-            yield SegmentReadChunk("second", 1, 1, object_opened=True)
+            yield SpanReadChunk("first", 1, 1, object_opened=True)
+            yield SpanReadChunk("second", 1, 1, object_opened=True)
 
         def close(self) -> None:
             return None
@@ -319,7 +317,7 @@ def test_layout_reader_closes_session_on_exhaustion_and_failure() -> None:
         def read(self, request, *, batch_size):
             if self.fail:
                 raise RuntimeError("read failure")
-            yield SegmentReadChunk("all", request.cardinality, 1, object_opened=True)
+            yield SpanReadChunk("all", request.cardinality, 1, object_opened=True)
 
         def close(self) -> None:
             self.closed += 1

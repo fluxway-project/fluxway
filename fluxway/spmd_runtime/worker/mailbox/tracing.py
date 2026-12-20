@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from fluxway.common.graph.policy import BarrierConfig
+from fluxway.common.graph.policy import InputBarrierConfig
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     FRAME_ENTRY_COUNT,
     FRAME_PAYLOAD_COUNT,
     FRAME_STEP,
@@ -38,7 +38,7 @@ class TracingWorkerMailbox(WorkerMailbox):
         step: int,
         expected_transfers: dict[int, int],
         expected_states: list[str],
-        barrier_config: BarrierConfig | None = None,
+        barrier_config: InputBarrierConfig | None = None,
         expected_orderings: dict[int, int] | None = None,
         transfer_dependencies: dict[int, int] | None = None,
         expected_dependency_decisions: dict[int, int] | None = None,

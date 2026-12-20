@@ -235,9 +235,9 @@ def test_operator_manager_uses_transfer_codes_as_exact_input_streams():
         is plan.spmd(route.spmd_id).transfer(route.transfer.transfer_code)
         for route in (*source_routes, *target_routes)
     )
-    assert source_routes[0].logical_tuuid == 3
-    assert source_routes[1].logical_tuuid == 1
-    assert source_routes[2].logical_tuuid == 1
+    assert source_routes[0].logical_tensor_id == 3
+    assert source_routes[1].logical_tensor_id == 1
+    assert source_routes[2].logical_tensor_id == 1
     assert not hasattr(source_routes[0], "tuuid_map")
     assert not hasattr(source_routes[0], "tuuid_sharding")
 
@@ -298,15 +298,17 @@ def test_spmd_graph_view_carries_canonical_referential_sharding_closure():
         for transfer in dependency.transfers
     )
 
-    logical_tensor = plan.logical_tensor(transfer.logical_tuuid)
-    reference_tuuid = logical_tensor.producer_sharding.routing.tuuid  # type: ignore[union-attr]
+    logical_tensor = plan.logical_tensor(transfer.logical_tensor_id)
+    reference_tuuid = logical_tensor.producer_sharding.routing.logical_tensor_id  # type: ignore[union-attr]
 
     assert transfer.source_sharding.is_referential
     assert reference_tuuid == 2
     assert logical_tensor.producer == OperatorKey("source", "lookup")
     assert logical_tensor.producer_port == "embedding"
     assert logical_tensor.effective_sharding is dynamic
-    assert plan.spmd("target").logical_tensor(transfer.logical_tuuid) is logical_tensor
+    assert (
+        plan.spmd("target").logical_tensor(transfer.logical_tensor_id) is logical_tensor
+    )
     assert plan.spmd("target").logical_tensor(reference_tuuid) is plan.logical_tensor(2)
     assert (
         plan.spmd("target").operator("consume").effective_input_sharding["embedding"]
@@ -368,7 +370,7 @@ def test_assemble_plan_is_exactly_bound_to_one_transfer():
     assert replica_plan.target_layout.spec is _REPLICATED
     assert shard_plan.source_layout.spec is _PARTITIONED
     assert shard_plan.target_layout.spec is _PARTITIONED
-    assert not hasattr(mirror_plan, "tuuid")
+    assert not hasattr(mirror_plan, "logical_tensor_id")
     assert not hasattr(mirror_plan, "predecessor_topology")
 
     shards = {

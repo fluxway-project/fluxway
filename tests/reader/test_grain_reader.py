@@ -21,7 +21,9 @@ from dataclasses import dataclass
 from fluxway.common.graph.decorators import data_type
 from fluxway.common.graph.decorators import spmd_source
 from fluxway.reader.grain_reader import GrainReader, StridedIndexSampler
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import ExecutionDispatcher
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
+    ExecutionLayoutResolver,
+)
 from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.tensor.mesh import DeviceMesh
 
@@ -153,7 +155,7 @@ class TestGrainReaderSharding:
     def test_interleaved_readers_follow_global_batch_order(self):
         ds = MockDataSource(10)
         readers = [_make_reader(ds, rank=rank, world_size=2) for rank in range(2)]
-        dispatcher = ExecutionDispatcher(
+        dispatcher = ExecutionLayoutResolver(
             compile_execution_layout(DeviceMesh(("worker",), (2,)), unit_size=1)
         )
 
@@ -172,7 +174,7 @@ class TestGrainReaderSharding:
     def test_interleaved_units_read_consecutive_logical_shards(self):
         ds = MockDataSource(12)
         readers = [_make_reader(ds, rank=rank, world_size=4) for rank in range(4)]
-        dispatcher = ExecutionDispatcher(
+        dispatcher = ExecutionLayoutResolver(
             compile_execution_layout(DeviceMesh(("worker",), (4,)), unit_size=2)
         )
 
@@ -197,7 +199,7 @@ class TestGrainReaderSharding:
             _make_reader(ds, rank=rank, world_size=4, num_logical_shards=2)
             for rank in range(4)
         ]
-        dispatcher = ExecutionDispatcher(
+        dispatcher = ExecutionLayoutResolver(
             compile_execution_layout(DeviceMesh(("worker",), (4,)), unit_size=2)
         )
 

@@ -12,7 +12,7 @@ from fluxway.common.graph.context import (
 from fluxway.common.graph.policy import ArgumentType, GraphExecutionMode
 from fluxway.common.graph.transfer import UnitRouting
 from fluxway.common.types import Graph
-from fluxway.control_plane.graph.builder import Builder
+from fluxway.control_plane.graph.builder import GraphBuilder
 
 
 class OpHandle:
@@ -59,7 +59,7 @@ class NodeProxy:
     Proxy object representing an SPMD node in the functional graph API.
 
     Any attribute access on this proxy returns a callable that, when invoked
-    with OpHandles, registers a dependency edge in the underlying Graph Builder.
+    with OpHandles, registers a dependency edge in the underlying Graph GraphBuilder.
     """
 
     def __init__(self, node_id: str, graph: FunctionalGraph):
@@ -203,7 +203,7 @@ class FunctionalGraph:
     """
 
     def __init__(self, name: str = "functional_graph"):
-        self._builder = Builder()
+        self._builder = GraphBuilder()
         self.name = name
         self._tokens: list[Token] = []
 

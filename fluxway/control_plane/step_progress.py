@@ -5,7 +5,7 @@ import threading
 from fluxway.common.types import AsyncStepConfig, Graph, SPMDOpStep
 
 
-class AsyncStepManager:
+class StepProgressTracker:
     def __init__(self, graph: Graph, config: AsyncStepConfig | None = None):
         self._graph = graph
         self._config = config or AsyncStepConfig()
@@ -45,10 +45,10 @@ class AsyncStepManager:
         with self._lock:
             global_max_steps = self._config.max_steps
             for node_id, node in self._graph.nodes.items():
-                node_max_steps = node.spmd_config.max_steps
-                if node_max_steps is None:
-                    node_max_steps = global_max_steps
-                if node_max_steps is None:
+                spmd_max_steps = node.spmd_config.max_steps
+                if spmd_max_steps is None:
+                    spmd_max_steps = global_max_steps
+                if spmd_max_steps is None:
                     return False
                 spmd_progress = self._spmd_steps.get(node_id)
                 if spmd_progress is None:
@@ -56,7 +56,7 @@ class AsyncStepManager:
                 for op_name in self._operator_ids_by_spmd[node_id]:
                     if (
                         spmd_progress.completed_step_count.get(op_name, 0)
-                        < node_max_steps
+                        < spmd_max_steps
                     ):
                         return False
             return True

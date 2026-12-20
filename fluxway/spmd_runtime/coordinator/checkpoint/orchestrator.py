@@ -17,7 +17,7 @@ from fluxway.common.types import (
     CoordinatorEvent,
     CoordinatorState,
     WorkerSaveResult,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     TopologySnapshot,
     DrainEvent,
     DrainEventKind,
@@ -30,7 +30,7 @@ from fluxway.spmd_runtime.coordinator.state_machine import CoordinatorStateMachi
 logger = get_logger(__name__)
 
 
-class SnapshotOrchestrator:
+class CoordinatorCheckpointOrchestrator:
     def __init__(
         self,
         spmd_id: str,
@@ -57,7 +57,7 @@ class SnapshotOrchestrator:
         self._pending_permit: CheckpointCommitPermit | None = None
         self._pending_cut: CheckpointCut | None = None
         self._pending_repository_root: str | None = None
-        self._pending_snapshot: SpmdCheckpoint | None = None
+        self._pending_snapshot: SPMDCheckpoint | None = None
         self._published = False
         self._published_has_output = False
         self._rollback_task: asyncio.Task[None] | None = None
@@ -199,7 +199,7 @@ class SnapshotOrchestrator:
             component_records = self._gather_component_records(save_results)
             committed = await self.executor.checkpoint_commit_save(component_records)
             publications = self._canonical_publications(committed)
-            snapshot = SpmdCheckpoint(
+            snapshot = SPMDCheckpoint(
                 source_topology=self._current_topology(),
                 runtime_state=runtime_state,
                 components=publications,
@@ -232,7 +232,7 @@ class SnapshotOrchestrator:
 
     def capture_coordinator_components(
         self, checkpoint_id: str, cut: CheckpointCut
-    ) -> SpmdCheckpoint:
+    ) -> SPMDCheckpoint:
         self._require_assembled_snapshot(checkpoint_id)
         snapshot = self._pending_snapshot
         if snapshot is None:
@@ -366,7 +366,7 @@ class SnapshotOrchestrator:
         self,
         checkpoint_id: str,
         cut: CheckpointCut,
-        snapshot: SpmdCheckpoint,
+        snapshot: SPMDCheckpoint,
         repository_root: str,
         restore_options_by_rank: RestoreOptionsByRank | None = None,
     ) -> None:
@@ -395,7 +395,7 @@ class SnapshotOrchestrator:
         self,
         checkpoint_id: str,
         cut: CheckpointCut,
-        snapshot: SpmdCheckpoint,
+        snapshot: SPMDCheckpoint,
         repository_root: str,
         restore_options_by_rank: RestoreOptionsByRank | None = None,
     ) -> None:

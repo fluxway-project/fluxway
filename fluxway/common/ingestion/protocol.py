@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar
 
-from fluxway.common.ingestion.segment import CompiledSegment
+from fluxway.common.ingestion.segment import CompiledWorkSpan
 from fluxway.common.core.metadata import metadata_digest, pack_metadata, unpack_metadata
 
 
@@ -162,7 +162,7 @@ class WorkerLayoutDescriptor:
     lineage_digest: str
     layout_digest: str
     worker_id: str
-    segments: tuple[CompiledSegment, ...]
+    segments: tuple[CompiledWorkSpan, ...]
     FIELDS: ClassVar[frozenset[str]] = frozenset(
         {
             "source_identity",
@@ -204,8 +204,8 @@ class WorkerLayoutDescriptor:
         segments = self.segments
         if not isinstance(segments, tuple):
             raise TypeError("worker layout segments must be a tuple")
-        if any(not isinstance(segment, CompiledSegment) for segment in segments):
-            raise TypeError("worker layout requires CompiledSegment values")
+        if any(not isinstance(segment, CompiledWorkSpan) for segment in segments):
+            raise TypeError("worker layout requires CompiledWorkSpan values")
         if any(segment.worker_id != self.worker_id for segment in segments):
             raise ValueError("worker layout segment belongs to another worker")
 
@@ -289,7 +289,7 @@ class WorkerLayoutDescriptor:
                     "ingestion layout segment fields do not match protocol"
                 )
             segments.append(
-                CompiledSegment(worker_id=encoded_descriptor.worker_id, **item)
+                CompiledWorkSpan(worker_id=encoded_descriptor.worker_id, **item)
             )
         descriptor = cls(
             source_identity=decoded["source_identity"],

@@ -102,7 +102,7 @@ test_function.meta = {"key": "default_value"}
             fn = test_module.test_function
             assert fn.meta == {"key": "default_value"}
 
-            # Modify the metadata (simulating Builder modification)
+            # Modify the metadata (simulating GraphBuilder modification)
             fn.meta["key"] = "modified_in_main_process"
             fn.meta["new_key"] = "added_in_main"
             assert fn.meta == {

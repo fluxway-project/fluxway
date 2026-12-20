@@ -199,7 +199,7 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
                     worker.connect_data_plane_peers.remote(
                         "predecessor",
                         predecessor_endpoints,
-                        sender_spmd_code=local_spmd_code,
+                        sender_spmd_index=local_spmd_code,
                         link_configs=predecessor_configs,
                     )
                 )
@@ -209,7 +209,7 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
                     worker.connect_data_plane_peers.remote(
                         "successor",
                         successor_endpoints,
-                        sender_spmd_code=local_spmd_code,
+                        sender_spmd_index=local_spmd_code,
                         link_configs=successor_configs,
                     )
                 )

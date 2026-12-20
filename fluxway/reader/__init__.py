@@ -15,9 +15,9 @@ from .ingestion_layout import (
     IngestionReadMetrics,
     IngestionLayoutSession,
     IngestionReadStream,
-    IngestionReadSession,
-    ScheduledSegmentRead,
-    SegmentReadChunk,
+    IngestionSpanReader,
+    ScheduledSpanRead,
+    SpanReadChunk,
     read_ingestion_layout,
 )
 
@@ -27,9 +27,9 @@ __all__ = [
     "IngestionReadMetrics",
     "IngestionLayoutSession",
     "IngestionReadStream",
-    "IngestionReadSession",
-    "ScheduledSegmentRead",
-    "SegmentReadChunk",
+    "IngestionSpanReader",
+    "ScheduledSpanRead",
+    "SpanReadChunk",
     "StridedIndexSampler",
     "read_ingestion_layout",
 ]

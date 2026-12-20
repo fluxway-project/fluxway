@@ -22,7 +22,7 @@ from fluxway import (
 from fluxway.checkpoint import RestoreSession, SaveSession
 from fluxway.common.tensor.components import (
     dense_path_strides,
-    fill_nested_dense_inv_with_pad,
+    fill_nested_dense_inverse_index_with_pad,
 )
 from fluxway.control_plane.checkpointer import OrbaxCheckpointComponent
 from .data_types import DPFeatures
@@ -205,7 +205,7 @@ def _dense_inverse_for_sparse_group(
 
     out = np.empty((batch_size, *widths), dtype=np.int64)
     splits = tuple(_host_array(s, dtype=np.int64) for s in inv_tt.nested_splits)
-    fill_nested_dense_inv_with_pad(
+    fill_nested_dense_inverse_index_with_pad(
         _host_array(inv_tt.flat_values, dtype=np.int64),
         splits,
         dense_path_strides(widths),

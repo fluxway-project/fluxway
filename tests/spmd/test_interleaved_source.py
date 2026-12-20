@@ -21,7 +21,7 @@ from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import DrainBoundary, SPMDConfig
 from fluxway.common.ingestion import (
-    CompiledSegment,
+    CompiledWorkSpan,
     IngestionLayoutActivation,
     WorkerLayoutDescriptor,
     ingestion_worker_id,
@@ -33,10 +33,10 @@ from fluxway.spmd_runtime.worker.data_plane import (
     compile_send_plan,
 )
 from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionResult,
     ExecutionStatus,
-    ExecutionDispatcher,
+    ExecutionLayoutResolver,
 )
 from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
@@ -111,7 +111,7 @@ async def test_worker_activates_layout_on_matching_source_operator_only():
             layout_digest="layout",
             worker_id=worker_id,
             segments=(
-                CompiledSegment(
+                CompiledWorkSpan(
                     0,
                     "assignment",
                     worker_id,
@@ -379,7 +379,7 @@ def _build_interleaved_frames(
                 effective_rank=rank % interleave_unit_size,
             ),
         ),
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         interleave_unit_size=interleave_unit_size,
     )
     build_step_frame_groups(
@@ -509,7 +509,7 @@ def test_interleaved_source_unit_contains_complete_trailing_mesh():
 
 
 def test_interleaved_source_balances_complete_units_across_steps():
-    dispatcher = ExecutionDispatcher(
+    dispatcher = ExecutionLayoutResolver(
         compile_execution_layout(DeviceMesh(("worker",), (6,)), unit_size=2)
     )
 
@@ -540,7 +540,7 @@ async def test_inactive_interleaved_rank_does_not_send():
     worker._completed_step_count = {"loader": 0}
     worker._mailbox = WorkerMailbox()
     worker._op_manager = SimpleNamespace(
-        get_dispatcher=lambda _name: ExecutionDispatcher(
+        get_dispatcher=lambda _name: ExecutionLayoutResolver(
             compile_execution_layout(DeviceMesh(("worker",), (4,)), unit_size=2)
         )
     )

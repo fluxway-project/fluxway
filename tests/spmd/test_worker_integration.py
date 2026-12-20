@@ -17,7 +17,7 @@ from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.rpc import TransportFrameEnvelope
 from fluxway.spmd_runtime.worker.worker import SPMDWorker
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     PayloadRole,
     TensorEntryKind,
     TransportFrameBuilder,
@@ -163,7 +163,7 @@ async def test_worker_receive_transport_frame_dispatches_to_mailbox():
     test_data = np.array([1.0, 2.0])
     builder = TransportFrameBuilder(
         step=0,
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         sender_rank=0,
         sender_world_size=1,
     )
@@ -209,7 +209,7 @@ async def test_worker_receive_bundled_frame_dispatches_all_transfers_to_mailbox(
     second = np.array([3, 4])
     builder = TransportFrameBuilder(
         step=1,
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         sender_rank=0,
         sender_world_size=2,
     )

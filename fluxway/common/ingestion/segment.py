@@ -445,7 +445,7 @@ def assert_strict_interval_partition(
 
 
 @dataclass(frozen=True, slots=True)
-class CompiledSegment:
+class CompiledWorkSpan:
     step: int
     assignment_id: str
     worker_id: str
@@ -504,7 +504,7 @@ class CompiledSegment:
 
 __all__ = [
     "CanonicalWorkInterval",
-    "CompiledSegment",
+    "CompiledWorkSpan",
     "LayoutUnitDescriptor",
     "SourceWorkAssignment",
     "SourceWorkKey",

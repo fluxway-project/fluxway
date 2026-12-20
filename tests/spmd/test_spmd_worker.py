@@ -3,7 +3,7 @@ Tests for the unified completion notification mechanism and SPMD Worker infrastr
 
 Covers:
 - ArrivalBarrier: N-arrival primitive shared across transport and mailbox layers
-- StepBarrier: per-step composite barrier in WorkerMailbox
+- OperatorInputBarrier: per-step composite barrier in WorkerMailbox
 - WorkerMailbox: declared tensor-frame/control arrivals and exact-step readiness
 - Worker integration: mesh, config, data reception
 """
@@ -24,19 +24,22 @@ from fluxway.common.graph import (
     OperatorPort,
     TensorTransfer,
 )
-from fluxway.spmd_runtime.worker.mailbox.mailbox import StepBarrier, WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox.mailbox import (
+    OperatorInputBarrier,
+    WorkerMailbox,
+)
 from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
 from fluxway.spmd_runtime.worker.operator_manager import OperatorManager
 from fluxway.common.graph.config import SPMDConfig
 from fluxway.common.types import DrainBoundary, DrainPhase
-from fluxway.common.graph.policy import ArgumentType, PeriodicBarrierConfig
+from fluxway.common.graph.policy import ArgumentType, PeriodicInputBarrierConfig
 from fluxway.common.graph.context import OperatorInstanceContainer
 from fluxway import OperatorSpec
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.tensor.sharding import ShardingSpec, PartitionSpec
-from fluxway.transport.manifest import PayloadRole
+from fluxway.transport.frame import PayloadRole
 from tests.compiled_graph_fixtures import (
     compile_test_graph,
     single_spmd_config,
@@ -537,13 +540,13 @@ def test_worker_setup_and_start_logs_phase_markers(monkeypatch, capsys):
 
 
 # ===========================================================================
-# StepBarrier
+# OperatorInputBarrier
 # ===========================================================================
 
 
 def test_step_barrier_fires_on_completion():
     """Fires when all tensor shards AND all states have arrived."""
-    b = StepBarrier(
+    b = OperatorInputBarrier(
         "test", 0, expected_transfers={101: 2, 102: 1}, expected_states=["lr"]
     )
     assert not b.is_ready()
@@ -557,7 +560,7 @@ def test_step_barrier_fires_on_completion():
 
 def test_step_barrier_partial_not_ready():
     """Partial arrivals do not fire the barrier."""
-    b = StepBarrier("test", 0, expected_transfers={103: 3}, expected_states=[])
+    b = OperatorInputBarrier("test", 0, expected_transfers={103: 3}, expected_states=[])
     b.transfer_arrived(103)
     b.transfer_arrived(103)
     assert not b.is_ready()
@@ -565,13 +568,13 @@ def test_step_barrier_partial_not_ready():
 
 def test_step_barrier_no_expectations_fires_immediately():
     """Empty expectations → already ready."""
-    b = StepBarrier("test", 0, expected_transfers={}, expected_states=[])
+    b = OperatorInputBarrier("test", 0, expected_transfers={}, expected_states=[])
     assert b.is_ready()
 
 
 def test_step_barrier_unknown_name_ignored():
     """Arrivals for unexpected names are silently ignored."""
-    b = StepBarrier("test", 0, expected_transfers={103: 1}, expected_states=[])
+    b = OperatorInputBarrier("test", 0, expected_transfers={103: 1}, expected_states=[])
     assert b.transfer_arrived(999) is False
     assert not b.is_ready()
     b.transfer_arrived(103)
@@ -580,9 +583,9 @@ def test_step_barrier_unknown_name_ignored():
 
 @pytest.mark.asyncio
 async def test_step_barrier_periodic():
-    """Verify StepBarrier in periodic mode fires for every arrival."""
+    """Verify OperatorInputBarrier in periodic mode fires for every arrival."""
     # Eager op expects 1 shard for 'x'
-    b = StepBarrier(
+    b = OperatorInputBarrier(
         "test", 0, expected_transfers={103: 1}, expected_states=[], periodic=True
     )
 
@@ -597,7 +600,9 @@ async def test_step_barrier_periodic():
 
 @pytest.mark.asyncio
 async def test_step_barrier_async_wait():
-    b = StepBarrier("test", 0, expected_transfers={103: 1}, expected_states=["s"])
+    b = OperatorInputBarrier(
+        "test", 0, expected_transfers={103: 1}, expected_states=["s"]
+    )
 
     async def arrive():
         await asyncio.sleep(0)
@@ -734,7 +739,7 @@ async def test_mailbox_periodic_trigger():
         step=0,
         expected_transfers={301: 1},
         expected_states=[],
-        barrier_config=PeriodicBarrierConfig(n=1),
+        barrier_config=PeriodicInputBarrierConfig(n=1),
     )
 
     # Deposit first shard (sender says step 100)
@@ -819,7 +824,7 @@ async def test_mailbox_periodic_state():
         step=0,
         expected_transfers={},
         expected_states=["s"],
-        barrier_config=PeriodicBarrierConfig(n=1),
+        barrier_config=PeriodicInputBarrierConfig(n=1),
     )
 
     await mb.deposit_control_arguments(
@@ -1145,13 +1150,13 @@ async def test_send_output_uses_compiled_mesh():
             return [asyncio.sleep(0)]
 
     worker.register_spmd_code_map(4, {4: "source"})
-    from fluxway.rpc.transports.ray.plasma import RayActorDataPlane
+    from fluxway.rpc.transports.ray.plasma import RayPlasmaDataPlane
 
-    worker._successor_handlers = {"target": {0: RayActorDataPlane(object(), 4)}}
+    worker._successor_handlers = {"target": {0: RayPlasmaDataPlane(object(), 4)}}
     recorder = RecordingDataPlaneExecutor()
     worker._data_plane_executor = recorder
 
-    from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+    from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
         ExecutionStatus,
         ExecutionResult,
     )

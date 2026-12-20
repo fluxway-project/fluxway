@@ -32,7 +32,7 @@ from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
     OperatorManager,
 )
 from fluxway.transport.communication import TransportRoutingMode
-from fluxway.transport.manifest import ENTRY_EXPECTED_COUNT, ENTRY_ROUTE_CODE
+from fluxway.transport.frame import ENTRY_EXPECTED_COUNT, ENTRY_ROUTE_CODE
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 
@@ -78,7 +78,7 @@ def _compiled_sender_plan(graph, *, source_spmd_id: str, source_op_id: str, rank
         successor_contexts=(
             SuccessorRouteContext(0, dependencies, effective_rank=rank),
         ),
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         interleave_unit_size=None,
     )
 
@@ -447,7 +447,7 @@ def test_sender_plan_uses_append_only_graph_view_generation():
         successor_contexts=(
             SuccessorRouteContext(0, source_view.outgoing, effective_rank=0),
         ),
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         interleave_unit_size=None,
     )
 
@@ -455,7 +455,7 @@ def test_sender_plan_uses_append_only_graph_view_generation():
     assert extended.generation == 1
     assert initial.spmd("source").operator("produce").output_uuids == (1,)
     assert source_view.operator("produce").output_uuids == (1,)
-    assert send_plan.successor_routes[0].tensor_routes[0].logical_tuuid == 1
+    assert send_plan.successor_routes[0].tensor_routes[0].logical_tensor_id == 1
 
 
 def _compile_fanout_plan(
@@ -507,7 +507,7 @@ def _compile_fanout_plan(
                 effective_rank=0,
             ),
         ),
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         interleave_unit_size=None,
     )
     return compiled, source_plan.outgoing
@@ -527,7 +527,7 @@ def test_compile_send_plan_preserves_each_canonical_transfer_route():
     assert [route.dependency_code for route in routes] == [
         dependency.code for dependency in dependencies
     ]
-    assert {route.logical_tuuid for route in routes} == {1}
+    assert {route.logical_tensor_id for route in routes} == {1}
     assert [route.target_op for route in routes] == ["consume_a", "consume_b"]
     assert [route.target_port for route in routes] == ["left", "right"]
     assert [route.output_index for route in routes] == [0, 0]
@@ -548,7 +548,7 @@ def test_coherence_child_slots_are_canonical_bijection():
 
     from fluxway.spmd_runtime.worker.data_plane import _compile_coherence_child_slots
 
-    transfer = SimpleNamespace(logical_tuuid=7)
+    transfer = SimpleNamespace(logical_tensor_id=7)
     contexts = (
         SimpleNamespace(
             spmd_id="target_b",
@@ -636,7 +636,7 @@ def test_sender_batches_multiple_outputs_without_payload_copy():
         successor_contexts=(
             SuccessorRouteContext(0, source_plan.outgoing, effective_rank=0),
         ),
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         interleave_unit_size=None,
     )
     first = np.arange(4, dtype=np.float32)
@@ -706,7 +706,7 @@ def test_sender_separates_content_routed_outputs_with_distinct_values():
         successor_contexts=(
             SuccessorRouteContext(0, source_plan.outgoing, effective_rank=0),
         ),
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         interleave_unit_size=None,
     )
     first = np.array([0, 2], dtype=np.int64)
@@ -833,7 +833,7 @@ def _compile_mirror_send_plan(*, bind_mirror_input: bool = True):
                 effective_rank=0,
             ),
         ),
-        sender_spmd_code=4,
+        sender_spmd_index=4,
         interleave_unit_size=None,
     )
     return compiled, input_transfer_code
@@ -907,7 +907,7 @@ def test_receipt_rank_domain_comes_from_runtime_lineage(
         source_op_id="lookup",
         rank=0,
         successor_contexts=(SuccessorRouteContext(0, outgoing, effective_rank=0),),
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         interleave_unit_size=None,
     )
     route = compiled.successor_routes[0].tensor_routes[0]
@@ -977,7 +977,7 @@ def test_receipt_redirects_values_despite_identical_static_geometry():
         source_op_id="forward",
         rank=0,
         successor_contexts=(SuccessorRouteContext(0, view.outgoing, 0),),
-        sender_spmd_code=2,
+        sender_spmd_index=2,
         interleave_unit_size=None,
     )
     route = plan.successor_routes[0].tensor_routes[0]
@@ -1182,7 +1182,7 @@ def test_sender_separates_mirror_outputs_with_distinct_receipts():
         source_op_id="lookup",
         rank=0,
         successor_contexts=(SuccessorRouteContext(0, outgoing, effective_rank=0),),
-        sender_spmd_code=4,
+        sender_spmd_index=4,
         interleave_unit_size=None,
     )
     shared_origin = ExplicitIndex(np.array([0, 1], dtype=np.int64))

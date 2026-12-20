@@ -1,4 +1,4 @@
-from .builder import Builder
+from .builder import GraphBuilder
 from .functional import FunctionalGraph, NodeProxy, OpHandle
 
-__all__ = ["Builder", "FunctionalGraph", "NodeProxy", "OpHandle"]
+__all__ = ["GraphBuilder", "FunctionalGraph", "NodeProxy", "OpHandle"]

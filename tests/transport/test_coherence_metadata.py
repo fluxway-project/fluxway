@@ -8,7 +8,7 @@ from fluxway.transport.coherence import (
     entry_tensor_kind,
     pack_entry_state_flags,
 )
-from fluxway.transport.manifest import TensorEntryKind
+from fluxway.transport.frame import TensorEntryKind
 
 
 def test_entry_state_flags_round_trip_multilevel_ragged() -> None:
@@ -17,14 +17,14 @@ def test_entry_state_flags_round_trip_multilevel_ragged() -> None:
     flags = pack_entry_state_flags(
         layout_state,
         TensorEntryKind.TENSOR,
-        CoherenceAction.BUS_RD,
+        CoherenceAction.READ_REQUEST,
     )
 
     decoded_layout = entry_layout_state(flags)
     assert decoded_layout == layout_state
     assert ragged_level_count(decoded_layout) == 3
     assert TensorEntryKind(entry_tensor_kind(flags)) is TensorEntryKind.TENSOR
-    assert entry_coherence_action(flags) is CoherenceAction.BUS_RD
+    assert entry_coherence_action(flags) is CoherenceAction.READ_REQUEST
 
 
 def test_entry_state_flags_reject_reserved_bits() -> None:

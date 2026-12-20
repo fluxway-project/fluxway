@@ -88,7 +88,7 @@ class RdtBackendCapabilities:
     """Declarative capability descriptor for one-sided Ray RDT backends (OCP)."""
 
     preserve_host_payloads: bool = True
-    supports_target_placement: bool = False
+    supports_direct_target_buffers: bool = False
     supports_memory_pool: bool = False
     bind_cuda_stream: Callable[[Any], None] | None = None
     register_memory_pool: Callable[[int, Any], None] | None = None
@@ -102,7 +102,7 @@ _RDT_CAPABILITIES_LOCK = threading.RLock()
 _RDT_BACKEND_CAPABILITIES: dict[str, RdtBackendCapabilities] = {
     "NIXL": RdtBackendCapabilities(
         preserve_host_payloads=True,
-        supports_target_placement=True,
+        supports_direct_target_buffers=True,
         supports_memory_pool=True,
         bind_cuda_stream=_bind_nixl_cuda_stream,
         register_memory_pool=_register_nixl_memory_pool,
@@ -111,7 +111,7 @@ _RDT_BACKEND_CAPABILITIES: dict[str, RdtBackendCapabilities] = {
     ),
     "CUDA_IPC": RdtBackendCapabilities(
         preserve_host_payloads=False,
-        supports_target_placement=False,
+        supports_direct_target_buffers=False,
         supports_memory_pool=False,
         validate_runtime=_validate_cuda_ipc_runtime,
     ),

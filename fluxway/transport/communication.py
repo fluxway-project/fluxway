@@ -34,7 +34,7 @@ from fluxway.common.tensor.sharding import (
     chunk_bounds,
 )
 from fluxway.common.tensor.transport_tensor import SymmetryReceipt, TransportTensor
-from fluxway.common.tensor.execution import compile
+from fluxway.common.tensor.jit import jit_compile
 from fluxway.common.tensor.index_descriptor import (
     ContinuousIndex,
     ExplicitIndex,
@@ -46,7 +46,7 @@ from fluxway.common.tensor.components import (
     index_source_to_indices_spec,
     routing_entity_count,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     COMPACT_PARAM_COUNT,
     ENTRY_AUX,
     ENTRY_EXPECTED_COUNT,
@@ -144,7 +144,7 @@ class AggregatedTransportGroup:
 @dataclasses.dataclass(frozen=True, slots=True)
 class TransportFrameTemplateKey:
     target_rank: int
-    sender_spmd_code: int
+    sender_spmd_index: int
     sender_rank: int
     sender_world_size: int
     entries: tuple[tuple[Any, ...], ...]
@@ -272,7 +272,7 @@ def build_transport_frame_batches(
                         )
                     if (
                         kind is not TensorEntryKind.TENSOR
-                        or coherence_action is not CoherenceAction.BUS_RD
+                        or coherence_action is not CoherenceAction.READ_REQUEST
                     ):
                         continue
                     descriptor = TransportDelegationDescriptor(
@@ -296,7 +296,7 @@ def build_transport_frame_batches(
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
-class SrcSideView:
+class SourceSideView:
     """Local indices, replica ownership and static sender counts for one source."""
 
     per_dim_indices: tuple[tuple[int, IndicesSpec], ...]
@@ -307,7 +307,7 @@ class SrcSideView:
     def __post_init__(self) -> None:
         if not self.per_dim_indices:
             raise ValueError(
-                "SrcSideView.per_dim_indices must be non-empty; fully "
+                "SourceSideView.per_dim_indices must be non-empty; fully "
                 "replicated targets should be filtered out before reaching L2."
             )
         seen: set[int] = set()
@@ -335,7 +335,7 @@ class SrcSideView:
         for d, spec in self.per_dim_indices:
             if d == dim:
                 return spec
-        raise KeyError(f"dim {dim} is not routed in this SrcSideView")
+        raise KeyError(f"dim {dim} is not routed in this SourceSideView")
 
 
 def _replica_positions(layout: PhysicalLayout) -> tuple[int, ...]:
@@ -609,7 +609,7 @@ def derive_src_side_view(
     dst_global_shape: tuple[int | None, ...],
     *,
     requires_reply: bool = False,
-) -> SrcSideView:
+) -> SourceSideView:
     """Resolve the source geometry for the routed target dimensions."""
     if target is None or not target.partitions:
         raise ValueError(
@@ -636,7 +636,7 @@ def derive_src_side_view(
         and not target.is_content_addressable
     ):
         coverage = _static_coverage(src_spec, target, extents, requires_reply)
-    return SrcSideView(
+    return SourceSideView(
         per_dim_indices=tuple(per_dim),
         is_sender_active=_is_owner_on_replicated_axes(src_spec, src_local_rank),
         expected_senders_per_dst=coverage.counts if coverage else None,
@@ -686,14 +686,14 @@ class BaseDataDistributor:
         # {target_rank: [AggregatedTransportGroup]}
         self._dest_agg: dict[int, list[AggregatedTransportGroup]] = defaultdict(list)
         self._meta_sort_indices = None
-        self._current_src_view: SrcSideView | None = None
+        self._current_src_view: SourceSideView | None = None
         self._current_plan_manifest: (
             StaticTargets | UniformFanIn | ReceiptTargets | None
         ) = None
 
     @property
-    def last_src_view(self) -> SrcSideView | None:
-        """Return the SrcSideView of the most recent ``plan_and_shard`` call.
+    def last_src_view(self) -> SourceSideView | None:
+        """Return the SourceSideView of the most recent ``plan_and_shard`` call.
 
         ``None`` until the first plan has been built. After ``distribute``
         clears internal state the view is retained until the next plan
@@ -1115,7 +1115,7 @@ class BaseDataDistributor:
                 yield direct_group((identity,))
                 return
 
-        src_view: SrcSideView | None = None
+        src_view: SourceSideView | None = None
         if not uses_receipt_routing:
             src_view = derive_src_side_view(
                 src_spec=source,
@@ -1235,7 +1235,7 @@ class BaseDataDistributor:
                 offsets_per_payload,
                 send_counts,
                 send_offsets,
-                dest_devices,
+                target_devices,
                 replication_factor,
                 sort_indices,
                 invalid_destination_count,
@@ -1279,7 +1279,7 @@ class BaseDataDistributor:
                 offsets_per_payload,
                 send_counts,
                 send_offsets,
-                dest_devices,
+                target_devices,
                 replication_factor,
                 sort_indices,
                 invalid_destination_count,
@@ -1603,7 +1603,7 @@ class AsyncDataDistributor(BaseDataDistributor):
         self,
         *,
         step: int,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         sender_world_size: int,
         sender_rank: int,
         template_cache: TransportFrameTemplateCache | None = None,
@@ -1614,7 +1614,7 @@ class AsyncDataDistributor(BaseDataDistributor):
                 target_id=target_id,
                 groups=groups,
                 step=step,
-                sender_spmd_code=sender_spmd_code,
+                sender_spmd_index=sender_spmd_index,
                 sender_rank=sender_rank,
                 sender_world_size=sender_world_size,
                 template_cache=template_cache,
@@ -1665,7 +1665,7 @@ class AsyncDataDistributor(BaseDataDistributor):
         transfer_codes: int | list[int] | None = None,
         transfer_code_to_name: dict[int, str] | None = None,
         step: int = 0,
-        sender_spmd_code: int = 0,
+        sender_spmd_index: int = 0,
         sender_rank: int | None = None,
         sender_world_size: int = 1,
         routing_mode: TransportRoutingMode = TransportRoutingMode.ALGEBRAIC,
@@ -1715,7 +1715,7 @@ class AsyncDataDistributor(BaseDataDistributor):
 
         frame_args = self.build_transport_frame_args(
             step=step,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             sender_rank=sender_rank,
             sender_world_size=sender_world_size,
         )
@@ -1735,7 +1735,7 @@ class AsyncDataDistributor(BaseDataDistributor):
         target_id: int,
         groups: list[AggregatedTransportGroup],
         step: int,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         sender_rank: int,
         sender_world_size: int,
         template_cache: TransportFrameTemplateCache | None = None,
@@ -1745,7 +1745,7 @@ class AsyncDataDistributor(BaseDataDistributor):
                 target_id=target_id,
                 groups=groups,
                 step=step,
-                sender_spmd_code=sender_spmd_code,
+                sender_spmd_index=sender_spmd_index,
                 sender_rank=sender_rank,
                 sender_world_size=sender_world_size,
                 template_cache=template_cache,
@@ -1754,7 +1754,7 @@ class AsyncDataDistributor(BaseDataDistributor):
             target_id=target_id,
             groups=groups,
             step=step,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             sender_rank=sender_rank,
             sender_world_size=sender_world_size,
         )
@@ -1765,7 +1765,7 @@ class AsyncDataDistributor(BaseDataDistributor):
         target_id: int,
         groups: list[AggregatedTransportGroup],
         step: int,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         sender_rank: int,
         sender_world_size: int,
     ):
@@ -1775,7 +1775,7 @@ class AsyncDataDistributor(BaseDataDistributor):
         )
         builder = TransportFrameBuilder(
             step=step,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             sender_rank=sender_rank,
             sender_world_size=sender_world_size,
             capacity=_frame_table_capacity_for_entry_plans(entry_plans),
@@ -1805,7 +1805,7 @@ class AsyncDataDistributor(BaseDataDistributor):
         target_id: int,
         groups: list[AggregatedTransportGroup],
         step: int,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         sender_rank: int,
         sender_world_size: int,
         template_cache: TransportFrameTemplateCache,
@@ -1818,7 +1818,7 @@ class AsyncDataDistributor(BaseDataDistributor):
         )
         key = _transport_frame_template_key(
             target_rank=target_id,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             sender_rank=sender_rank,
             sender_world_size=sender_world_size,
             entry_plans=entry_plans,
@@ -1829,7 +1829,7 @@ class AsyncDataDistributor(BaseDataDistributor):
                 target_id=target_id,
                 groups=groups,
                 step=step,
-                sender_spmd_code=sender_spmd_code,
+                sender_spmd_index=sender_spmd_index,
                 sender_rank=sender_rank,
                 sender_world_size=sender_world_size,
             )
@@ -1958,14 +1958,14 @@ def _iter_transport_frame_entry_plans(
 def _transport_frame_template_key(
     *,
     target_rank: int,
-    sender_spmd_code: int,
+    sender_spmd_index: int,
     sender_rank: int,
     sender_world_size: int,
     entry_plans: tuple[TransportFrameEntryPlan, ...],
 ) -> TransportFrameTemplateKey:
     return TransportFrameTemplateKey(
         target_rank=target_rank,
-        sender_spmd_code=sender_spmd_code,
+        sender_spmd_index=sender_spmd_index,
         sender_rank=sender_rank,
         sender_world_size=sender_world_size,
         entries=tuple(
@@ -2103,7 +2103,7 @@ def _frame_table_capacity_for_entry_plans(
 
 def _build_routing_domain(
     target: PhysicalLayout,
-    src_view: SrcSideView,
+    src_view: SourceSideView,
     primary_local_shape: tuple[int | None, ...],
     primary_indices: Any | None,
     bk_static: bool,
@@ -2122,9 +2122,9 @@ def _build_routing_domain(
 
     if tuple(src_view.routed_dims) != tuple(ordered_dims):
         raise ValueError(
-            f"SrcSideView.routed_dims={src_view.routed_dims} does not match "
+            f"SourceSideView.routed_dims={src_view.routed_dims} does not match "
             f"target routed dims {tuple(ordered_dims)}; caller must pass the"
-            f" SrcSideView produced by derive_src_side_view(target=target)."
+            f" SourceSideView produced by derive_src_side_view(target=target)."
         )
 
     primary_dim = target.primary_routing_dim
@@ -2384,7 +2384,7 @@ def _pack_payloads_by_plan(
     )
 
 
-@compile(static_argnums=(2, 3, 5, 6))
+@jit_compile(static_argnums=(2, 3, 5, 6))
 def _jit_plan_and_pack(
     payloads_tuple: tuple[Any, ...],
     nested_length_list: tuple[Any | None, ...],
@@ -2434,14 +2434,14 @@ def _jit_plan_and_pack(
         offsets_per_payload,
         plan.send_counts,
         send_offsets,
-        plan.dest_devices,
+        plan.target_devices,
         plan.replication_factor,
         plan.sort_indices,
         plan.invalid_destination_count,
     )
 
 
-@compile(static_argnums=(3, 4, 5, 6))
+@jit_compile(static_argnums=(3, 4, 5, 6))
 def _jit_destination_assignment_and_pack(
     payloads_tuple: tuple[Any, ...],
     nested_length_list: tuple[Any | None, ...],
@@ -2479,14 +2479,14 @@ def _jit_destination_assignment_and_pack(
         offsets_per_payload,
         plan.send_counts,
         send_offsets,
-        plan.dest_devices,
+        plan.target_devices,
         plan.replication_factor,
         plan.sort_indices,
         plan.invalid_destination_count,
     )
 
 
-@compile(static_argnums=(4, 5))
+@jit_compile(static_argnums=(4, 5))
 def _jit_pack_destination_plan(
     payloads_tuple: tuple[Any, ...],
     nested_length_list: tuple[Any | None, ...],
@@ -2534,7 +2534,7 @@ def _destination_assignment_and_pack(
             offsets_per_payload,
             plan.send_counts,
             send_offsets,
-            plan.dest_devices,
+            plan.target_devices,
             plan.replication_factor,
             plan.sort_indices,
             plan.invalid_destination_count,

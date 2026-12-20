@@ -8,7 +8,7 @@ from fluxway.common.coherence import (
 from fluxway.common.coherence.payload_lifetime import (
     PayloadHandle,
     PayloadLifetime,
-    ReceiverAcceptanceReceipt,
+    ReceiverAcceptanceAck,
 )
 
 
@@ -22,7 +22,7 @@ class _Recycler:
 
 
 def _receipt(publication_id: int, child_slot: int, context: int, rank: int, seq: int):
-    return ReceiverAcceptanceReceipt(
+    return ReceiverAcceptanceAck(
         publication_id,
         CoherenceInstance(CoherenceSubject(1, 0, 1), 0),
         child_slot,

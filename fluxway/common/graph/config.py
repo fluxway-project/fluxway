@@ -203,13 +203,15 @@ class TensorProxy(FluxwayBaseSchema):
     operator functions.
     """
 
-    tuuid: int
+    logical_tensor_id: int
     name: str | None = None  # Original name for debugging
     shape: tuple[int, ...] | None = None
     dtype: str | None = None
 
     def __repr__(self):
-        return f"TensorProxy(tuuid={self.tuuid}, name={self.name})"
+        return (
+            f"TensorProxy(logical_tensor_id={self.logical_tensor_id}, name={self.name})"
+        )
 
 
 class NodeType(StrEnum):
@@ -340,7 +342,7 @@ class SPMDConfig(FluxwayBaseSchema):
         ge=0,
         strict=True,
         description=(
-            "Minimum payload byte size for RayActorDataPlane to spill arrays "
+            "Minimum payload byte size for RayPlasmaDataPlane to spill arrays "
             "into the Ray Plasma Object Store. Set to 0 to disable this path."
         ),
     )
@@ -373,11 +375,11 @@ class SPMDConfig(FluxwayBaseSchema):
 
 
 # =============================================================================
-# Graph Builder Types (Based on graph_example.py)
+# Graph GraphBuilder Types (Based on graph_example.py)
 # =============================================================================
 
 
-class Node(FluxwayBaseSchema):
+class GraphNode(FluxwayBaseSchema):
     """
     Represents a node in the task graph.
 
@@ -399,19 +401,19 @@ class Graph(FluxwayBaseSchema):
     """
     Complete task graph with nodes and edges.
 
-    Built using the Builder class for programmatic construction.
+    Built using the GraphBuilder class for programmatic construction.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     name: str = ""
-    nodes: dict[str, Node] = Field(default_factory=dict)
+    nodes: dict[str, GraphNode] = Field(default_factory=dict)
     compiled_graph: CompiledGraph | None = Field(default=None, frozen=True)
 
     def require_compiled_graph(self) -> CompiledGraph:
         if self.compiled_graph is None:
             raise RuntimeError(
-                "Graph has no compiled graph. Build it with fluxway.Builder before "
+                "Graph has no compiled graph. Build it with fluxway.GraphBuilder before "
                 "starting execution or querying topology."
             )
         return self.compiled_graph

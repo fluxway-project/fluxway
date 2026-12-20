@@ -8,7 +8,7 @@ from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
 from fluxway.common.tensor.sharding import ShardingConfig
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.transport.communication import AsyncDataDistributor
-from fluxway.transport.manifest import ENTRY_EXPECTED_COUNT, FRAME_SENDER_SPMD_CODE
+from fluxway.transport.frame import ENTRY_EXPECTED_COUNT, FRAME_SENDER_SPMD_CODE
 
 jnp = pytest.importorskip("jax.numpy")
 
@@ -44,7 +44,7 @@ def test_scalar_replication_self_delivery_uses_frame_abi():
             send_fn=send_fn,
             transfer_codes=20,
             step=1,
-            sender_spmd_code=9,
+            sender_spmd_index=9,
             sender_rank=rank,
             sender_world_size=mesh.size,
         )

@@ -11,7 +11,7 @@ import time
 from typing import Protocol
 
 from fluxway.common.core.logging import get_logger
-from fluxway.common.runtime.async_utils import consume_task_exception
+from fluxway.common.runtime.periodic_loop import consume_task_exception
 from fluxway.monitoring.schema import (
     LOG_THROTTLE_S,
     MonitorExportError,

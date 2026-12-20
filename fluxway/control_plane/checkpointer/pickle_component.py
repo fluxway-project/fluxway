@@ -20,7 +20,7 @@ from fluxway.control_plane.checkpointer._filesystem_component import (
 )
 
 
-class WorkerLocalCheckpointComponent(FilesystemCheckpointComponent):
+class CloudpickleCheckpointComponent(FilesystemCheckpointComponent):
     def __init__(
         self,
         component_id: str,

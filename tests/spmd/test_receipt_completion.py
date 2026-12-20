@@ -31,7 +31,7 @@ from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
 )
 from fluxway.spmd_runtime.worker.receipt import prepare_frame_batches
 from fluxway.transport import communication
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_EXPECTED_COUNT,
     ENTRY_PAYLOAD_BEGIN,
     FRAME_SENDER_RANK,
@@ -124,7 +124,7 @@ def _plan(graph, group, rank):
         successor_contexts=(
             SuccessorRouteContext(0, view.outgoing, effective_rank=rank),
         ),
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         interleave_unit_size=None,
     )
 

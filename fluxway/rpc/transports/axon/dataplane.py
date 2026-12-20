@@ -9,7 +9,7 @@ from typing import Any
 
 from fluxway.common.runtime.transport import validate_non_negative_int
 from fluxway.rpc.contracts import (
-    DataPlaneCallable,
+    DataPlaneSender,
     DataPlaneServerEndpoint,
     DataPlaneTransportPlugin,
     PayloadDeviceClass,
@@ -22,7 +22,7 @@ from fluxway.rpc.contracts import (
     WorkerTransportContext,
     coerce_payload_device_class,
     extract_transport_options,
-    validate_payload_iov_device_class,
+    validate_payload_segments_device_class,
 )
 from fluxway.rpc.primitives import (
     await_future_pinned,
@@ -44,8 +44,8 @@ from fluxway.rpc.transports.axon.endpoint import AxonServerEndpoint
 from fluxway.rpc.transports.axon.peer_handle import AxonNativePeerHandle
 
 
-class AxonDataPlane(DataPlaneCallable):
-    """Axon-first high-performance DataPlaneCallable with connect-time specialization."""
+class AxonDataPlane(DataPlaneSender):
+    """Axon-first high-performance DataPlaneSender with connect-time specialization."""
 
     __slots__ = (
         "_handle",
@@ -67,7 +67,7 @@ class AxonDataPlane(DataPlaneCallable):
     def from_config(
         cls,
         handle: Any,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         *,
         object_store_threshold_bytes: int | None = None,
         transport_config: TransportConfig | None = None,
@@ -80,12 +80,12 @@ class AxonDataPlane(DataPlaneCallable):
                 f"AxonDataPlane.from_config requires AxonTransportConfig, "
                 f"got {type(transport_config).__name__}."
             )
-        return cls(handle, sender_spmd_code=sender_spmd_code)
+        return cls(handle, sender_spmd_index=sender_spmd_index)
 
-    def __init__(self, handle: Any, sender_spmd_code: int):
+    def __init__(self, handle: Any, sender_spmd_index: int):
         self._handle = handle
         self._sender_spmd_code = validate_non_negative_int(
-            sender_spmd_code, field_name="sender_spmd_code"
+            sender_spmd_index, field_name="sender_spmd_index"
         )
         destination_device_class = getattr(handle, "payload_device_class", None)
         if destination_device_class is None:
@@ -157,7 +157,7 @@ class AxonDataPlane(DataPlaneCallable):
             all_payloads = tuple(
                 payload for frame in wire_frames for payload in frame.payload_segments
             )
-            validate_payload_iov_device_class(
+            validate_payload_segments_device_class(
                 all_payloads,
                 expected_device_class=self._payload_device_class,
             )
@@ -273,7 +273,7 @@ class AxonTransportPlugin(DataPlaneTransportPlugin):
         local_endpoint: DataPlaneServerEndpoint | None,
         peer: PeerEndpointDescriptor,
         *,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         config: TransportConfig,
     ) -> AxonDataPlane:
         if not isinstance(config, AxonTransportConfig):
@@ -285,7 +285,7 @@ class AxonTransportPlugin(DataPlaneTransportPlugin):
                 peer,
                 allow_heterogeneous_host_metadata=config.allow_heterogeneous_host_metadata,
             )
-            return AxonDataPlane(peer_handle, sender_spmd_code=sender_spmd_code)
+            return AxonDataPlane(peer_handle, sender_spmd_index=sender_spmd_index)
         raise TypeError(
             "AxonTransportPlugin.connect_peer requires a started local AxonServerEndpoint "
             f"(worker-local materialization), got {type(local_endpoint).__name__}."

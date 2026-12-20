@@ -105,7 +105,7 @@ class RayRdtServerEndpoint(RayRpcServerEndpoint):
 
 
 class RayRdtDataPlane(RayRpcDataPlane):
-    """Community One-Sided Ray Direct Transport DataPlaneCallable."""
+    """Community One-Sided Ray Direct Transport DataPlaneSender."""
 
     __slots__ = ("_rdt_codec", "preserve_host_payloads")
 
@@ -113,7 +113,7 @@ class RayRdtDataPlane(RayRpcDataPlane):
     def from_config(
         cls,
         handle: Any,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         *,
         object_store_threshold_bytes: int | None = None,
         transport_config: TransportConfig | None = None,
@@ -125,7 +125,7 @@ class RayRdtDataPlane(RayRpcDataPlane):
                     f"got {type(transport_config).__name__}."
                 )
             return cls(
-                handle, sender_spmd_code=sender_spmd_code, config=transport_config
+                handle, sender_spmd_index=sender_spmd_index, config=transport_config
             )
         min_bytes = (
             object_store_threshold_bytes
@@ -134,7 +134,7 @@ class RayRdtDataPlane(RayRpcDataPlane):
         )
         return cls(
             handle,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             config=RayRdtConfig(
                 rdt_backend=DEFAULT_RAY_RDT_BACKEND,
                 min_bytes=min_bytes,
@@ -145,7 +145,7 @@ class RayRdtDataPlane(RayRpcDataPlane):
     def __init__(
         self,
         handle: Any,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         *,
         config: RayRdtConfig | None = None,
     ) -> None:
@@ -154,7 +154,7 @@ class RayRdtDataPlane(RayRpcDataPlane):
             self._rdt_codec.backend
         ).preserve_host_payloads
         super().__init__(
-            handle, sender_spmd_code=sender_spmd_code, codec=self._rdt_codec
+            handle, sender_spmd_index=sender_spmd_index, codec=self._rdt_codec
         )
 
     @property
@@ -206,7 +206,7 @@ class RayRdtTransportPlugin(DataPlaneTransportPlugin):
         local_endpoint: DataPlaneServerEndpoint | None,
         peer: PeerEndpointDescriptor,
         *,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         config: TransportConfig,
     ) -> RayRdtDataPlane:
         del local_endpoint
@@ -216,7 +216,7 @@ class RayRdtTransportPlugin(DataPlaneTransportPlugin):
             )
         link = RayRdtDataPlane(
             peer.control_handle,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             config=config,
         )
         local_backend = link.backend

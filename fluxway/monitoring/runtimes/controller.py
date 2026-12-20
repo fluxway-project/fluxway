@@ -28,8 +28,8 @@ from fluxway.monitoring.schema import (
     LifecycleEventKind,
     LifecycleEventRecord,
     RayClusterStateSnapshot,
-    SpmdTelemetrySummary,
-    SpmdTelemetryDetail,
+    SPMDTelemetrySummary,
+    SPMDTelemetryDetail,
     normalize_enum_str,
 )
 
@@ -43,7 +43,7 @@ _CHECKPOINT_OUTCOME_TO_EVENT_KIND: Mapping[str, LifecycleEventKind] = {
 
 
 class ControllerMonitorRuntime:
-    """Global monitoring hub hosted on ControllerActor (zero worker RPC fan-in)."""
+    """Global monitoring hub hosted on ControlPlaneController (zero worker RPC fan-in)."""
 
     def __init__(
         self,
@@ -54,8 +54,8 @@ class ControllerMonitorRuntime:
         self._config = config
         self._source = "controller"
         self._enabled = config.enabled
-        self._spmd_summaries: dict[str, SpmdTelemetrySummary] = {}
-        self._final_details: dict[str, SpmdTelemetryDetail] = {}
+        self._spmd_summaries: dict[str, SPMDTelemetrySummary] = {}
+        self._final_details: dict[str, SPMDTelemetryDetail] = {}
         self._active: tuple[AnomalyRecord, ...] = ()
         self._state: str | None = None
         self._coordinator_hb_times: dict[str, float] = {}
@@ -152,12 +152,12 @@ class ControllerMonitorRuntime:
     ) -> None:
         self._bus.sample_periodically(interval, sample, fail)
 
-    def retain_detail(self, detail: SpmdTelemetryDetail) -> None:
+    def retain_detail(self, detail: SPMDTelemetryDetail) -> None:
         sid = detail.summary.spmd_id
         self._final_details[sid] = detail
         self._spmd_summaries[sid] = detail.summary
 
-    def final_detail(self, spmd_id: str) -> SpmdTelemetryDetail | None:
+    def final_detail(self, spmd_id: str) -> SPMDTelemetryDetail | None:
         return self._final_details.get(spmd_id)
 
     def register_anomaly_rule(self, rule: AnomalyRule) -> None:
@@ -176,7 +176,7 @@ class ControllerMonitorRuntime:
             return
         self._coordinator_hb_times[spmd_id] = time.time()
         summary = getattr(heartbeat, "monitor_summary", None)
-        if isinstance(summary, SpmdTelemetrySummary):
+        if isinstance(summary, SPMDTelemetrySummary):
             self._spmd_summaries[spmd_id] = summary
         healthy_workers = int(getattr(heartbeat, "healthy_num_workers", 0))
         total_workers = int(getattr(heartbeat, "num_workers", 0))
@@ -365,7 +365,7 @@ class ControllerMonitorRuntime:
             monitor_export_errors=total_errors,
         )
 
-    def get_spmd_summary(self, spmd_id: str) -> SpmdTelemetrySummary | None:
+    def get_spmd_summary(self, spmd_id: str) -> SPMDTelemetrySummary | None:
         return self._spmd_summaries.get(spmd_id)
 
     def get_events(

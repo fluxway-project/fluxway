@@ -13,7 +13,7 @@ from fluxway.common.coherence.types import (
 
 
 @dataclass(frozen=True, slots=True)
-class ReceiverAcceptanceReceipt:
+class ReceiverAcceptanceAck:
     publication_id: int
     instance: CoherenceInstance | None
     child_slot: int
@@ -149,7 +149,7 @@ class PayloadLifetime:
         self._local_leases -= 1
         self._try_release()
 
-    def accept(self, receipt: ReceiverAcceptanceReceipt) -> None:
+    def accept(self, receipt: ReceiverAcceptanceAck) -> None:
         self._ensure_open()
         if receipt.publication_id != self.publication_id:
             raise CoherenceStateTransitionError(
@@ -178,9 +178,9 @@ class PayloadLifetime:
         batch_seq: int,
         child_slot: int,
         instance: CoherenceInstance | None = None,
-    ) -> ReceiverAcceptanceReceipt:
+    ) -> ReceiverAcceptanceAck:
         self._ensure_open()
-        receipt = ReceiverAcceptanceReceipt(
+        receipt = ReceiverAcceptanceAck(
             self.publication_id,
             instance,
             child_slot,

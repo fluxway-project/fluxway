@@ -27,7 +27,7 @@ from fluxway.rpc.contracts import (
     DataPlaneServerEndpoint,
     DataPlaneTransportPlugin,
     PeerEndpointDescriptor,
-    TargetPlacementProvider,
+    TargetBufferReservationProvider,
     TransportConfig,
     TransportFrameEnvelope,
     TransportMetricsObserver,
@@ -132,7 +132,7 @@ _PLASMA_DECODER_ENTRY = ExternalSegmentDecoderEntry(
 async def resolve_ray_object_ref_segments(
     frames: tuple[TransportFrameEnvelope, ...],
     *,
-    placement_provider: TargetPlacementProvider | None = None,
+    placement_provider: TargetBufferReservationProvider | None = None,
 ) -> tuple[TransportFrameEnvelope, ...]:
     """Await Plasma references and resolve registered external segments."""
     return await DEFAULT_EXTERNAL_SEGMENT_RESOLVER.resolve(
@@ -236,8 +236,8 @@ class RayPlasmaCodec:
         del retention_token
 
 
-class RayActorDataPlane(RayRpcDataPlane):
-    """Ray-specific DataPlaneCallable with Plasma Object Store zero-copy spill."""
+class RayPlasmaDataPlane(RayRpcDataPlane):
+    """Ray-specific DataPlaneSender with Plasma Object Store zero-copy spill."""
 
     __slots__ = ("_plasma_codec",)
     preserve_host_payloads = True
@@ -246,34 +246,34 @@ class RayActorDataPlane(RayRpcDataPlane):
     def from_config(
         cls,
         handle: Any,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         *,
         object_store_threshold_bytes: int | None = None,
         transport_config: TransportConfig | None = None,
-    ) -> RayActorDataPlane:
+    ) -> RayPlasmaDataPlane:
         if transport_config is not None:
             if not isinstance(transport_config, RayPlasmaConfig):
                 raise TypeError(
-                    f"RayActorDataPlane.from_config requires RayPlasmaConfig, "
+                    f"RayPlasmaDataPlane.from_config requires RayPlasmaConfig, "
                     f"got {type(transport_config).__name__}."
                 )
             return cls(
                 handle,
-                sender_spmd_code=sender_spmd_code,
+                sender_spmd_index=sender_spmd_index,
                 object_store_threshold_bytes=transport_config.object_store_threshold_bytes,
             )
         if object_store_threshold_bytes is None:
-            return cls(handle, sender_spmd_code=sender_spmd_code)
+            return cls(handle, sender_spmd_index=sender_spmd_index)
         return cls(
             handle,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             object_store_threshold_bytes=object_store_threshold_bytes,
         )
 
     def __init__(
         self,
         handle: Any,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         *,
         object_store_threshold_bytes: int = DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
     ) -> None:
@@ -281,7 +281,7 @@ class RayActorDataPlane(RayRpcDataPlane):
             object_store_threshold_bytes=object_store_threshold_bytes
         )
         super().__init__(
-            handle, sender_spmd_code=sender_spmd_code, codec=self._plasma_codec
+            handle, sender_spmd_index=sender_spmd_index, codec=self._plasma_codec
         )
 
     @property
@@ -299,7 +299,7 @@ class RayActorDataPlane(RayRpcDataPlane):
         )
 
     def __repr__(self) -> str:
-        return f"RayActorDataPlane(handle={self._handle})"
+        return f"RayPlasmaDataPlane(handle={self._handle})"
 
 
 class RayPlasmaTransportPlugin(DataPlaneTransportPlugin):
@@ -341,23 +341,23 @@ class RayPlasmaTransportPlugin(DataPlaneTransportPlugin):
         local_endpoint: DataPlaneServerEndpoint | None,
         peer: PeerEndpointDescriptor,
         *,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         config: TransportConfig,
-    ) -> RayActorDataPlane:
+    ) -> RayPlasmaDataPlane:
         del local_endpoint
         if not isinstance(config, RayPlasmaConfig):
             raise TypeError(
                 f"RayPlasmaTransportPlugin requires RayPlasmaConfig, got {type(config).__name__}."
             )
-        return RayActorDataPlane(
+        return RayPlasmaDataPlane(
             peer.control_handle,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             object_store_threshold_bytes=config.object_store_threshold_bytes,
         )
 
 
 __all__ = [
-    "RayActorDataPlane",
+    "RayPlasmaDataPlane",
     "RayObjectRefSegment",
     "RayPlasmaCodec",
     "RayPlasmaConfig",

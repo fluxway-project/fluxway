@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from fluxway.spmd_runtime.worker.local_plan import (
-    LocalStepNodeKind,
+    LocalStepStageKind,
     LocalStepPlan,
     LocalStepPlanExecutor,
     MappingCallableRegistry,
@@ -71,7 +71,7 @@ def build_micro_pipeline_plan(
             ("bwd0", lane * 2),
         ):
             node_index = len(node_kinds)
-            node_kinds.append(int(LocalStepNodeKind.CALL))
+            node_kinds.append(int(LocalStepStageKind.CALL))
             callable_ids.append(f"m{microstep}:{suffix}")
             lock_keys.append((str(resource_id),) if resource_id >= 0 else ())
             local_deps: list[int] = []

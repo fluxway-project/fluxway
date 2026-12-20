@@ -240,7 +240,7 @@ DATA_PLANE_TENSOR_SPLIT = TraceEventSpec(
 WORKER_RECEIVE_TRANSPORT_FRAME = TraceEventSpec(
     "worker.receive_transport_frame",
     "transport/recv",
-    ("step", "sender_spmd_code", "entry_count", "payload_count"),
+    ("step", "sender_spmd_index", "entry_count", "payload_count"),
     "step",
 )
 WORKER_DEPOSIT_TRANSPORT_FRAME = TraceEventSpec(
@@ -261,7 +261,7 @@ WORKER_ASSEMBLE_TENSOR = TraceEventSpec(
     (
         "op_id",
         "transfer_code",
-        "logical_tuuid",
+        "logical_tensor_id",
         "step",
         "sender_count",
         "shard_count",
@@ -274,7 +274,7 @@ WORKER_ASSEMBLE_FILTER_SHARDS = TraceEventSpec(
     (
         "op_id",
         "transfer_code",
-        "logical_tuuid",
+        "logical_tensor_id",
         "step",
         "sender_count",
         "shard_count",
@@ -284,13 +284,13 @@ WORKER_ASSEMBLE_FILTER_SHARDS = TraceEventSpec(
 WORKER_ASSEMBLE_CAT_VALUES = TraceEventSpec(
     "worker.assemble_tensor.cat_values",
     "tensor/reassemble/detail",
-    ("op_id", "transfer_code", "logical_tuuid", "step", "value_count"),
+    ("op_id", "transfer_code", "logical_tensor_id", "step", "value_count"),
     "step",
 )
 WORKER_ASSEMBLE_MERGE_METADATA = TraceEventSpec(
     "worker.assemble_tensor.merge_metadata",
     "tensor/reassemble/detail",
-    ("op_id", "transfer_code", "logical_tuuid", "step", "shard_count"),
+    ("op_id", "transfer_code", "logical_tensor_id", "step", "shard_count"),
     "step",
 )
 WORKER_ASSEMBLE_SORT = TraceEventSpec(
@@ -299,7 +299,7 @@ WORKER_ASSEMBLE_SORT = TraceEventSpec(
     (
         "op_id",
         "transfer_code",
-        "logical_tuuid",
+        "logical_tensor_id",
         "step",
         "actual_len",
         "capacity",
@@ -312,7 +312,7 @@ WORKER_ASSEMBLE_SCATTER = TraceEventSpec(
     (
         "op_id",
         "transfer_code",
-        "logical_tuuid",
+        "logical_tensor_id",
         "step",
         "logical_len",
         "capacity",
@@ -348,7 +348,7 @@ DATA_PLANE_RECEIVER_BATCH = TraceEventSpec(
 DATA_PLANE_RECEIVER_DEPOSIT = TraceEventSpec(
     "data_plane.receiver_deposit",
     "transport/recv/detail",
-    ("step", "sender_spmd_code", "entry_count", "payload_count"),
+    ("step", "sender_spmd_index", "entry_count", "payload_count"),
     "step",
 )
 LOCAL_STEP_PLAN_EXECUTE = TraceEventSpec(
@@ -736,7 +736,7 @@ WORKER_LOCAL_DELIVERY = TraceEventSpec(
     (
         "op_id",
         "transfer_code",
-        "logical_tuuid",
+        "logical_tensor_id",
         "step",
         "active_consumer_leases",
         "status_id",
@@ -1142,13 +1142,13 @@ class TraceRecorder:
         self,
         *,
         step: int,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         entry_count: int,
         payload_count: int,
     ) -> AbstractAsyncContextManager[None]:
         return self._async_span(
             WORKER_RECEIVE_TRANSPORT_FRAME,
-            payload=(step, sender_spmd_code, entry_count, payload_count),
+            payload=(step, sender_spmd_index, entry_count, payload_count),
         )
 
     def worker_deposit_transport_frame(
@@ -1177,7 +1177,7 @@ class TraceRecorder:
         *,
         op_name: str,
         transfer_code: int,
-        logical_tuuid: int,
+        logical_tensor_id: int,
         step: int,
         sender_count: int,
         shard_count: int,
@@ -1187,7 +1187,7 @@ class TraceRecorder:
             payload=(
                 self.intern(op_name),
                 transfer_code,
-                logical_tuuid,
+                logical_tensor_id,
                 step,
                 sender_count,
                 shard_count,
@@ -1199,7 +1199,7 @@ class TraceRecorder:
         *,
         op_name: str,
         transfer_code: int,
-        logical_tuuid: int,
+        logical_tensor_id: int,
         step: int,
         sender_count: int,
         shard_count: int,
@@ -1209,7 +1209,7 @@ class TraceRecorder:
             payload=(
                 self.intern(op_name),
                 transfer_code,
-                logical_tuuid,
+                logical_tensor_id,
                 step,
                 sender_count,
                 shard_count,
@@ -1222,7 +1222,7 @@ class TraceRecorder:
         spec: TraceEventSpec,
         op_name: str,
         transfer_code: int,
-        logical_tuuid: int,
+        logical_tensor_id: int,
         step: int,
         first_count: int,
         second_count: int = 0,
@@ -1233,7 +1233,7 @@ class TraceRecorder:
             payload = (
                 self.intern(op_name),
                 transfer_code,
-                logical_tuuid,
+                logical_tensor_id,
                 step,
                 first_count,
                 second_count,
@@ -1245,7 +1245,7 @@ class TraceRecorder:
             payload = (
                 self.intern(op_name),
                 transfer_code,
-                logical_tuuid,
+                logical_tensor_id,
                 step,
                 first_count,
             )
@@ -1253,7 +1253,7 @@ class TraceRecorder:
             payload = (
                 self.intern(op_name),
                 transfer_code,
-                logical_tuuid,
+                logical_tensor_id,
                 step,
                 first_count,
                 second_count,
@@ -1275,7 +1275,7 @@ class TraceRecorder:
         *,
         op_name: str,
         transfer_code: int,
-        logical_tuuid: int,
+        logical_tensor_id: int,
         step: int,
         active_consumer_leases: int,
         status: str,
@@ -1285,7 +1285,7 @@ class TraceRecorder:
             payload=(
                 self.intern(op_name),
                 transfer_code,
-                logical_tuuid,
+                logical_tensor_id,
                 step,
                 active_consumer_leases,
                 self.intern(status),
@@ -1590,13 +1590,13 @@ class TraceRecorder:
         self,
         *,
         step: int,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         entry_count: int,
         payload_count: int,
     ) -> AbstractAsyncContextManager[None]:
         return self._async_span(
             DATA_PLANE_RECEIVER_DEPOSIT,
-            payload=(step, sender_spmd_code, entry_count, payload_count),
+            payload=(step, sender_spmd_index, entry_count, payload_count),
         )
 
     def transport_distribute(

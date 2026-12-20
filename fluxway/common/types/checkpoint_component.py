@@ -11,8 +11,8 @@ from fluxway.common.types.checkpoint import (
     CheckpointComponentSpec,
     CheckpointCommitPermit,
     CheckpointHold,
-    CheckpointObjectRef,
-    CheckpointRuntime,
+    CheckpointArtifactRef,
+    CheckpointRuntimeContext,
     CleanupReservation,
     CleanupReservationRequest,
     CommitSaveSession,
@@ -53,15 +53,15 @@ class CheckpointComponentBinding(CheckpointComponent):
 
 class CheckpointComponentLifecycle(ABC):
     @abstractmethod
-    async def open(self, runtime: CheckpointRuntime) -> None: ...
+    async def open(self, runtime: CheckpointRuntimeContext) -> None: ...
 
     @abstractmethod
     async def close(self) -> None: ...
 
 
-class CheckpointComponentFinalize(ABC):
+class CheckpointComponentQuiesce(ABC):
     @abstractmethod
-    async def finalize_save(self, session: SaveSession) -> None: ...
+    async def quiesce_for_save(self, session: SaveSession) -> None: ...
 
 
 class CheckpointComponentSave(ABC):
@@ -105,15 +105,15 @@ class CheckpointObjectLifecycle(ABC):
     @abstractmethod
     async def hold_checkpoint_object(
         self,
-        checkpoint_object: CheckpointObjectRef,
+        checkpoint_object: CheckpointArtifactRef,
         lease_holder_id: str,
-        ttl_seconds: float,
+        ttl_s: float,
         request_id: str,
     ) -> CheckpointHold: ...
 
     @abstractmethod
     async def renew_checkpoint_hold(
-        self, lease: CheckpointHold, ttl_seconds: float
+        self, lease: CheckpointHold, ttl_s: float
     ) -> CheckpointHold: ...
 
     @abstractmethod
@@ -153,7 +153,7 @@ _CAPABILITY_IMPLEMENTATIONS = (
     (
         CheckpointComponentCapability.FINALIZE,
         "finalize",
-        CheckpointComponentFinalize,
+        CheckpointComponentQuiesce,
     ),
     (CheckpointComponentCapability.SAVE, "save", CheckpointComponentSave),
     (CheckpointComponentCapability.RESTORE, "restore", CheckpointComponentRestore),
@@ -174,7 +174,7 @@ _CAPABILITY_IMPLEMENTATIONS = (
 class CheckpointComponentRegistration:
     component: CheckpointComponent
     component_lifecycle: CheckpointComponentLifecycle | None = None
-    finalize: CheckpointComponentFinalize | None = None
+    finalize: CheckpointComponentQuiesce | None = None
     save: CheckpointComponentSave | None = None
     restore: CheckpointComponentRestore | None = None
     object_lifecycle: CheckpointObjectLifecycle | None = None
@@ -253,7 +253,7 @@ class CheckpointComponentRegistry:
             if isinstance(registration.component, CheckpointComponentBinding):
                 registration.component.require_spmd_binding(spmd_id)
 
-    async def open_all(self, runtime: CheckpointRuntime) -> None:
+    async def open_all(self, runtime: CheckpointRuntimeContext) -> None:
         self.validate_spmd_binding(runtime.spmd_id)
         opened: list[CheckpointComponentLifecycle] = []
         try:

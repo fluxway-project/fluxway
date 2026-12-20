@@ -18,7 +18,7 @@ from fluxway.rpc.transports.axon.codec import (
 from fluxway.rpc.transports.axon.config import (
     AxonCompletionMode,
     AxonTransportConfig,
-    RetentionStrategy,
+    AxonBulkRetentionStrategy,
     coerce_axon_completion_mode,
 )
 from fluxway.rpc.transports.axon.dataplane import (
@@ -27,14 +27,14 @@ from fluxway.rpc.transports.axon.dataplane import (
 )
 from fluxway.rpc.transports.axon.endpoint import AxonServerEndpoint
 from fluxway.rpc.transports.axon.memory_policy import (
-    AxonDirectPlacementMemoryPolicy,
+    AxonDirectBufferMemoryPolicy,
 )
 from fluxway.rpc.transports.axon.peer_handle import AxonNativePeerHandle
 
 __all__ = [
     "AxonCompletionMode",
     "AxonDataPlane",
-    "AxonDirectPlacementMemoryPolicy",
+    "AxonDirectBufferMemoryPolicy",
     "AxonNativePeerHandle",
     "AxonServerEndpoint",
     "AxonTransportConfig",
@@ -42,7 +42,7 @@ __all__ = [
     "FLUXWAY_AXON_CONTROL_FN_ID",
     "FLUXWAY_AXON_TRANSPORT_FRAMES_FN_ID",
     "PackedHeterogeneousBatch",
-    "RetentionStrategy",
+    "AxonBulkRetentionStrategy",
     "SLOT_TAG_BULK_TENSOR",
     "SLOT_TAG_HOST_INLINE",
     "coerce_axon_completion_mode",

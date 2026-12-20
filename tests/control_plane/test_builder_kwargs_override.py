@@ -1,5 +1,5 @@
 from fluxway.common.graph.decorators import spmd, operator
-from fluxway.control_plane.graph.builder import Builder
+from fluxway.control_plane.graph.builder import GraphBuilder
 from fluxway import ResourceProfile
 
 
@@ -32,7 +32,7 @@ class _TestSPMDWithSharding:
 
 
 def test_builder_resource_override():
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node(
         "n1",
         _TestSPMD,
@@ -48,7 +48,7 @@ def test_builder_resource_override():
 
 
 def test_builder_resource_partial_override():
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node("n1", _TestSPMD, resource_profile=ResourceProfile(base={"GPU": 1}))
     node = builder._nodes["n1"]
     assert node.resource_profile is not None
@@ -56,7 +56,7 @@ def test_builder_resource_partial_override():
 
 
 def test_builder_runtime_env_override():
-    builder = Builder()
+    builder = GraphBuilder()
     env = {"env_vars": {"CUDA_VISIBLE_DEVICES": "0,1"}}
     builder.add_node("n1", _TestSPMD, runtime_env=env)
     node = builder._nodes["n1"]
@@ -64,7 +64,7 @@ def test_builder_runtime_env_override():
 
 
 def test_builder_reserved_kwargs_not_in_static_args():
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node(
         "n1",
         _TestSPMD,
@@ -80,7 +80,7 @@ def test_builder_reserved_kwargs_not_in_static_args():
 
 
 def test_builder_operator_configs_override_sharding():
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node(
         "n1",
         _TestSPMDWithSharding,
@@ -100,7 +100,7 @@ def test_builder_operator_configs_override_sharding():
 
 
 def test_builder_operator_configs_register_new():
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node(
         "n1",
         _TestSPMDWithSharding,
@@ -116,7 +116,7 @@ def test_builder_operator_configs_register_new():
 
 
 def test_builder_no_resource_override_uses_default():
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node("n1", _TestSPMD)
     node = builder._nodes["n1"]
     assert node.resource_profile is not None

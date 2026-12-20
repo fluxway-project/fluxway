@@ -15,7 +15,7 @@ from fluxway.transport.coherence import (
     entry_layout_state,
     entry_tensor_kind,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_EXPECTED_COUNT,
     ENTRY_GLOBAL_SHAPE_BEGIN,
     ENTRY_GLOBAL_SHAPE_COUNT,
@@ -57,7 +57,7 @@ async def _capture_frame(distributor, **kwargs):
                     (
                         CoherenceInstance(
                             CoherenceSubject(
-                                int(kwargs["sender_spmd_code"]),
+                                int(kwargs["sender_spmd_index"]),
                                 int(kwargs["sender_rank"]),
                                 code,
                             ),
@@ -100,7 +100,7 @@ def test_async_distributor_uses_only_flat_frame_abi():
             target=spec,
             transfer_codes=17,
             step=3,
-            sender_spmd_code=5,
+            sender_spmd_index=5,
             sender_rank=0,
             sender_world_size=mesh.size,
         )
@@ -156,7 +156,7 @@ def test_async_distributor_batch_metadata_is_encoded_in_frame_rows():
             target=spec,
             transfer_codes=[21, 22, 23],
             step=4,
-            sender_spmd_code=2,
+            sender_spmd_index=2,
             sender_rank=0,
             sender_world_size=1,
         )
@@ -230,7 +230,7 @@ def test_late_aggregation_preserves_expected_count_per_transfer(order) -> None:
     expected = {237: 8, 238: 1}
     _target_id, plain_header, plain_payloads = distributor.build_transport_frame_args(
         step=0,
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         sender_rank=0,
         sender_world_size=8,
     )[0]
@@ -241,7 +241,7 @@ def test_late_aggregation_preserves_expected_count_per_transfer(order) -> None:
     _target_id, template_cold_header, template_cold_payloads = (
         distributor.build_transport_frame_args(
             step=0,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=0,
             sender_world_size=8,
             template_cache=template_cache,
@@ -251,7 +251,7 @@ def test_late_aggregation_preserves_expected_count_per_transfer(order) -> None:
     _target_id, template_warm_header, template_warm_payloads = (
         distributor.build_transport_frame_args(
             step=1,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=0,
             sender_world_size=8,
             template_cache=template_cache,
@@ -311,7 +311,7 @@ def test_async_distributor_nested_ragged_preserves_payload_dtype_and_levels():
             target=target_spec,
             transfer_codes=91,
             step=7,
-            sender_spmd_code=3,
+            sender_spmd_index=3,
             sender_rank=0,
             sender_world_size=1,
         )
@@ -355,7 +355,7 @@ def test_transport_frame_static_manifest_emits_only_real_producers():
             target=target_spec,
             transfer_codes=92,
             step=8,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=0,
             sender_world_size=src_mesh.size,
         )
@@ -385,7 +385,7 @@ def test_transport_frame_dynamic_manifest_marks_unrouted_targets_as_routing_miss
             target=target_spec,
             transfer_codes=93,
             step=9,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=0,
             sender_world_size=src_mesh.size,
         )
@@ -428,7 +428,7 @@ def test_dynamic_zero_tensor_is_routing_miss_not_completed_without_tensor():
             target=target_spec,
             transfer_codes=94,
             step=10,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=0,
             sender_world_size=src_mesh.size,
         )
@@ -467,7 +467,7 @@ def test_absent_tensor_planning_preserves_causal_kind(method_name, expected_kind
 
     target_rank, header, payloads = distributor.build_transport_frame_args(
         step=10,
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         sender_rank=0,
         sender_world_size=1,
     )[0]

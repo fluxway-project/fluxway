@@ -33,7 +33,7 @@ from collections.abc import Awaitable, Callable, Mapping
 
 import ray
 
-from fluxway.common.runtime.async_utils import consume_task_exception
+from fluxway.common.runtime.periodic_loop import consume_task_exception
 from fluxway.monitoring.user_api import bind_user_metrics
 from fluxway.monitoring.runtimes.worker import WorkerMonitorRuntime, WorkerSample
 from fluxway.common.tensor.cuda_lease import CudaStreamLeaseReleaser
@@ -65,7 +65,7 @@ from fluxway.common.ingestion import (
     SourceWorkItem,
     SourceWorkLease,
 )
-from fluxway.common.ingestion.segment import CompiledSegment
+from fluxway.common.ingestion.segment import CompiledWorkSpan
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import (
     CheckpointComponentPublication,
@@ -110,10 +110,10 @@ from fluxway.common.tensor.transport_tensor import (
     TransportTensor,
     runtime_allocation_descriptor,
 )
-from fluxway.common.runtime.resource_registry import (
-    ResourceRegistry,
-    set_active_resource_registry,
-    reset_active_resource_registry,
+from fluxway.common.runtime.shared_object_registry import (
+    SharedObjectRegistry,
+    set_active_shared_object_registry,
+    reset_active_shared_object_registry,
 )
 from fluxway.common.graph.logical_partition_binding import LogicalPartitionBinding
 from fluxway.common.ingestion.ledger_client import ControlPlaneClient
@@ -122,7 +122,7 @@ from fluxway.common.graph.schedule_semantics import (
     CompiledPhaseSchedule,
     compile_phase_schedule,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_AUX,
     ENTRY_EXPECTED_COUNT,
     ENTRY_ROUTE_CODE,
@@ -145,7 +145,7 @@ from fluxway.common.core.logging import get_logger
 from fluxway.common.core.tree import tree_flatten, tree_unflatten
 from fluxway.diagnostics import register_system_signal_metadata
 from fluxway.rpc.contracts import (
-    DataPlaneCallable,
+    DataPlaneSender,
     DataPlaneServerEndpoint,
     PeerEndpointDescriptor,
     TransportConfig,
@@ -191,7 +191,7 @@ from fluxway.spmd_runtime.worker.coherence_runtime import (
 from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
 from fluxway.spmd_runtime.worker.assembly import (
     CompiledAssemblePlan,
-    TargetPlacementCoordinator,
+    TargetBufferAssembler,
     assemble_tensor_sync,
     compile_assemble_plan,
 )
@@ -208,7 +208,7 @@ from fluxway.spmd_runtime.worker.local_plan import (
     LocalStepPlanExecutor,
 )
 from fluxway.spmd_runtime.worker.operator_plan import (
-    OperatorLocalNodeRegistry,
+    OperatorLocalStageRegistry,
     compile_operator_plans,
 )
 from fluxway.spmd_runtime.worker.user_callable_executor import (
@@ -227,7 +227,7 @@ from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
     OperatorManager,
     ResolvedDependencyRoute,
 )
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionStatus,
     ExecutionResult,
 )
@@ -276,7 +276,7 @@ def _route_inspection_snapshot(
     return {
         "dependency_code": dependency.code,
         "transfer_code": transfer.transfer_code,
-        "logical_tuuid": transfer.logical_tuuid,
+        "logical_tensor_id": transfer.logical_tensor_id,
         "source": f"{source.spmd_id}.{source.op_id}.{transfer.spec.source.name}",
         "target": f"{target.spmd_id}.{target.op_id}.{transfer.spec.target.name}",
         "peer_spmd_id": route.spmd_id,
@@ -499,7 +499,7 @@ class SPMDWorker:
     _failure: ExecutionFailure | None
     _op_runnable: dict[str, "asyncio.Event"]
     _mailbox: WorkerMailbox
-    _placement_coordinator: TargetPlacementCoordinator | None = None
+    _placement_coordinator: TargetBufferAssembler | None = None
     _drain_cond: "asyncio.Condition"
 
     @property
@@ -540,7 +540,7 @@ class SPMDWorker:
         self.spmd_id = spmd_id or self._graph_view.spmd_id
         register_system_signal_metadata(spmd_id=self.spmd_id, rank=self.rank)
 
-        self._resource_registry = ResourceRegistry()
+        self._resource_registry = SharedObjectRegistry()
 
         self._tensor_device = tensor_device
         self._execution_lifecycle = WorkerExecutionLifecycle()
@@ -693,13 +693,13 @@ class SPMDWorker:
                 "data_plane_batch_flush_us must be non-negative, "
                 f"got {self._data_plane_batch_flush_us}."
             )
-        # Handler storage (Data Plane - wrapped in DataPlaneCallable)
-        # {spmd_id: {rank: DataPlaneCallable}}
-        self._predecessor_handlers: dict[str, dict[int, DataPlaneCallable]] = {}
+        # Handler storage (Data Plane - wrapped in DataPlaneSender)
+        # {spmd_id: {rank: DataPlaneSender}}
+        self._predecessor_handlers: dict[str, dict[int, DataPlaneSender]] = {}
         self._successor_handlers = {}
         self._peer_data_plane_links: dict[
             tuple[str, int, str, TransportConfig | None],
-            asyncio.Future[DataPlaneCallable],
+            asyncio.Future[DataPlaneSender],
         ] = {}
         self._data_plane_endpoints: dict[str, DataPlaneServerEndpoint] = {}
         self._data_plane_endpoint_lock = asyncio.Lock()
@@ -1079,7 +1079,7 @@ class SPMDWorker:
         return leases
 
     async def _acquire_source_work(
-        self, epoch: int, segments: tuple[CompiledSegment, ...]
+        self, epoch: int, segments: tuple[CompiledWorkSpan, ...]
     ) -> tuple[SourceWorkLease, ...]:
         if self._control_plane_handle is None:
             raise RuntimeError(
@@ -1139,7 +1139,7 @@ class SPMDWorker:
                 "num_nodes": num_nodes,
                 "rank0_address": rank0_address,
             }
-            resource_registry_token = set_active_resource_registry(
+            resource_registry_token = set_active_shared_object_registry(
                 self._resource_registry
             )
             try:
@@ -1149,7 +1149,7 @@ class SPMDWorker:
                     **preinstantiate_kwargs,
                 )
             finally:
-                reset_active_resource_registry(resource_registry_token)
+                reset_active_shared_object_registry(resource_registry_token)
             logger.debug(
                 "setup_and_start_preinstantiate_complete spmd_id=%s rank=%s",
                 self.spmd_id,
@@ -1173,7 +1173,7 @@ class SPMDWorker:
                 **manager_kwargs,
             )
             self._mailbox.receipt_sources = self.op_manager.receipt_sources
-            self._placement_coordinator = TargetPlacementCoordinator(
+            self._placement_coordinator = TargetBufferAssembler(
                 worker_rank=self.rank,
                 device_str=self._tensor_device,
                 backend_name=lambda: get_backend().name(),
@@ -1188,7 +1188,7 @@ class SPMDWorker:
             )
             self._mailbox.set_placement_coordinator(self._placement_coordinator)
             self._local_step_plan_cache = compile_operator_plans(self._graph_view)
-            self._local_node_registry = OperatorLocalNodeRegistry(self)
+            self._local_node_registry = OperatorLocalStageRegistry(self)
             logger.debug(
                 "setup_and_start_operator_manager_complete spmd_id=%s rank=%s",
                 self.spmd_id,
@@ -1266,15 +1266,15 @@ class SPMDWorker:
 
     def _coherence_subject(
         self,
-        owner_spmd_code: int,
+        owner_spmd_index: int,
         owner_rank: int,
         transfer_code: int,
     ) -> CoherenceSubject:
         transfer = self._graph_view.transfer(transfer_code)
         return CoherenceSubject(
-            owner_spmd_code=owner_spmd_code,
+            owner_spmd_index=owner_spmd_index,
             owner_rank=owner_rank,
-            logical_tuuid=transfer.logical_tuuid,
+            logical_tensor_id=transfer.logical_tensor_id,
         )
 
     def _coherence_send_plan(self, transfer_code: int) -> CompiledSendPlan:
@@ -1283,7 +1283,7 @@ class SPMDWorker:
         plan = self._operator_send_context(
             dependency.source_operator.key.op_id
         ).compiled_plan
-        if plan.coherence_logical_tuuid(transfer_code) != transfer.logical_tuuid:
+        if plan.coherence_logical_tuuid(transfer_code) != transfer.logical_tensor_id:
             raise CoherenceStateTransitionError(
                 "compiled send plan coherence identity differs from graph logical TUUID."
             )
@@ -1359,7 +1359,7 @@ class SPMDWorker:
         direction: str,
         peer_descriptors_by_spmd: dict[str, dict[int, PeerEndpointDescriptor]],
         *,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         link_configs: dict[str, TransportConfig],
     ) -> None:
         """Phase 2: Connect peer DataPlaneCallables locally inside this worker process."""
@@ -1381,13 +1381,13 @@ class SPMDWorker:
             peer_rank: int,
             desc: PeerEndpointDescriptor,
             link_cfg: TransportConfig | None,
-        ) -> DataPlaneCallable:
+        ) -> DataPlaneSender:
             link_key = (peer_id, peer_rank, desc.transport_type, link_cfg)
             existing_fut = peer_links.get(link_key)
             if existing_fut is not None:
                 return await asyncio.shield(existing_fut)
             loop = asyncio.get_running_loop()
-            fut: asyncio.Future[DataPlaneCallable] = loop.create_future()
+            fut: asyncio.Future[DataPlaneSender] = loop.create_future()
             fut.add_done_callback(consume_task_exception)
             peer_links[link_key] = fut
             try:
@@ -1405,7 +1405,7 @@ class SPMDWorker:
                 connected_link = await DataPlaneRegistry.connect_peer(
                     local_ep,
                     desc,
-                    sender_spmd_code=sender_spmd_code,
+                    sender_spmd_index=sender_spmd_index,
                     config=link_cfg,
                 )
                 monitor = getattr(self, "_monitor", None)
@@ -1459,7 +1459,7 @@ class SPMDWorker:
     # =========================================================================
 
     def register_predecessor_handlers(
-        self, spmd_id: str, handlers: dict[int, DataPlaneCallable]
+        self, spmd_id: str, handlers: dict[int, DataPlaneSender]
     ) -> None:
         """
         Register handlers for a predecessor SPMD.
@@ -1469,7 +1469,7 @@ class SPMDWorker:
 
         Args:
             spmd_id: Predecessor SPMD ID
-            handlers: {rank: DataPlaneCallable}
+            handlers: {rank: DataPlaneSender}
         """
         self._predecessor_handlers[spmd_id] = (
             self._profiler_runtime.wrap_data_plane_handlers(spmd_id, handlers)
@@ -1483,7 +1483,7 @@ class SPMDWorker:
         self._check_topology_ready()
 
     def register_successor_handlers(
-        self, spmd_id: str, handlers: dict[int, DataPlaneCallable]
+        self, spmd_id: str, handlers: dict[int, DataPlaneSender]
     ) -> None:
         """
         Register handlers for a successor SPMD.
@@ -1493,7 +1493,7 @@ class SPMDWorker:
 
         Args:
             spmd_id: Successor SPMD ID
-            handlers: {rank: DataPlaneCallable}
+            handlers: {rank: DataPlaneSender}
         """
         self._successor_handlers[spmd_id] = (
             self._profiler_runtime.wrap_data_plane_handlers(spmd_id, handlers)
@@ -1910,14 +1910,14 @@ class SPMDWorker:
                 f"header must be TransportFrameHeader, got {type(header).__name__}."
             )
         frame = header.to_frame(payload_iovs, on_payload_bytes=on_payload_bytes)
-        sender_spmd_code = int(frame.frame_i32[FRAME_SENDER_SPMD_CODE])
+        sender_spmd_index = int(frame.frame_i32[FRAME_SENDER_SPMD_CODE])
         step = int(frame.frame_i32[FRAME_STEP])
         entry_count = int(frame.frame_i32[FRAME_ENTRY_COUNT])
         try:
-            sender_id = self._spmd_id_by_code[sender_spmd_code]
+            sender_id = self._spmd_id_by_code[sender_spmd_index]
         except KeyError as exc:
             raise ValueError(
-                f"[SPMDWorker] Unknown sender_spmd_code={sender_spmd_code} "
+                f"[SPMDWorker] Unknown sender_spmd_index={sender_spmd_index} "
                 f"spmd_id={self.spmd_id} rank={self.rank}."
             ) from exc
 
@@ -1936,7 +1936,7 @@ class SPMDWorker:
             )
         if frame_flag is FrameFlag.COHERENCE:
             return await self._receive_coherence_frame(
-                sender_spmd_code=sender_spmd_code,
+                sender_spmd_index=sender_spmd_index,
                 frame=frame,
             )
 
@@ -1955,10 +1955,10 @@ class SPMDWorker:
             op_name = self.op_manager.get_transfer_target_op(transfer_code)
             if (
                 tensor_kind in (TensorEntryKind.TENSOR, TensorEntryKind.ROUTING_MISS)
-                and action is CoherenceAction.BUS_RD
+                and action is CoherenceAction.READ_REQUEST
             ):
                 subject = self._coherence_subject(
-                    sender_spmd_code,
+                    sender_spmd_index,
                     sender_rank,
                     transfer_code,
                 )
@@ -1979,7 +1979,7 @@ class SPMDWorker:
                     )
                     if not isinstance(local_read, GrantReady):
                         raise CoherenceStateTransitionError(
-                            "BUS_RD did not produce an immediate local read grant."
+                            "READ_REQUEST did not produce an immediate local read grant."
                         )
                     grant = _InputCoherenceGrant(
                         parent_spmd_id=sender_id,
@@ -2033,13 +2033,13 @@ class SPMDWorker:
         async with (
             profiler_recorder.worker_receive_transport_frame(
                 step=step,
-                sender_spmd_code=sender_spmd_code,
+                sender_spmd_index=sender_spmd_index,
                 entry_count=entry_count,
                 payload_count=len(payload_iovs),
             ),
             profiler_recorder.data_plane_receiver_deposit(
                 step=step,
-                sender_spmd_code=sender_spmd_code,
+                sender_spmd_index=sender_spmd_index,
                 entry_count=entry_count,
                 payload_count=len(payload_iovs),
             ),
@@ -2049,7 +2049,7 @@ class SPMDWorker:
     async def _receive_coherence_frame(
         self,
         *,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         frame: TransportFrame,
     ) -> int:
         sender_rank = int(frame.frame_i32[FRAME_SENDER_RANK])
@@ -2058,11 +2058,11 @@ class SPMDWorker:
             epoch = int(entry[ENTRY_AUX])
             action = entry_coherence_action(int(entry[ENTRY_STATE_FLAGS]))
             incoming_subject = self._coherence_subject(
-                sender_spmd_code,
+                sender_spmd_index,
                 sender_rank,
                 route_code,
             )
-            if action is CoherenceAction.BUS_RD:
+            if action is CoherenceAction.READ_REQUEST:
                 self._coherence_directory.accept_parent_read(
                     incoming_subject,
                     epoch,
@@ -2110,11 +2110,11 @@ class SPMDWorker:
                     data_valid=True,
                 )
                 continue
-            if action is CoherenceAction.RFO:
+            if action is CoherenceAction.WRITE_OWNERSHIP_REQUEST:
                 await self._grant_child_ownership(
                     subject=local_subject,
                     epoch=epoch,
-                    requester_spmd_code=sender_spmd_code,
+                    requester_spmd_code=sender_spmd_index,
                     requester_rank=sender_rank,
                     route_code=route_code,
                 )
@@ -2164,7 +2164,7 @@ class SPMDWorker:
                         for child_slot in self._bitmap_indices(entry.child_share_bitmap)
                         for child in (
                             plan.coherence_child(
-                                subject.logical_tuuid,
+                                subject.logical_tensor_id,
                                 child_slot,
                             ),
                         )
@@ -2180,7 +2180,7 @@ class SPMDWorker:
                         subject=subject,
                         route_code=route_code,
                         epoch=epoch,
-                        parent_spmd_id=self._spmd_id_by_code[subject.owner_spmd_code],
+                        parent_spmd_id=self._spmd_id_by_code[subject.owner_spmd_index],
                         parent_rank=subject.owner_rank,
                     ),
                 )
@@ -2225,7 +2225,9 @@ class SPMDWorker:
                     CoherenceAction.SNOOP_INVALIDATE,
                 )
                 for child_slot in self._bitmap_indices(sibling_bitmap)
-                for child in (plan.coherence_child(subject.logical_tuuid, child_slot),)
+                for child in (
+                    plan.coherence_child(subject.logical_tensor_id, child_slot),
+                )
             )
         )
         if isinstance(grant, GrantPending):
@@ -2280,7 +2282,7 @@ class SPMDWorker:
         epoch: int,
         action: CoherenceAction,
     ) -> None:
-        sender_id = self._spmd_id_by_code[subject.owner_spmd_code]
+        sender_id = self._spmd_id_by_code[subject.owner_spmd_index]
         handlers = self._predecessor_handlers.get(sender_id)
         if handlers is None or subject.owner_rank not in handlers:
             raise ValueError(
@@ -2328,7 +2330,7 @@ class SPMDWorker:
         epoch: int,
         action: CoherenceAction,
     ) -> None:
-        sender_id = self._spmd_id_by_code[subject.owner_spmd_code]
+        sender_id = self._spmd_id_by_code[subject.owner_spmd_index]
         handlers = self._predecessor_handlers.get(sender_id)
         if handlers is None or subject.owner_rank not in handlers:
             raise ValueError(
@@ -2344,14 +2346,14 @@ class SPMDWorker:
 
     async def _send_coherence_frame(
         self,
-        handler: DataPlaneCallable,
+        handler: DataPlaneSender,
         route_codes: tuple[int, ...],
         epoch: int,
         action: CoherenceAction,
     ) -> None:
         header = build_coherence_frame(
             step=epoch,
-            sender_spmd_code=self._require_local_spmd_code(),
+            sender_spmd_index=self._require_local_spmd_code(),
             sender_rank=self.rank,
             sender_world_size=self._world_size,
             epoch=epoch,
@@ -2436,7 +2438,7 @@ class SPMDWorker:
 
     def _ensure_step_declared(self, op_name: str, step: int) -> None:
         """
-        Lazily register a StepBarrier for (op_name, step) on first data arrival.
+        Lazily register a OperatorInputBarrier for (op_name, step) on first data arrival.
 
         Expected counts are read from OperatorManager so the barrier knows
         exactly how many shards/states to wait for before firing.
@@ -2480,7 +2482,7 @@ class SPMDWorker:
 
     def _on_step_ready(self, op_name: str, step: int) -> None:
         """
-        Called by WorkerMailbox when a step's StepBarrier fires.
+        Called by WorkerMailbox when a step's OperatorInputBarrier fires.
 
         Records the ready step and wakes the scheduler asynchronously so mailbox
         deposits can return without waiting on queue insertion.
@@ -2580,7 +2582,7 @@ class SPMDWorker:
             tensor_name=(
                 f"transfer_code={transfer_code},"
                 f"logical_tensor={plan.logical_tensor.name!r},"
-                f"logical_tuuid={plan.logical_tensor.logical_tuuid}"
+                f"logical_tensor_id={plan.logical_tensor.logical_tensor_id}"
             ),
             tensor=tensor,
             exec_step=step,
@@ -2901,7 +2903,7 @@ class SPMDWorker:
             source_op_id=source_operator.key.op_id,
             rank=self.rank,
             successor_contexts=route_contexts,
-            sender_spmd_code=self._local_spmd_code,
+            sender_spmd_index=self._local_spmd_code,
             interleave_unit_size=interleave_unit_size,
         )
         successor_handlers = tuple(
@@ -2943,7 +2945,7 @@ class SPMDWorker:
             )
         handler = LocalWorkerDataPlane(
             self,
-            sender_spmd_code=self._require_local_spmd_code(),
+            sender_spmd_index=self._require_local_spmd_code(),
         )
         return self._profiler_runtime.wrap_data_plane_handlers(
             route_context.spmd_id,
@@ -2979,11 +2981,11 @@ class SPMDWorker:
         await self._run_execution_lane_loop(_EXECUTION_DEFAULT_LANE)
 
     async def _run_execution_lane_loop(self, lane: str) -> None:
-        token = set_active_resource_registry(self._resource_registry)
+        token = set_active_shared_object_registry(self._resource_registry)
         try:
             await self._run_execution_lane_loop_bound(lane)
         finally:
-            reset_active_resource_registry(token)
+            reset_active_shared_object_registry(token)
 
     async def _run_execution_lane_loop_bound(self, lane: str) -> None:
         """
@@ -3232,7 +3234,7 @@ class SPMDWorker:
             except Exception as error:
                 errors.append(error)
         seen_senders: set[int] = set()
-        senders: list[DataPlaneCallable] = []
+        senders: list[DataPlaneSender] = []
         peer_links = getattr(self, "_peer_data_plane_links", None)
         if peer_links is not None:
             peer_links.clear()
@@ -3444,7 +3446,7 @@ class SPMDWorker:
         for successor in send_context.compiled_plan.successor_routes:
             for route in successor.tensor_routes:
                 instance = CoherenceInstance(
-                    CoherenceSubject(local_code, self.rank, route.logical_tuuid),
+                    CoherenceSubject(local_code, self.rank, route.logical_tensor_id),
                     step,
                 )
                 if instance not in instances_seen:
@@ -3789,7 +3791,7 @@ class SPMDWorker:
                 canonical = reservation.canonical
                 parent_request_groups.setdefault(
                     (
-                        canonical.subject.owner_spmd_code,
+                        canonical.subject.owner_spmd_index,
                         canonical.subject.owner_rank,
                         canonical.epoch,
                     ),
@@ -3802,7 +3804,7 @@ class SPMDWorker:
                         group[0].canonical.subject,
                         tuple(item.canonical.route_code for item in group),
                         group[0].canonical.epoch,
-                        CoherenceAction.RFO,
+                        CoherenceAction.WRITE_OWNERSHIP_REQUEST,
                     )
                     for group in parent_request_groups.values()
                 )
@@ -3814,7 +3816,7 @@ class SPMDWorker:
                     canonical.epoch,
                 ):
                     raise CoherenceStateTransitionError(
-                        "RFO completed without per-subject ownership authority."
+                        "WRITE_OWNERSHIP_REQUEST completed without per-subject ownership authority."
                     )
                 reservation.ownership_granted = True
             pending_reservations = tuple(
@@ -3848,7 +3850,7 @@ class SPMDWorker:
             if parent_dispatch_started:
                 self._record_failure(
                     CoherenceStateTransitionError(
-                        "batched RFO failed after remote effects may have occurred."
+                        "batched WRITE_OWNERSHIP_REQUEST failed after remote effects may have occurred."
                     ),
                     phase="COHERENCE_RFO",
                     op_name=op_name,
@@ -4168,7 +4170,7 @@ class SPMDWorker:
         plan = self._operator_send_context(op_name).compiled_plan
         local_code = self._require_local_spmd_code()
         routes = {
-            (route.output_index, route.logical_tuuid): route
+            (route.output_index, route.logical_tensor_id): route
             for context in plan.successor_routes
             for route in context.tensor_routes
         }.values()
@@ -4178,9 +4180,9 @@ class SPMDWorker:
                 flat_results[route.output_index],
                 CoherenceInstance(
                     CoherenceSubject(
-                        owner_spmd_code=local_code,
+                        owner_spmd_index=local_code,
                         owner_rank=self.rank,
-                        logical_tuuid=route.logical_tuuid,
+                        logical_tensor_id=route.logical_tensor_id,
                     ),
                     step,
                 ),
@@ -5212,9 +5214,9 @@ class SPMDWorker:
         async with profiler_recorder.worker_assemble_tensor(
             op_name=op_name,
             transfer_code=transfer_code,
-            logical_tuuid=self._compiled_assemble_plan(
+            logical_tensor_id=self._compiled_assemble_plan(
                 op_name, transfer_code
-            ).transfer.logical_tuuid,
+            ).transfer.logical_tensor_id,
             step=step,
             sender_count=sender_count,
             shard_count=shard_count,
@@ -5241,9 +5243,9 @@ class SPMDWorker:
         with profiler_recorder.worker_assemble_tensor_sync(
             op_name=op_name,
             transfer_code=transfer_code,
-            logical_tuuid=self._compiled_assemble_plan(
+            logical_tensor_id=self._compiled_assemble_plan(
                 op_name, transfer_code
-            ).transfer.logical_tuuid,
+            ).transfer.logical_tensor_id,
             step=step,
             sender_count=sender_count,
             shard_count=shard_count,
@@ -5834,7 +5836,7 @@ class SPMDWorker:
                         async with profiler_recorder.worker_local_delivery(
                             op_name=send_context.compiled_plan.op_name,
                             transfer_code=tensor_route.transfer_code,
-                            logical_tuuid=tensor_route.logical_tuuid,
+                            logical_tensor_id=tensor_route.logical_tensor_id,
                             step=exec_step,
                             active_consumer_leases=active_leases,
                             status=lane_status,

@@ -17,15 +17,18 @@ from fluxway.common.types.checkpoint import (
 )
 from fluxway.common.types.checkpoint_component import (
     CheckpointComponent,
-    CheckpointComponentFinalize,
+    CheckpointComponentQuiesce,
     CheckpointComponentRegistration,
     CheckpointComponentSave,
 )
-from fluxway.control_plane.controller import Controller, _publish_checkpoint_output_step
+from fluxway.control_plane.controller import (
+    ControlPlaneController,
+    _publish_checkpoint_output_step,
+)
 from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
 
 
-class _Finalizer(CheckpointComponent, CheckpointComponentFinalize):
+class _Finalizer(CheckpointComponent, CheckpointComponentQuiesce):
     def __init__(self, events, fail_rank=None):
         self._events = events
         self._fail_rank = fail_rank
@@ -35,7 +38,7 @@ class _Finalizer(CheckpointComponent, CheckpointComponentFinalize):
     def descriptor(self):
         return self._descriptor
 
-    async def finalize_save(self, session):
+    async def quiesce_for_save(self, session):
         self._events.append(("finalize", session.rank))
         if session.rank == self._fail_rank:
             raise RuntimeError("finalizer failed")
@@ -272,7 +275,7 @@ async def test_controller_waits_for_all_spmds_before_publishing_step(tmp_path):
     staging = tmp_path / "steps" / ".checkpoint.attempt"
     (staging / "model").mkdir(parents=True)
     (staging / "sparse" / "boss").mkdir(parents=True)
-    controller = object.__new__(cast(Any, Controller).__ray_actor_class__)
+    controller = object.__new__(cast(Any, ControlPlaneController).__ray_actor_class__)
     controller._spmd_manager = _Manager()
     controller._snapshot_publication_context = {
         "checkpoint": (str(tmp_path), "attempt", 73)

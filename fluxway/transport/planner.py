@@ -72,7 +72,7 @@ class TransportPlan:
     Attributes:
         sort_indices: 1-D permutation of length `domain.domain_size`,
             grouping rows by destination device.
-        dest_devices: Tensor of destination device IDs, shape
+        target_devices: Tensor of destination device IDs, shape
             `(domain.domain_size,)` for non-replicated plans, or
             `(domain.domain_size, replica_size)` when `replica_size > 1`.
         send_counts: 1-D int32 tensor of length `target_num_workers`.
@@ -81,7 +81,7 @@ class TransportPlan:
     """
 
     sort_indices: Any
-    dest_devices: Any
+    target_devices: Any
     send_counts: Any
     target_num_workers: int
     replication_factor: int = 1
@@ -137,7 +137,7 @@ class TransportPlanner:
         """
         (
             sort_indices,
-            dest_devices,
+            target_devices,
             send_counts,
             target_num_workers,
             replica_size,
@@ -148,7 +148,7 @@ class TransportPlanner:
 
         return TransportPlan(
             sort_indices=sort_indices,
-            dest_devices=dest_devices,
+            target_devices=target_devices,
             send_counts=send_counts,
             target_num_workers=target_num_workers,
             replication_factor=replica_size,
@@ -175,7 +175,7 @@ class TransportPlanner:
             counts[target_rank] = entity_count
             return TransportPlan(
                 sort_indices=None,
-                dest_devices=np.asarray([[target_rank]], dtype=np.int32),
+                target_devices=np.asarray([[target_rank]], dtype=np.int32),
                 send_counts=counts,
                 target_num_workers=target_rank_count,
                 invalid_destination_count=np.int32(0),
@@ -207,7 +207,7 @@ class TransportPlanner:
             )
             return TransportPlan(
                 sort_indices=None,
-                dest_devices=backend.reshape(ranks, (1, 1)),
+                target_devices=backend.reshape(ranks, (1, 1)),
                 send_counts=send_counts,
                 target_num_workers=target_rank_count,
                 invalid_destination_count=backend.cast(
@@ -253,7 +253,7 @@ class TransportPlanner:
         )
         return TransportPlan(
             sort_indices=sort_indices,
-            dest_devices=backend.reshape(safe_ranks, (-1, 1)),
+            target_devices=backend.reshape(safe_ranks, (-1, 1)),
             send_counts=backend.cast(send_counts, backend.int32()),
             target_num_workers=target_rank_count,
             invalid_destination_count=invalid_destination_count,
@@ -546,16 +546,16 @@ class TransportPlanner:
                 for ax_id, r_coord in zip(rep_axis_idx, rep_unraveled, strict=True):
                     expanded_coords[ax_id] = backend.reshape(r_coord, (1, num_replicas))
 
-            dest_devices = mesh.coordinate_to_device(tuple(expanded_coords))
+            target_devices = mesh.coordinate_to_device(tuple(expanded_coords))
         else:
             primary_dest = mesh.coordinate_to_device(tuple(filled_coords))
-            dest_devices = backend.reshape(primary_dest, (-1, 1))
+            target_devices = backend.reshape(primary_dest, (-1, 1))
 
         # ---------- sort by destination device ----------
         primary_dest_flat = (
-            backend.reshape(dest_devices, (-1,))
+            backend.reshape(target_devices, (-1,))
             if num_replicas == 1
-            else backend.reshape(backend.select(dest_devices, dim=1, index=0), (-1,))
+            else backend.reshape(backend.select(target_devices, dim=1, index=0), (-1,))
         )
 
         valid_mask_flat = backend.reshape(combined_valid, (-1,))
@@ -579,7 +579,7 @@ class TransportPlanner:
 
         return (
             sort_indices,
-            dest_devices,
+            target_devices,
             send_counts,
             dst_num_workers,
             num_replicas,
@@ -641,7 +641,7 @@ def _compute_numpy_destination_assignment(
     sort_indices = None if already_grouped else np.argsort(ranks, kind="stable")
     return TransportPlan(
         sort_indices=sort_indices,
-        dest_devices=ranks.reshape(-1, 1),
+        target_devices=ranks.reshape(-1, 1),
         send_counts=send_counts,
         target_num_workers=target_rank_count,
         invalid_destination_count=np.int32(0),

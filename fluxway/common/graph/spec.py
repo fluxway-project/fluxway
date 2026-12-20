@@ -22,8 +22,8 @@ from fluxway.common.graph.policy import (
     ArgumentType,
     AsyncPolicy,
     CompiledAsyncPolicy,
-    PeriodicBarrierConfig,
-    StandardBarrierConfig,
+    PeriodicInputBarrierConfig,
+    StandardInputBarrierConfig,
 )
 from fluxway.common.core.tree import TreeSpec
 from fluxway.common.tensor.sharding import ShardingConfig, ShardingSpec
@@ -110,8 +110,8 @@ class OperatorSpec(FluxwayBaseSchema):
     output_param_map: StringTupleMap = Field(default_factory=dict)
     input_treedefs: TreeMap = Field(default_factory=dict)
     output_treedef: TreeSpec | None = None
-    barrier_config: StandardBarrierConfig | PeriodicBarrierConfig = Field(
-        default_factory=StandardBarrierConfig
+    barrier_config: StandardInputBarrierConfig | PeriodicInputBarrierConfig = Field(
+        default_factory=StandardInputBarrierConfig
     )
 
     @model_validator(mode="before")

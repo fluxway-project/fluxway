@@ -38,7 +38,7 @@ from fluxway.common.core.logging import (
 from fluxway.common.core.markers import Control, ControlFlow, Data, DataFlow
 
 # SPMD & Common Types (imported first to initialize type definitions and prevent circular imports)
-from fluxway.common.graph.config import Graph, Node, SPMDConfig
+from fluxway.common.graph.config import Graph, GraphNode, SPMDConfig
 from fluxway.common.tensor.backend import (
     TensorBackendRegistration,
     TensorBackendRegistry,
@@ -99,19 +99,19 @@ from fluxway.common.graph.compiler import compile_graph
 from fluxway.common.graph.transfer import UnitRouting, WholeUnitRouting
 
 # Resource Registry & Execution Binding
-from fluxway.common.runtime.resource_registry import (
-    ResourceHandle,
-    ResourceRegistry,
-    bind_resource_registry,
-    get_active_resource_registry,
-    reset_active_resource_registry,
-    set_active_resource_registry,
+from fluxway.common.runtime.shared_object_registry import (
+    SharedObjectHandle,
+    SharedObjectRegistry,
+    bind_shared_object_registry,
+    get_active_shared_object_registry,
+    reset_active_shared_object_registry,
+    set_active_shared_object_registry,
 )
 from fluxway.common.graph.logical_partition_binding import LogicalPartitionBinding
 
 # Control Plane, Graph & Orchestration
 from fluxway.control_plane import (
-    Builder,
+    GraphBuilder,
     ExecutionFailedError,
     FunctionalGraph,
     GraphExecution,
@@ -126,11 +126,11 @@ from fluxway.common.graph.diagnostics import (
 )
 from fluxway.common.graph.policy import (
     AsyncPolicy,
-    BarrierConfig,
+    InputBarrierConfig,
     GraphExecutionMode,
-    PeriodicBarrierConfig,
+    PeriodicInputBarrierConfig,
     SchedulePolicy,
-    StandardBarrierConfig,
+    StandardInputBarrierConfig,
     StatePolicy,
 )
 from fluxway.common.runtime.worker_env import WorkerEnvMode
@@ -154,8 +154,8 @@ from fluxway.monitoring import (
     MonitorLevel,
     OtlpExporterConfig,
     OverflowPolicy,
-    SpmdTelemetryDetail,
-    SpmdTelemetrySummary,
+    SPMDTelemetryDetail,
+    SPMDTelemetrySummary,
     WorkerTelemetryDigest,
     eager_session,
 )
@@ -238,9 +238,9 @@ __all__ = [
     "AsyncPolicy",
     "SchedulePolicy",
     "StatePolicy",
-    "BarrierConfig",
-    "StandardBarrierConfig",
-    "PeriodicBarrierConfig",
+    "InputBarrierConfig",
+    "StandardInputBarrierConfig",
+    "PeriodicInputBarrierConfig",
     "AsyncStepConfig",
     "CheckpointConfig",
     "HeartbeatConfig",
@@ -250,7 +250,7 @@ __all__ = [
     "WorkerEnvMode",
     "TensorAccessIntent",
     # Graph & Orchestration
-    "Builder",
+    "GraphBuilder",
     "FunctionalGraph",
     "GraphExecution",
     "compile_graph",
@@ -261,7 +261,7 @@ __all__ = [
     # SPMD, Mesh, Routing & Common Types
     "DeviceMesh",
     "Graph",
-    "Node",
+    "GraphNode",
     "SPMDConfig",
     "UnitRouting",
     "WholeUnitRouting",
@@ -296,13 +296,13 @@ __all__ = [
     "set_backend",
     "use_backend",
     # Resource Registry & Execution Binding
-    "ResourceHandle",
-    "ResourceRegistry",
+    "SharedObjectHandle",
+    "SharedObjectRegistry",
     "LogicalPartitionBinding",
-    "bind_resource_registry",
-    "get_active_resource_registry",
-    "reset_active_resource_registry",
-    "set_active_resource_registry",
+    "bind_shared_object_registry",
+    "get_active_shared_object_registry",
+    "reset_active_shared_object_registry",
+    "set_active_shared_object_registry",
     # Subpackage Facades
     "checkpoint",
     "metrics",
@@ -326,8 +326,8 @@ __all__ = [
     "MonitorLevel",
     "OtlpExporterConfig",
     "OverflowPolicy",
-    "SpmdTelemetryDetail",
-    "SpmdTelemetrySummary",
+    "SPMDTelemetryDetail",
+    "SPMDTelemetrySummary",
     "WorkerTelemetryDigest",
     "eager_session",
     # Placement & Scheduling Engine
