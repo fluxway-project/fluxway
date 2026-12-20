@@ -569,11 +569,24 @@ flowchart TD
   connection. NIXL initializes its Ray transport agent, and CUDA IPC requires
   a Ray-assigned CUDA device. Unavailable backends fail topology registration.
   Select `transport_type="ray"` to use Ray Actor RPC with the Plasma object
-  store. For NIXL, the RDT plugin supports
+  store. `RayRdtConfig.min_bytes` applies per host segment of known size;
+  GPU tensors always use RDT. Fetch mutual exclusion is governed per backend by
+  `RdtBackendCapabilities.fetch_executor` (`fluxway/rpc/transports/ray/rdt/config.py`):
+  `NIXL` binds a process-wide `ExclusiveThreadExecutor` (`NIXL_FETCH_EXECUTOR`,
+  backed by a dedicated single worker thread so fan-in never starves the event loop's
+  default thread pool) shared by `UnifiedExternalSegmentResolver` and
+  `RdtIngressAdapter` to serialize target binding and batched `ray.get` on the
+  shared NIXL agent, while stateless backends (`CUDA_IPC` and thread-safe custom
+  backends) remain fully parallel; zero-copy decoding and native Plasma awaits
+  always run outside the exclusive executor (note that this guards concurrent receives;
+  Ray's internal `ray.put` and `_ray_system` release paths remain outside the receive
+  executor to avoid head-of-line blocking).
+  For NIXL, the RDT plugin supports
   `set_target_for_ref` direct placement with strong pinning governed by the
   `RdtBackendCapabilities` registry in `fluxway/rpc/transports/ray/rdt/config.py`
   (exposing stream-binding and memory-pool hooks offloaded off the event loop, with
-  automatic `TargetPlacementProvider.release_reservations` rollback on receive failure),
+  automatic `TargetPlacementProvider.release_reservations` rollback on receive failure
+  or cancellation),
   and confirms producer release via `ProducerRetentionGuard` on a dedicated bounded
   executor whenever the RPC has already been submitted (preserving RDMA memory safety
   even on post-submit cancellation without masking the caller's exception).

@@ -13,9 +13,11 @@ import numpy as np
 import ray
 
 from fluxway.common.runtime.transport import (
+    DEFAULT_RAY_RDT_BACKEND,
     DEFAULT_RAY_RDT_WAIT_FREED_TIMEOUT_S,
     validate_non_negative_int,
     validate_positive_timeout_s,
+    validate_rdt_backend_name,
 )
 from fluxway.common.tensor.backend import ensure_cpu_serializable
 from fluxway.common.tensor.dlpack import (
@@ -46,6 +48,7 @@ from fluxway.rpc.transports.ray.rdt.config import (
     validate_one_sided_rdt_backend,
 )
 from fluxway.rpc.transports.ray.resolver import (
+    ExclusiveThreadExecutor,
     ExternalSegmentDecoderEntry,
     PreparedTargetBuffers,
 )
@@ -120,7 +123,14 @@ def decode_rdt_tensor(
                     "silent D2H copy fallback is forbidden."
                 )
             return torch_cpu_tensor_to_numpy_zerocopy(raw_tensor)
-        return raw_tensor
+        if is_gpu_payload(raw_tensor):
+            if placed:
+                return raw_tensor
+            raise ValueError(
+                "RayRdtDataPlane received a GPU payload for a 'numpy' payload; "
+                "silent D2H copy fallback is forbidden."
+            )
+        return np.asarray(raw_tensor)
     raise ValueError(
         f"Unsupported RDT origin_framework={origin_framework!r}; expected one of "
         f"{VALID_RDT_ORIGIN_FRAMEWORKS}."
@@ -209,6 +219,7 @@ class RayRdtSegmentSlice:
     target_device: str | None = None
     batch_size: int = 1
     supports_target_buffers: bool = False
+    rdt_backend: str = DEFAULT_RAY_RDT_BACKEND
 
     def __post_init__(self) -> None:
         if self.object_ref is None:
@@ -238,6 +249,8 @@ class RayRdtSegmentSlice:
             )
         if type(self.supports_target_buffers) is not bool:
             raise TypeError("RayRdtSegmentSlice.supports_target_buffers must be bool.")
+        normalized_backend = validate_rdt_backend_name(self.rdt_backend).upper()
+        object.__setattr__(self, "rdt_backend", normalized_backend)
 
     @classmethod
     def external_segment_decoder(cls) -> ExternalSegmentDecoderEntry:
@@ -387,10 +400,15 @@ def _decode_rdt_placed_slice(seg: RayRdtSegmentSlice, raw_batch: Any) -> Any:
 
 
 def _decode_rdt_slice(seg: RayRdtSegmentSlice, raw_batch: Any) -> Any:
-    tensor = _extract_batch_slice(seg, raw_batch)
-    if seg.origin_framework == "numpy" and not is_torch_tensor(tensor):
-        return np.asarray(tensor)
-    return decode_rdt_tensor(tensor, seg.origin_framework, placed=False)
+    return decode_rdt_tensor(
+        _extract_batch_slice(seg, raw_batch), seg.origin_framework, placed=False
+    )
+
+
+def _select_rdt_fetch_executor(
+    seg: RayRdtSegmentSlice,
+) -> ExclusiveThreadExecutor | None:
+    return get_rdt_backend_capabilities(seg.rdt_backend).fetch_executor
 
 
 _RDT_DECODER_ENTRY = ExternalSegmentDecoderEntry(
@@ -399,6 +417,7 @@ _RDT_DECODER_ENTRY = ExternalSegmentDecoderEntry(
     pre_get=_pre_get_rdt_slice,
     prepare_target_buffers=_prepare_rdt_target_buffers,
     decode_placed=_decode_rdt_placed_slice,
+    fetch_executor=_select_rdt_fetch_executor,
 )
 
 
@@ -540,6 +559,7 @@ class RayRdtCodec:
                         target_device=target_device,
                         batch_size=batch_size,
                         supports_target_buffers=supports_target_buffers,
+                        rdt_backend=self._backend,
                     )
                     if is_rdt
                     else payload

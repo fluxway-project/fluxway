@@ -19,14 +19,18 @@ from fluxway.rpc.transports.ray.plasma import (
 )
 from fluxway.rpc.transports.ray.resolver import (
     DEFAULT_EXTERNAL_SEGMENT_RESOLVER,
+    ExclusiveThreadExecutor,
     ExternalSegmentDecoderEntry,
+    FetchExecutorSelector,
     PreparedTargetBuffers,
     UnifiedExternalSegmentResolver,
 )
 
 __all__ = [
     "DEFAULT_EXTERNAL_SEGMENT_RESOLVER",
+    "ExclusiveThreadExecutor",
     "ExternalSegmentDecoderEntry",
+    "FetchExecutorSelector",
     "PreparedTargetBuffers",
     "RayActorDataPlane",
     "RayObjectRefSegment",

@@ -42,7 +42,9 @@ if TYPE_CHECKING:
     )
     from fluxway.rpc.transports.ray import (
         DEFAULT_EXTERNAL_SEGMENT_RESOLVER,
+        ExclusiveThreadExecutor,
         ExternalSegmentDecoderEntry,
+        FetchExecutorSelector,
         PreparedTargetBuffers,
         RayActorDataPlane,
         RayObjectRefSegment,
@@ -91,9 +93,17 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
         "fluxway.rpc.transports.ray.resolver",
         "DEFAULT_EXTERNAL_SEGMENT_RESOLVER",
     ),
+    "ExclusiveThreadExecutor": (
+        "fluxway.rpc.transports.ray.resolver",
+        "ExclusiveThreadExecutor",
+    ),
     "ExternalSegmentDecoderEntry": (
         "fluxway.rpc.transports.ray.resolver",
         "ExternalSegmentDecoderEntry",
+    ),
+    "FetchExecutorSelector": (
+        "fluxway.rpc.transports.ray.resolver",
+        "FetchExecutorSelector",
     ),
     "PreparedTargetBuffers": (
         "fluxway.rpc.transports.ray.resolver",
@@ -152,7 +162,9 @@ __all__ = [
     "DataPlaneServerEndpoint",
     "DataPlaneTransportPlugin",
     "DeferredPayloadHandle",
+    "ExclusiveThreadExecutor",
     "ExternalSegmentDecoderEntry",
+    "FetchExecutorSelector",
     "HlcClockBridge",
     "LocalTransportConfig",
     "LocalTransportPlugin",

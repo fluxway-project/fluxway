@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum
 import gc
 import subprocess
 import sys
-from threading import get_ident
+from threading import Event, get_ident
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 import weakref
@@ -709,6 +710,246 @@ async def test_ray_rdt_cuda_ipc_requires_a_ray_gpu(monkeypatch):
     with pytest.raises(RuntimeError, match="CUDA_IPC.*receiver") as error:
         await endpoint.start(on_raw_frames=AsyncMock(), on_control=AsyncMock())
     assert "requires a CUDA device assigned by Ray" in str(error.value.__cause__)
+
+
+@pytest.mark.asyncio
+async def test_rdt_get_serializes_across_resolvers_and_bridge(monkeypatch):
+    from ray.experimental import rdt
+
+    from fluxway.rpc.transports.ray.rdt import RdtIngressAdapter, RayRdtSegmentSlice
+    from fluxway.rpc.transports.ray.resolver import UnifiedExternalSegmentResolver
+
+    first, second, third = (ray.ObjectRef.from_random() for _ in range(3))
+    data = np.array([7], dtype=np.uint8)
+    header = _make_header((data,))
+    native = asyncio.get_running_loop().create_future()
+    native.set_result(data)
+    plasma = RayObjectRefSegment(cast(Any, native), "uint8", (1,), 1)
+
+    def segment(ref):
+        return RayRdtSegmentSlice(ref, 0, "numpy", "uint8", (1,), target_device="cpu")
+
+    entered, release, overlap = Event(), Event(), Event()
+    targets = []
+
+    def set_target(ref, device):
+        assert device == "cpu"
+        if entered.is_set() and not release.is_set():
+            overlap.set()
+        targets.append(ref)
+
+    def get(refs):
+        (ref,) = refs
+        assert targets[-1] == ref
+        if ref == first:
+            entered.set()
+            assert release.wait(5)
+            raise RuntimeError("failed RDT get")
+        if not release.is_set():
+            overlap.set()
+        return [data]
+
+    monkeypatch.setattr(rdt, "set_target_device_for_ref", set_target)
+    monkeypatch.setattr(ray, "get", get)
+    mixed = (TransportFrameEnvelope(header, (plasma, segment(first))),)
+    blocked = asyncio.create_task(DEFAULT_EXTERNAL_SEGMENT_RESOLVER.resolve(mixed))
+    assert await asyncio.to_thread(entered.wait, 5)
+    resolver = UnifiedExternalSegmentResolver()
+    pending = asyncio.gather(
+        asyncio.to_thread(
+            resolver.resolve_sync, (TransportFrameEnvelope(header, (segment(second),)),)
+        ),
+        RdtIngressAdapter(target_device="cpu").fetch(third),
+    )
+    try:
+        plain = (TransportFrameEnvelope(header, (plasma,)),)
+        resolved = await asyncio.wait_for(
+            resolver.resolve(plain, batch_get=lambda refs: [data]), timeout=2
+        )
+        np.testing.assert_array_equal(resolved[0].payload_segments[0], data)
+        assert not await asyncio.to_thread(overlap.wait, 0.1)
+    finally:
+        release.set()
+    with pytest.raises(RuntimeError, match="failed RDT get"):
+        await blocked
+    frames, fetched = await asyncio.wait_for(pending, timeout=5)
+    assert set(targets) == {first, second, third}
+    np.testing.assert_array_equal(frames[0].payload_segments[0], data)
+    np.testing.assert_array_equal(fetched, data)
+
+
+@pytest.mark.asyncio
+async def test_cuda_ipc_and_stateless_backends_bypass_nixl_fetch_executor(monkeypatch):
+    from fluxway.rpc.transports.ray.rdt import RayRdtSegmentSlice, RdtIngressAdapter
+    from fluxway.rpc.transports.ray.resolver import UnifiedExternalSegmentResolver
+
+    nixl_ref, ipc_ref, bridge_ipc_ref = (ray.ObjectRef.from_random() for _ in range(3))
+    data = np.array([9], dtype=np.uint8)
+    header = _make_header((data,))
+    entered, release = Event(), Event()
+
+    def get(refs):
+        (ref,) = refs
+        if ref == nixl_ref:
+            entered.set()
+            assert release.wait(5)
+        return [data]
+
+    monkeypatch.setattr(ray, "get", get)
+    resolver = UnifiedExternalSegmentResolver()
+    nixl_env = (
+        TransportFrameEnvelope(
+            header,
+            (
+                RayRdtSegmentSlice(
+                    nixl_ref, 0, "numpy", "uint8", (1,), rdt_backend="nixl"
+                ),
+            ),
+        ),
+    )
+    ipc_env = (
+        TransportFrameEnvelope(
+            header,
+            (
+                RayRdtSegmentSlice(
+                    ipc_ref, 0, "numpy", "uint8", (1,), rdt_backend="cuda_ipc"
+                ),
+            ),
+        ),
+    )
+    blocked = asyncio.create_task(resolver.resolve(nixl_env))
+    assert await asyncio.to_thread(entered.wait, 5)
+    try:
+        ipc_resolved, bridge_fetched = await asyncio.wait_for(
+            asyncio.gather(
+                resolver.resolve(ipc_env),
+                RdtIngressAdapter(rdt_backend="cuda_ipc").fetch(bridge_ipc_ref),
+            ),
+            timeout=2,
+        )
+        np.testing.assert_array_equal(ipc_resolved[0].payload_segments[0], data)
+        np.testing.assert_array_equal(bridge_fetched, data)
+        with pytest.raises(ValueError, match="target_buffers count"):
+            await asyncio.wait_for(
+                RdtIngressAdapter().fetch([nixl_ref, ipc_ref], target_buffers=[data]),
+                timeout=1,
+            )
+    finally:
+        release.set()
+    nixl_resolved = await asyncio.wait_for(blocked, timeout=5)
+    np.testing.assert_array_equal(nixl_resolved[0].payload_segments[0], data)
+
+
+@pytest.mark.asyncio
+async def test_rdt_fetch_executor_dedicated_thread_and_cancellation_rollback(
+    monkeypatch,
+):
+    torch = pytest.importorskip("torch")
+    from fluxway.rpc.contracts import ReservedTargetSlice
+    from fluxway.rpc.transports.ray.rdt import RayRdtSegmentSlice
+    from fluxway.rpc.transports.ray.rdt import codec as rdt_codec
+    from fluxway.rpc.transports.ray.resolver import UnifiedExternalSegmentResolver
+
+    first, second = (ray.ObjectRef.from_random() for _ in range(2))
+    buf = torch.zeros((2,), dtype=torch.float32)
+    header = _make_header((np.zeros((2,), dtype=np.float32),))
+    entered, release = Event(), Event()
+    released_reservations: list[Any] = []
+    seen_threads: set[int] = set()
+    executed_refs: list[Any] = []
+
+    class _Provider:
+        def reserve_for_frame(
+            self,
+            header: TransportFrameHeader,
+            *,
+            prefer_torch_tensor: bool = False,
+        ) -> dict[int, ReservedTargetSlice]:
+            del header, prefer_torch_tensor
+            return {
+                0: ReservedTargetSlice(
+                    payload_segment_index=0,
+                    buffer=buf,
+                    storage_owner=buf,
+                    transfer_code=1,
+                    step=0,
+                    sender_rank=0,
+                )
+            }
+
+        def release_reservations(
+            self, reservations: Mapping[int, ReservedTargetSlice]
+        ) -> None:
+            released_reservations.append(dict(reservations))
+
+    monkeypatch.setattr(rdt_codec, "_set_rdt_target_for_ref", lambda ref, targets: None)
+
+    def fake_get(refs):
+        (ref,) = refs
+        seen_threads.add(get_ident())
+        executed_refs.append(ref)
+        if ref == first:
+            entered.set()
+            assert release.wait(5)
+        return [[buf]]
+
+    resolver = UnifiedExternalSegmentResolver()
+    first_env = (
+        TransportFrameEnvelope(
+            header,
+            (
+                RayRdtSegmentSlice(
+                    first,
+                    0,
+                    "torch",
+                    "float32",
+                    (2,),
+                    supports_target_buffers=True,
+                    rdt_backend="nixl",
+                ),
+            ),
+        ),
+    )
+    second_env = (
+        TransportFrameEnvelope(
+            header,
+            (
+                RayRdtSegmentSlice(
+                    second,
+                    0,
+                    "torch",
+                    "float32",
+                    (2,),
+                    supports_target_buffers=True,
+                    rdt_backend="nixl",
+                ),
+            ),
+        ),
+    )
+    provider = _Provider()
+    inflight = asyncio.create_task(
+        resolver.resolve(first_env, batch_get=fake_get, placement_provider=provider)
+    )
+    assert await asyncio.to_thread(entered.wait, 5)
+    queued = asyncio.create_task(
+        resolver.resolve(second_env, batch_get=fake_get, placement_provider=provider)
+    )
+    await asyncio.sleep(0.02)
+    queued.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(queued, timeout=1)
+
+    inflight.cancel()
+    await asyncio.sleep(0.02)
+    assert not inflight.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(inflight, timeout=5)
+
+    assert executed_refs == [first]
+    assert len(seen_threads) == 1
+    assert len(released_reservations) == 1
+    assert 0 in released_reservations[0]
 
 
 def test_unified_resolver_batches_plasma_and_rdt_in_single_get():

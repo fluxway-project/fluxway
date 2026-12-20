@@ -468,8 +468,13 @@ flowchart TD
   `ray.put(..., _tensor_transport=...)` 的共享 `RayRdtSegmentSlice`，仅允许单边后端（如 `nixl`、`cuda_ipc`），
   对集合后端与非连续张量立即抛错。接收端启动时与发送端建链时都会检查后端运行时。NIXL 初始化 Ray 的传输 agent，
   CUDA IPC 要求 Ray 分配可用的 CUDA 设备。后端不可用时拓扑注册失败。使用普通 Ray Actor RPC 和 Plasma 对象存储时，
-  请指定 `transport_type="ray"`。NIXL 支持带强引用锚定的 `set_target_for_ref` 直接落地，后端能力由
-  `fluxway/rpc/transports/ray/rdt/config.py` 的 `RdtBackendCapabilities` 注册表统一描述（提供流绑定与工作线程卸载的内存池注册钩子，接收失败时通过 `TargetPlacementProvider.release_reservations` 事务性回滚预留），只要 RPC 已提交即通过独立有界线程池上的
+  请指定 `transport_type="ray"`。`RayRdtConfig.min_bytes` 按段筛选已知大小的主机载荷，GPU 张量始终走 RDT。
+  接收端互斥策略由 `fluxway/rpc/transports/ray/rdt/config.py` 中的 `RdtBackendCapabilities.fetch_executor` 按后端声明：
+  `NIXL` 绑定进程级 `ExclusiveThreadExecutor`（`NIXL_FETCH_EXECUTOR`，底层采用专用单工作线程，避免扇入排队占满事件循环默认线程池），
+  供 `UnifiedExternalSegmentResolver` 与 `RdtIngressAdapter` 共享以串行执行目标绑定与批量 `ray.get`，避免并发操作共享的 NIXL agent；
+  `CUDA_IPC` 及线程安全的自定义后端保持完全并行；零拷贝解码与 Plasma 原生等待始终在互斥执行器外执行（该执行器保护并发接收路径，不与发送侧 `ray.put` 及 Ray 内部 `_ray_system` 释放合锁，以避免队头阻塞）。
+  NIXL 支持带强引用锚定的 `set_target_for_ref` 直接落地，后端能力由
+  `fluxway/rpc/transports/ray/rdt/config.py` 的 `RdtBackendCapabilities` 注册表统一描述（提供流绑定与工作线程卸载的内存池注册钩子，接收失败或取消时通过 `TargetPlacementProvider.release_reservations` 事务性回滚预留），只要 RPC 已提交即通过独立有界线程池上的
   `ProducerRetentionGuard` 确认发送端释放（提交后取消同样保障 RDMA 显存安全且不遮蔽原始异常）。
   `dataplane.py` 与 `bridge.py` 共用 `codec.py` 中基于 `dlpack.torch_cpu_tensor_to_numpy_zerocopy` 的
   `decode_rdt_tensor` 支持 `bfloat16`/`float8_*` 扩展类型。与外部 Ray RDT 生态（如推理或 Rollout 角色）互通时，可使用 `fluxway.rpc.transports.ray.rdt`（`bridge.py`）提供的
