@@ -422,7 +422,7 @@ Object Store。阈值设为 `0` 时关闭该路径。
 
 ## 可插拔传输架构、两阶段端点交换与 Ray RDT 接入
 
-`fluxway.rpc` 将传输接口、公共工具、具体传输插件与控制面建链流程分开，新增或替换传输后端不需要修改控制器、驱动器或批处理执行器：
+`fluxway.rpc` 将传输接口、公共工具、具体传输插件与控制面建链流程解耦，新增或替换传输后端无需修改控制器、协调器或批处理执行器：
 
 ```mermaid
 flowchart TD
@@ -437,7 +437,7 @@ flowchart TD
     L2 --> L1
 ```
 
-- **两阶段端点交换与工作进程本地建链**：拓扑注册阶段，控制器先向各驱动器调用 `export_data_plane_endpoints`（由
+- **两阶段端点交换与工作进程本地建链**：拓扑注册阶段，控制器先向各协调器调用 `export_data_plane_endpoints`（由
   `SPMDWorker.export_data_plane_endpoint` 导出可序列化的 `PeerEndpointDescriptor`），随后通过
   `register_endpoint_topology` 下发对端描述符，由各发送端工作进程通过 `SPMDWorker.connect_data_plane_peers`
   与 `DataPlaneRegistry.connect_peer(...)` 在本地完成建链，避免在控制器进程实例化并序列化原生 RDMA/UCX 句柄。
@@ -447,12 +447,12 @@ flowchart TD
   `dataplane.py`）。`config.py` 归口 `AxonTransportConfig`、`AxonCompletionMode` 与 `RetentionStrategy`；
   `codec.py` 统一承载异构 host-inline/bulk 槽位打包与零 pickle 的 Cista 扁平向量编解码。
   `AxonServerEndpoint` 将阻塞的运行时与 CUDA 上下文初始化卸载至工作线程，
-  并按 `peer_name` 并发去重 UCX 握手（消除全局锁串行化）。`AxonNativePeerHandle` 通过
+  并按 `peer_name` 并发去重 UCX 握手。`AxonNativePeerHandle` 通过
   `invoke_raw` 发送零 pickle 的 Cista `RpcRequestHeader` 与同构 `UcxBufferVec`，并在所有路径
   统一剥离本地 `producer_events`。`AxonDataPlane` 仅声明 `clock_mode="axon"`，由
-  `fluxway.profiler.clock.resolve_clock_bridge` 解析时钟桥（消除传输层对 Profiler 的反向依赖）。
+  `fluxway.profiler.clock.resolve_clock_bridge` 解析时钟桥。
   接收端 `AxonDirectPlacementMemoryPolicy` 通过 `WorkerTransportContext.placement_provider`
-  支持 RNDV 直写，对尺寸/类型不匹配严格 fail-fast 并事务性回滚批次预留（禁止静默回退）；
+  支持 RNDV 直写，对尺寸/类型不匹配直接快速失败并事务性回滚批次预留；
   `SPMDWorker._shutdown()` 在排空任务、`CudaStreamLeaseReleaser` 并失效全部张量后再停止
   `AxonRuntime`。
 - **统一外部段解析（`fluxway/rpc/transports/ray/resolver.py`）**：`AxonServerEndpoint` 与

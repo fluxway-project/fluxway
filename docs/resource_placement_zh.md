@@ -183,7 +183,7 @@ sequenceDiagram
     participant C as 控制器调度器
     participant P as 规划求解线程
     participant R as Ray 集群
-    participant D as SPMD 驱动器组
+    participant D as SPMD 协调器组
     participant W as 工作进程组
     C->>R: 读取各节点与可用资源
     R-->>C: ClusterSnapshot

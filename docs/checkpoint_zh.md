@@ -188,10 +188,10 @@ sequenceDiagram
     participant L as 执行生命周期
     participant P as FluxwayCheckpointer
     participant C as 控制器
-    participant D as 驱动器与工作进程
+    participant D as 协调器与工作进程
     participant R as 仓库输入输出通道
     participant O as 控制侧存储组件
-    Note over L,D: 全部驱动器排空，来源确认覆盖同一切点
+    Note over L,D: 全部协调器排空，来源确认覆盖同一切点
     L->>P: await save(request)
     P->>R: 隔离旧事务并取得本次许可
     P->>C: request_snapshot(同一 deadline)
@@ -314,11 +314,11 @@ FINALIZING -> FINALIZE 回调 -> SAVE.prepare -> PREPARED
            -> SAVE.save -> SAVE.finish -> SAVE.commit -> SAVE.publish
 ```
 
-驱动器等本地全部秩到达 `PREPARED` 后才开始保存，不存在控制器范围的统一内存归整阶段。
+协调器等本地全部秩到达 `PREPARED` 后才开始保存，不存在控制器范围的统一内存归整阶段。
 
 ```mermaid
 sequenceDiagram
-    participant D as 单个 SPMD 驱动器
+    participant D as 单个 SPMD 协调器
     participant A as 工作进程 rank 0
     participant B as 其余本地秩
     participant C as 控制器
@@ -331,7 +331,7 @@ sequenceDiagram
         B->>B: 全部 FINALIZE，然后按 scope 准备存储
         B-->>D: PREPARED
     end
-    Note over D,B: 本驱动器全部秩 PREPARED 后才开始 save
+    Note over D,B: 本协调器全部秩 PREPARED 后才开始 save
     D->>A: 并发 save()
     D->>B: 并发 save()
     A-->>D: WorkerSaveResult
@@ -645,7 +645,7 @@ sequenceDiagram
     participant A as 应用
     participant P as 检查点协调器
     participant C as 新控制器
-    participant D as 新驱动器组
+    participant D as 新协调器组
     participant W as 新工作进程组
     participant O as 状态组件
     A->>C: start(resume, restore_options)
@@ -653,7 +653,7 @@ sequenceDiagram
     P->>P: 协调未完成事务，解析 COMMITTED 清单并校验范围和<br/>拓扑
     P->>C: restore_snapshot(manifest, restore_options)
     C->>C: 恢复来源书签、组件和共同切点
-    C->>C: 等待驱动器就绪并重建流量控制
+    C->>C: 等待协调器就绪并重建流量控制
     C->>D: 按 SPMD 并发恢复，转发对应秩选项
     D->>W: 按秩并发恢复，转发对应组件字节
     W->>O: restore(RestoreSession)
@@ -701,6 +701,6 @@ embedding_checkpoint = SparseEmbeddingCheckpointComponent(
 
 来源组件必须能在共同持久化位置重建输出。目标区间为 `Committed = [0, position)` 和 `Replay = [position, ...)`；记录或交错单元到位置的映射仍由来源拥有者定义。来源账本检查不能单独证明模型与优化器的崩溃恢复。
 
-保存共同切点上的消费书签、来源绑定、逻辑进度，以及重现后续输出所需的全部有状态算子。恢复校验绑定和逻辑批大小，按当前窗口限制与读取拓扑重新规划，再启动新的工作进程。旧窗口摘要、领先水位、预取缓冲、租约、确认缓存和物理绑定均重建，驱动器激活检查点状态为空。
+保存共同切点上的消费书签、来源绑定、逻辑进度，以及重现后续输出所需的全部有状态算子。恢复校验绑定和逻辑批大小，按当前窗口限制与读取拓扑重新规划，再启动新的工作进程。旧窗口摘要、领先水位、预取缓冲、租约、确认缓存和物理绑定均重建，协调器激活检查点状态为空。
 
 控制器先安装书签和共同切点，再发布新规划分段。拓扑就绪先于恢复，显式执行激活在恢复之后；来源布局安装与每个切点的准入是不同授权。控制器的 `SourceProgressSupervisor` 负责扫描和补窗。可运行来源示例及本地证据限制见[来源协调](source_coordination_zh.md)和[来源任务协议](source_spmd_formal_protocol_zh.md)。

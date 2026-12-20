@@ -183,7 +183,7 @@ sequenceDiagram
     participant C as Controller scheduler
     participant P as Planner thread
     participant R as Ray cluster
-    participant D as SPMD drivers
+    participant D as SPMD coordinators
     participant W as Workers
     C->>R: Read cluster nodes and available resources
     R-->>C: ClusterSnapshot

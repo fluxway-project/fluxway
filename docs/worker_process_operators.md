@@ -409,17 +409,17 @@ Tailored for modern distributed deep learning. `AsyncPolicy.pipelined(depth=K)` 
 
 ```mermaid
 sequenceDiagram
-    participant Driver as Ingestion / Driver
+    participant Coordinator as Ingestion / Coordinator
     participant Gate as PhaseGate Barrier
     participant FWD as Forward Operator (fwd)
     participant BWD as Backward Operator (bwd)
 
-    Driver->>Gate: Microbatch 0 Ingress
+    Coordinator->>Gate: Microbatch 0 Ingress
     Gate->>FWD: Admit Step 0 Forward
     FWD-->>Gate: Step 0 Forward Committed
     Gate->>BWD: Admit Step 0 Backward
     par Pipelined Overlap (1F1B)
-        Driver->>Gate: Microbatch 1 Ingress
+        Coordinator->>Gate: Microbatch 1 Ingress
         Gate->>FWD: Admit Step 1 Forward
     and
         BWD-->>Gate: Step 0 Backward Committed

@@ -228,10 +228,10 @@ sequenceDiagram
     participant L as Execution lifecycle
     participant P as FluxwayCheckpointer
     participant C as Controller
-    participant D as Drivers and Workers
+    participant D as Coordinators and Workers
     participant R as Repository I/O lane
     participant O as Control-side storage<br/>components
-    Note over L,D: All Drivers drained, source ACKs cover the same cut
+    Note over L,D: All Coordinators drained, source ACKs cover the same cut
     L->>P: await save(request)
     P->>R: Reconcile old transactions and issue permit
     P->>C: request_snapshot(shared deadline)
@@ -384,12 +384,12 @@ FINALIZING -> FINALIZE callbacks -> SAVE.prepare -> PREPARED
            -> SAVE.save -> SAVE.finish -> SAVE.commit -> SAVE.publish
 ```
 
-The Driver waits for every local rank to reach `PREPARED` before starting
+The Coordinator waits for every local rank to reach `PREPARED` before starting
 `save`. No Controller-wide finalize phase exists.
 
 ```mermaid
 sequenceDiagram
-    participant D as One SPMD Driver
+    participant D as One SPMD Coordinator
     participant A as Worker rank 0
     participant B as Other local ranks
     participant C as Controller
@@ -402,7 +402,7 @@ sequenceDiagram
         B->>B: Run all FINALIZE hooks, then prepare storage by<br/>scope
         B-->>D: PREPARED
     end
-    Note over D,B: Start save only after every rank in this Driver is PREPARED
+    Note over D,B: Start save only after every rank in this Coordinator is PREPARED
     D->>A: Concurrent save()
     D->>B: Concurrent save()
     A-->>D: WorkerSaveResult
@@ -780,7 +780,7 @@ sequenceDiagram
     participant A as Application
     participant P as Checkpointer
     participant C as Fresh Controller
-    participant D as Fresh Drivers
+    participant D as Fresh Coordinators
     participant W as Fresh Workers
     participant O as State components
     A->>C: start(resume, restore_options)
@@ -788,7 +788,7 @@ sequenceDiagram
     P->>P: Reconcile transactions, resolve COMMITTED<br/>manifest, validate scope and topology
     P->>C: restore_snapshot(manifest, restore_options)
     C->>C: Restore source bookmarks, components, and joint<br/>cut
-    C->>C: Await Driver readiness and rebuild flow control
+    C->>C: Await Coordinator readiness and rebuild flow control
     C->>D: Restore SPMDs concurrently with per-rank options
     D->>W: Restore ranks concurrently with per-component<br/>bytes
     W->>O: restore(RestoreSession)
@@ -876,7 +876,7 @@ stateful operator needed to reproduce future output at the common cut.
 Restore validates the binding and logical batch size, replans with current window
 limits and reader topology, then starts fresh workers. Old window digests,
 watermarks, prefetch buffers, leases, ACK caches, and physical bindings are rebuilt.
-Driver activation checkpoint state is empty.
+Coordinator activation checkpoint state is empty.
 
 The Controller installs bookmarks and the shared cut before publishing newly
 planned segments. Topology readiness precedes restore, and explicit execution

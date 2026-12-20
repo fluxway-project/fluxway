@@ -501,7 +501,7 @@ When sending CUDA `torch.Tensor` payloads over `AxonDataPlane`:
 
 `fluxway.rpc` separates transport interfaces, shared helpers, carrier plugins, and
 control-plane wiring so new backends can be added without modifying the controller,
-drivers, or batching executor:
+coordinators, or batching executor:
 
 ```mermaid
 flowchart TD
@@ -517,7 +517,7 @@ flowchart TD
 ```
 
 - **Two-phase endpoint exchange and worker-local connection**: During topology
-  registration, the controller invokes `export_data_plane_endpoints` on each driver
+  registration, the controller invokes `export_data_plane_endpoints` on each coordinator
   (calling `SPMDWorker.export_data_plane_endpoint` to collect serializable
   `PeerEndpointDescriptor` records), then delivers peer descriptors through
   `register_endpoint_topology` so each sender worker connects peer links locally via
@@ -532,17 +532,16 @@ flowchart TD
   owns both the heterogeneous host-inline/bulk slot-map batch packer and zero-pickle
   Cista flat-vector wire serialization. `AxonServerEndpoint` offloads
   blocking runtime/CUDA bootstrap off the event loop, deduplicates concurrent
-  UCX peer handshakes per `peer_name` (eliminating global lock serialization),
+  UCX peer handshakes per `peer_name`,
   and registers `FLUXWAY_AXON_TRANSPORT_FRAMES_FN_ID` and
   `FLUXWAY_AXON_CONTROL_FN_ID`. `AxonNativePeerHandle` drives `invoke_raw`
   using zero-pickle Cista `RpcRequestHeader` tables paired with a homogeneous
   `UcxBufferVec`, always stripping local `producer_events` before wire send.
   `AxonDataPlane` declares `clock_mode="axon"` and resolves its HLC bridge via
-  `fluxway.profiler.clock.resolve_clock_bridge` (zero upward import from
-  transport to profiler). On the receiver, `AxonDirectPlacementMemoryPolicy`
+  `fluxway.profiler.clock.resolve_clock_bridge`. On the receiver, `AxonDirectPlacementMemoryPolicy`
   enables RNDV direct placement via `WorkerTransportContext.placement_provider`
-  with strict shape/dtype validation and transactional batch reservation rollback
-  (no silent fallback), and `SPMDWorker._shutdown()` stops `AxonRuntime` only
+  with strict shape/dtype validation and transactional batch reservation rollback,
+  and `SPMDWorker._shutdown()` stops `AxonRuntime` only
   after draining tasks, `CudaStreamLeaseReleaser`, and tensor invalidation.
 - **Unified external segment resolution (`fluxway/rpc/transports/ray/resolver.py`)**:
   `AxonServerEndpoint` and `LocalWorkerDataPlane` deliver envelopes straight to

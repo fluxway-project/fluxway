@@ -17,17 +17,17 @@ this coordinator. Numerical boundary reduction remains in `DrainBoundary`.
 | Owner | Responsibility | Does not authorize |
 | --- | --- | --- |
 | Controller FSM | Global lifecycle phases and terminal cleanup | Per-step work identities |
-| ExecutionLifecycle | Ordering and concurrent Driver fan-out | Independent progress or source ownership |
-| SPMDManager | Live Driver registry, RPC endpoint validation and enqueue | Lifecycle ordering or admission values |
-| DrainBoundary reducer | Observed, admitted, drained and committed cuts | Driver readiness |
-| Driver FSM and SnapshotOrchestrator | Local activation and application of an admission revision | Global continuation before Controller decision |
+| ExecutionLifecycle | Ordering and concurrent Coordinator fan-out | Independent progress or source ownership |
+| SPMDManager | Live Coordinator registry, RPC endpoint validation and enqueue | Lifecycle ordering or admission values |
+| DrainBoundary reducer | Observed, admitted, drained and committed cuts | Coordinator readiness |
+| Coordinator FSM and SnapshotOrchestrator | Local activation and application of an admission revision | Global continuation before Controller decision |
 | Worker | Finite execution gate, local queues and checkpoint fences | A new global admission during restore/resume |
 | LogicalWorkLedger | Canonical source assignments, leases and ACK coverage | Tensor routing |
 | CompiledSendPlan and DataPlane | Payload routing and delivery | Startup, discovery or checkpoint decisions |
 
 ## Liveness, progress and execution diagnostics
 
-`heartbeat_timeout_s` is a liveness boundary only. A worker or driver that
+`heartbeat_timeout_s` is a liveness boundary only. A worker or coordinator that
 continues to publish heartbeats remains alive even when committed execution
 progress is quiet. `execution_progress_warning_s` controls a diagnostic warning
 and never stops execution; checkpoint inactivity remains owned by the checkpoint
@@ -38,7 +38,7 @@ generation, SPMD/rank, operator, step, epoch, sequence, current phase, phase age
 execution-activity age, committed-progress age, and a typed wait classification.
 The classification distinguishes an active operator invocation (which may include
 first-use JAX/XLA compilation), source admission, operator admission, transport,
-input preparation, queued work, and an empty completion/driver wait. These are
+input preparation, queued work, and an empty completion/coordinator wait. These are
 diagnostic states, not cancellation decisions. A heartbeat cannot prove that an
 XLA compiler is healthy; an active operator phase only proves that the worker has
 not reached a committed completion yet. Backend-specific compile callbacks or a
@@ -52,7 +52,7 @@ stops, retries, or rewinds execution.
 
 ## Effect scheduling and Python execution boundaries
 
-The Controller and Driver reducers perform only validation, an O(1) pure transition,
+The Controller and Coordinator reducers perform only validation, an O(1) pure transition,
 state commit, and a bounded `put_nowait` into the lifecycle effect scheduler. The
 reducer lock never waits for RPC, checkpoint storage, component code, worker fan-out,
 or source planning. Every accepted submission carries an `ordering_key` and the
@@ -143,10 +143,10 @@ pickleable; define them in an importable module and protect script startup with
 the process lane.
 
 Worker heartbeat distinguishes INITIALIZING, READY, RESTORING, RUNNING, BLOCKED,
-STOPPED and ERROR. Driver heartbeat aggregates `workers_ready` (initialization)
+STOPPED and ERROR. Coordinator heartbeat aggregates `workers_ready` (initialization)
 and `topology_ready` (registered communication topology). Neither authorizes START.
 Topology readiness cannot change a committed checkpoint cut. The manager installs
-topology before registering Drivers and passes it to their constructors; replacement
+topology before registering Coordinators and passes it to their constructors; replacement
 after registration is rejected before mutation.
 
 ## Startup and restore
@@ -156,14 +156,14 @@ sequenceDiagram
     participant A as Application
     participant L as ExecutionLifecycle
     participant C as Controller
-    participant D as Drivers
+    participant D as Coordinators
     participant W as Workers
     A->>L: await start(resume)
     L->>C: Initialize and await READY
     L->>C: START → ACTIVATING
     opt Committed checkpoint selected
         L->>C: await restore()
-        C->>D: Restore concurrently while Drivers remain READY
+        C->>D: Restore concurrently while Coordinators remain READY
         D->>W: READY → RESTORING → READY
         D-->>L: All restores complete
     end
@@ -174,7 +174,7 @@ sequenceDiagram
     L->>D: Concurrent activate_execution()
     D->>W: Activate Workers concurrently
     W-->>D: All activation acknowledgements
-    D-->>L: All Drivers reach RUNNING
+    D-->>L: All Coordinators reach RUNNING
     alt Known source terminal cut is 0
         Note over L,W: Skip source startup
     else Work remains
@@ -191,23 +191,23 @@ sequenceDiagram
 ```
 
 Admitted work may begin before `start()` returns. The diagram collapses acknowledgements
-forwarded through the Controller and Drivers. A failure at any stage enters the shared
+forwarded through the Controller and Coordinators. A failure at any stage enters the shared
 failure path.
 
-`ACTIVATING` includes restore, source layout activation, Driver `activate_execution`
-and source startup. A Driver moves READY → ACTIVATING before issuing concurrent
+`ACTIVATING` includes restore, source layout activation, Coordinator `activate_execution`
+and source startup. A Coordinator moves READY → ACTIVATING before issuing concurrent
 Worker activation RPCs, then ACTIVATING → RUNNING after every acknowledgement.
-`RESTORE_REQUESTED` is invalid during Driver ACTIVATING. Controller ACTIVATING
-includes restore while Drivers are still READY, before Driver activation begins.
+`RESTORE_REQUESTED` is invalid during Coordinator ACTIVATING. Controller ACTIVATING
+includes restore while Coordinators are still READY, before Coordinator activation begins.
 Component notification follows
 activation without starting Controller-managed source production. Controller reaches
 RUNNING after those activation calls finish. Controlled or checkpointed Workers keep
 their finite gate closed until admission; ordinary graphs without drain gating start
-sources after all Drivers have been activated.
+sources after all Coordinators have been activated.
 
 Terminal observations during activation update the existing reducer. They cannot
-send admission to partially activated Drivers. A terminal cut of zero still activates
-Drivers, skips source startup when known before that stage, and delivers the zero
+send admission to partially activated Coordinators. A terminal cut of zero still activates
+Coordinators, skips source startup when known before that stage, and delivers the zero
 boundary. If zero is discovered during source startup, the closed gate prevents
 controlled source execution beyond that boundary.
 
@@ -216,7 +216,7 @@ committed cut, and restores Worker state before activation. The public restore m
 requires a pre-execution READY/ACTIVATING state. Rewinding a running graph is rejected;
 there is no implicit live-rewind protocol.
 
-Recovery creates a new execution with fresh Driver and Worker actors. A Driver
+Recovery creates a new execution with fresh Coordinator and Worker actors. A Coordinator
 accepts restore only in READY; a Worker enters RESTORING from READY and accepts it before execution starts and
 before source activation. A failed restore leaves execution admission closed.
 Checkpoint save/resume continues the same actors and preserves valid prefetched
@@ -234,13 +234,13 @@ the sequencer owns the state and Tensor keeps only a non-owning reservation refe
 shutdown submits cleanup to that state machine; cleanup is idempotent, while an explicit repeated
 `ConsumerLease.release()` remains an error. Shutdown must not call `cancel()` on a claimed
 reservation. See [coherence protocol](coherence_protocol.md#sequence-publications-and-leases).
-Driver shutdown moves through STOPPING → STOPPED in its existing FSM. A delayed
-activation acknowledgement cannot transition a stopped Driver to RUNNING. Driver
+Coordinator shutdown moves through STOPPING → STOPPED in its existing FSM. A delayed
+activation acknowledgement cannot transition a stopped Coordinator to RUNNING. Coordinator
 and Worker each retain their local resource-release task; repeated stop calls join
 the same operation and observe its errors.
 
-Driver transitions are reduced by one pure relation that returns the next state and a local
-effect (`BLOCK_WORKERS`, `REPORT_COMPLETION`, or `REPORT_ERROR`). The Driver lock only commits
+Coordinator transitions are reduced by one pure relation that returns the next state and a local
+effect (`BLOCK_WORKERS`, `REPORT_COMPLETION`, or `REPORT_ERROR`). The Coordinator lock only commits
 state and failure records; worker blocking, Controller reporting and component notification run
 after the lock. Worker phase changes use one lifecycle owner, and `close()` creates one release
 future; repeated close calls join that future instead of repeating phase writes or resource
@@ -277,7 +277,7 @@ runtime ownership rule, not a training or source-data protocol.
 
 ```mermaid
 sequenceDiagram
-    participant D as All registered Drivers
+    participant D as All registered Coordinators
     participant L as ExecutionLifecycle
     participant S as Source ledger
     participant P as Checkpointer
@@ -311,13 +311,13 @@ sequenceDiagram
 Without checkpoint configuration, boundary commit updates runtime progress without
 creating a durable restore artifact.
 
-Driver resume resets checkpoint bookkeeping and synchronizer drain state. It does
+Coordinator resume resets checkpoint bookkeeping and synchronizer drain state. It does
 not clear the Worker execution gate. Observations during RESUMING are reduced but
-delivery waits until every Driver has resumed. If the current admission changes
+delivery waits until every Coordinator has resumed. If the current admission changes
 while waiting for source ACK coverage, the old boundary cannot initiate a snapshot.
 
 Startup, admission, save and resume failures enter the same Controller failure path.
-Exceptions remain visible. Worker/Driver errors also enter that FSM failure path;
+Exceptions remain visible. Worker/Coordinator errors also enter that FSM failure path;
 cleanup owns resource reclamation. No retry or CPU-copy fallback hides a failure.
 
 ### Follow a shortened terminal boundary
@@ -373,8 +373,8 @@ but no new admission; the lifecycle must grant the next finite range.
 sequenceDiagram
     participant L as Lifecycle
     participant M as SPMDManager
-    participant F as Fast Driver
-    participant S as Slow Driver
+    participant F as Fast Coordinator
+    participant S as Slow Coordinator
     L->>M: Validate all endpoints and enqueue admission r
     par Revision r calls
         M->>F: request_drain(r)
@@ -399,11 +399,11 @@ sequenceDiagram
 Remote arrival order can differ. Every recipient validates revisions, and all remote
 failures still enter the failure path.
 
-The lifecycle selects the current immutable admission. `SPMDManager.enqueue_driver_calls`
+The lifecycle selects the current immutable admission. `SPMDManager.enqueue_coordinator_calls`
 validates every registered participant and remote endpoint, then enqueues the RPCs
 before returning an aggregate Future. Missing actor handles or invalid RPC endpoints
 fail the entire preflight; participants are never silently skipped. The manager
-keeps no copy of Driver readiness: the receiving Driver FSM validates whether the
+keeps no copy of Coordinator readiness: the receiving Coordinator FSM validates whether the
 operation is legal in its current state. Submission and remote failures
 raise when awaited, rather than being returned as ordinary result values. The
 manager's existing registry is the only recipient source; lifecycle code does not
@@ -411,10 +411,10 @@ adapt Ray handles or keep a second registry.
 
 Concurrent callers share one aggregate Future for that
 revision. A new revision can be dispatched while an older RPC is outstanding, so
-terminal shortening does not wait behind a slow recipient. Driver/Worker revision
+terminal shortening does not wait behind a slow recipient. Coordinator/Worker revision
 checks reject stale or conflicting requests.
 
-A Driver validates its local state before remembering the admission. Concurrent
+A Coordinator validates its local state before remembering the admission. Concurrent
 identical requests await the same application task, including its failure. Recording
 receipt alone does not constitute successful application. The lifecycle retains all
 pending supervisors and caches only the latest delivery result for duplicate callers.
@@ -478,7 +478,7 @@ sequenceDiagram
 `wait()` observes terminal state; `cancel()` joins cleanup. A wait timeout alone does
 not trigger this cancellation path.
 
-Reducer mutation locks contain no RPC, checkpoint I/O or source ACK wait. Driver
+Reducer mutation locks contain no RPC, checkpoint I/O or source ACK wait. Coordinator
 fan-out is concurrent; Worker execution and tensor traffic remain distributed.
 This design establishes ordering and bounded retained delivery state, not measured
 Controller scalability or cross-node throughput.
@@ -565,16 +565,13 @@ Eager numerical computation inside an operator uses the same execution authoriza
 
 ## Conformance boundaries
 
-The lifecycle contract covers startup, out-of-order Driver activation, terminal cuts,
+The lifecycle contract covers startup, out-of-order Coordinator activation, terminal cuts,
 restore ordering, concurrent admission revisions, duplicate application, save/resume
 failure propagation, and checkpoint continuation. Transport overrides in
 `Builder.add_node(..., transport_type=...)` and `start(..., transport_config=...)`
-isolate stale node-level `transport_options` from prior transport types; topology
-registration validates all drivers and peer endpoints fail-fast before Phase 1,
-deduplicates bidirectional `(peer_spmd_id, rank)` peer links, and traces under the
-async `driver_register_topology` span. Controller trace export closes
-`controller_profiler_export` cleanly before snapshotting, and `_SignalEventEmitter`
-preserves lock-free `_in_flight` capacity accounting and clean EOF shutdown.
+isolate node-level `transport_options` per transport type. During topology registration,
+the controller validates all coordinators and peer endpoints fail-fast before endpoint
+exchange and deduplicates bidirectional `(peer_spmd_id, rank)` peer links.
 Source-window progress and refill are owned by the source coordination contract: the
 controller's event-driven `SourceProgressSupervisor` performs them, while the public
 startup API only starts the lifecycle. See

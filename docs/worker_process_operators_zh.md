@@ -387,17 +387,17 @@ def process(self, batch: Batch) -> Tensor:
 
 ```mermaid
 sequenceDiagram
-    participant Driver as 驱动层 / 数据输入
+    participant Coordinator as 协调层 / 数据输入
     participant Gate as PhaseGate (阶段门禁)
     participant FWD as Forward 阶段算子 (fwd)
     participant BWD as Backward 阶段算子 (bwd)
 
-    Driver->>Gate: Microbatch 0 输入
+    Coordinator->>Gate: Microbatch 0 输入
     Gate->>FWD: 准入执行 Step 0 Forward
     FWD-->>Gate: Step 0 Forward 完成
     Gate->>BWD: 准入执行 Step 0 Backward
     par 流水线重叠推进 (1F1B)
-        Driver->>Gate: Microbatch 1 输入
+        Coordinator->>Gate: Microbatch 1 输入
         Gate->>FWD: 准入执行 Step 1 Forward
     and
         BWD-->>Gate: Step 0 Backward 完成

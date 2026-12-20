@@ -11,7 +11,7 @@ sequenceDiagram
     participant A as 应用
     participant G as 编译图
     participant C as 控制器
-    participant D as 驱动器组
+    participant D as 协调器组
     participant W as 工作进程组
     participant T as 数据面
     A->>G: 构建声明并编译依赖、路由和资源
@@ -19,11 +19,11 @@ sequenceDiagram
     A->>C: await start(图、放置策略)
     C->>D: 分配资源、创建角色并登记拓扑
     D->>W: 安装编译投影
-    W-->>C: 经驱动器汇总就绪状态
+    W-->>C: 经协调器汇总就绪状态
     opt 请求恢复
         C->>D: 并发恢复全部已选状态
         D->>W: 恢复组件，保持执行门关闭
-        W-->>C: 经驱动器确认恢复完成
+        W-->>C: 经协调器确认恢复完成
     end
     C->>D: 激活执行并按需启动来源
     C->>D: 为受控执行交付有限准入
@@ -32,22 +32,22 @@ sequenceDiagram
         W->>W: 调用算子
         W->>T: 发布张量
         T-->>W: 接收准入与邮箱交付完成
-        W-->>C: 经驱动器报告进度或排空
+        W-->>C: 经协调器报告进度或排空
     end
     A->>C: await wait() 或 cancel()
     C->>D: 终止清理并回收角色和资源
     C-->>A: 完成、取消或失败
 ```
 
-图示普通张量路径并聚合多级确认；驱动器和工作进程调用保持并发，获准工作可能在 `start()` 返回前开始。协议空帧等分支与统一交付屏障见[数据面运行时](dataplane_runtime_zh.md)。详细屏障与异常边界见[执行生命周期](execution_lifecycle_zh.md)。
+图示普通张量路径并聚合多级确认；协调器和工作进程调用保持并发，获准工作可能在 `start()` 返回前开始。协议空帧等分支与统一交付屏障见[数据面运行时](dataplane_runtime_zh.md)。详细屏障与异常边界见[执行生命周期](execution_lifecycle_zh.md)。
 
 ## 分层架构
 
-Fluxway 划分为五个高度专业化的平面：
+Fluxway 划分为五个职责明确的平面：
 
 1. **控制平面 (Control Plane)**：负责全局计算图编译、放置优化、生命周期协调、数据摄取布局以及分布式检查点事务。
-2. **驱动/协调平面 (Driver / Coordination Plane)**：监督各个 SPMD 网格，协调步进同步、流控信用（Credit）与工作进程就绪状态。
-3. **工作进程/执行平面 (Worker / Execution Plane)**：执行分片后的用户算子，驱动本地微步流水线、输入汇聚组装与本地状态持久化。
+2. **协调平面 (Coordinator Plane)**：监督各个 SPMD 网格，协调步进同步、流控信用（Credit）与工作进程健康状态。
+3. **工作进程平面 (Worker Plane)**：执行分片后的用户算子，管理本地微步流水线、输入汇聚组装与本地状态持久化。
 4. **数据与传输平面 (Data / Transport Plane)**：负责点对点（P2P）张量交付、MESI 缓存一致性、数据帧批处理、两阶段端点交换以及可插拔传输载体（`AxonDataPlane`、`RayActorDataPlane`、按需加载的 `RayRdtDataPlane` 与 `LocalWorkerDataPlane`）。
 5. **观测、分析与横切基础设施 (Observability, Diagnostics, Profiling & Cross-Cutting Plane)**：提供全周期常驻三层监控（`fluxway.monitoring`）、非阻塞操作系统信号捕获与退出归因、HLC 混合逻辑时钟同步的 Perfetto 跟踪，以及动态资源绑定。
 
@@ -57,7 +57,7 @@ flowchart TB
         direction TB
         CP_Ctrl["ControllerActor / Controller<br/>(全局主控协调器与生命周期中心)"]
         CP_FSM["ControllerStateMachine (状态机)<br/>与 BoundedEffectScheduler (纯状态归约/有界效应调度)"]
-        CP_SPMD["SPMDManager 与 SPMDHandle<br/>(SPMD 网格拓扑与驱动器角色管理)"]
+        CP_SPMD["SPMDManager 与 SPMDHandle<br/>(SPMD 网格拓扑与协调器生命周期)"]
         CP_Sched["PlacementPlanner 与 Scheduler (PGManager)<br/>(基于 PlacementRecipe 求解与 STRICT_SPREAD 绑定)"]
         CP_HBFc["HeartbeatManager<br/>与 FlowControlManager (健康检测与全局流控)"]
         CP_Ing["IngestionLayoutPlanningComponent<br/>与 SourceProgressSupervisor (专用 IOLane 规划)"]
@@ -75,18 +75,18 @@ flowchart TB
         CP_Ckpt --> CP_CkptReg
     end
 
-    subgraph DriverPlane["驱动/协调平面 (Driver / Coordination Plane - 按 SPMD 划分)"]
+    subgraph CoordinatorPlane["协调平面 (Coordinator Plane - 按 SPMD 划分)"]
         direction TB
-        DR_Driver["SPMDDriver (Ray 角色)<br/>(SPMD 网格监督者与准入协调中心)"]
-        DR_FSM["DriverStateMachine (状态机)<br/>与 BoundedEffectScheduler"]
-        DR_Exec["RayWorkerExecutor<br/>与 DriverComponentRegistry (工作进程执行代理)"]
+        DR_Coordinator["SPMDCoordinator (Ray 角色)<br/>(SPMD 网格监督者与准入协调中心)"]
+        DR_FSM["CoordinatorStateMachine (状态机)<br/>与 BoundedEffectScheduler"]
+        DR_Exec["RayWorkerExecutor<br/>与 CoordinatorComponentRegistry (工作进程执行代理)"]
         DR_Credit["CreditManager (信用窗口/边)<br/>与 SPMDSynchronizer (MaxRankStepSkewSyncPolicy 步进防倾斜同步)"]
         DR_Mon["SnapshotOrchestrator<br/>与 HeartbeatManager (快照编排与就绪聚合)"]
         
-        DR_Driver --- DR_FSM
-        DR_Driver --> DR_Exec
-        DR_Driver --> DR_Credit
-        DR_Driver --> DR_Mon
+        DR_Coordinator --- DR_FSM
+        DR_Coordinator --> DR_Exec
+        DR_Coordinator --> DR_Credit
+        DR_Coordinator --> DR_Mon
     end
 
     subgraph WorkerPlane["工作进程/执行平面 (Worker / Execution Plane - 按分片/Rank划分)"]
@@ -133,31 +133,31 @@ flowchart TB
 
     subgraph CrossCutting["观测、监控、性能分析与横切基础设施 (Cross-Cutting Plane)"]
         direction LR
-        CC_Mon["fluxway.monitoring 常驻监控系统<br/>(Controller/Driver/WorkerMonitorRuntime、AnomalyEngine、<br/>MonitorSinkRegistry: Ray Metrics / JSONL Spool / OTLP / Kafka)"]
+        CC_Mon["fluxway.monitoring 常驻监控系统<br/>(Controller/Coordinator/WorkerMonitorRuntime、AnomalyEngine、<br/>MonitorSinkRegistry: Ray Metrics / JSONL Spool / OTLP / Kafka)"]
         CC_Diag["fluxway.diagnostics 诊断系统<br/>(prepare_worker_runtime_env 启动注入、Ray SIGTERM 拦截、<br/>非阻塞管道守护输出、进程退出归因)"]
         CC_Prof["fluxway.profiler 性能分析系统<br/>(ProfilerRuntimeFactory、PerfettoTraceWriter、<br/>HLC 混合逻辑时钟同步、分层跟踪作用域)"]
         CC_Res["fluxway.common 基础构件<br/>(ResourceRegistry 动态资源、LogicalPartitionBinding 分片绑定、msgpack_codec)"]
     end
 
     %% Inter-plane control and supervision flows
-    CP_SPMD ==>|"Supervise Drivers & Distribute Projections"| DR_Driver
-    CP_Sched -.->|"Allocate Placement Groups"| DR_Driver
-    DR_Exec ==>|"Supervise Workers & Forward Control Admissions"| WK_Lifecycle
-    DR_Credit -.->|"Manage Stage Credit & Skew Bounds"| WK_SourcePipe
-    WK_SourcePipe -.->|"Async Source ACKs & Step Reports"| CP_Ledger
-    WK_Ckpt -.->|"Component Manifests & 2PC Permits"| CP_Ckpt
-    DR_Mon -.->|"Driver / Worker Readiness & Telemetry"| CP_HBFc
+    CP_SPMD ==>|"监督协调器并下发计算图投影"| DR_Coordinator
+    CP_Sched -.->|"分配 Ray 放置组"| DR_Coordinator
+    DR_Exec ==>|"监督工作进程并转发控制准入"| WK_Lifecycle
+    DR_Credit -.->|"管理阶段信用与防倾斜上限"| WK_SourcePipe
+    WK_SourcePipe -.->|"异步来源确认与步进汇报"| CP_Ledger
+    WK_Ckpt -.->|"组件清单与两阶段提交许可"| CP_Ckpt
+    DR_Mon -.->|"协调器与工作进程就绪及遥测"| CP_HBFc
 
     %% Worker to Data Plane flows
-    WK_PlanExec ==>|"1. Publish Tensor Outputs (SEND_OUTPUT)"| DP_Out
-    DP_Backends ==>|"2. P2P Transport (Axon / Ray Carrier) to Remote Workers"| WK_Mailbox
-    WK_PlanExec -.->|"3. Return Leases & Retires (InputGrant / MESI)"| DP_Coherence
+    WK_PlanExec ==>|"1. 发布输出张量 (SEND_OUTPUT)"| DP_Out
+    DP_Backends ==>|"2. 点对点传输 (Axon / Ray) 至远端工作进程"| WK_Mailbox
+    WK_PlanExec -.->|"3. 归还消费租约与退役通知 (InputGrant / MESI)"| DP_Coherence
 
     %% Cross-cutting observability
-    CC_Diag -.-|"Signal Intercept & Exit Attribution"| WorkerPlane
-    CC_Prof -.-|"Perfetto Tracing & Unified HLC Clock"| WorkerPlane
-    CC_Prof -.-|"Trace Carrier Context"| DataPlane
-    CC_Res -.-|"Runtime Handles & DLPack Device Context"| WorkerPlane
+    CC_Diag -.-|"信号拦截与退出归因"| WorkerPlane
+    CC_Prof -.-|"Perfetto 追踪与 HLC 时钟同步"| WorkerPlane
+    CC_Prof -.-|"追踪载体上下文"| DataPlane
+    CC_Res -.-|"运行时句柄与 DLPack 设备上下文"| WorkerPlane
 
 ```
 
@@ -166,16 +166,16 @@ flowchart TB
 #### 1. 控制平面 (`fluxway.control_plane`)
 - **主控制器与生命周期中心**：`ControllerActor` / `Controller` 担任全局编排中心。`ExecutionLifecycle` 严格把控启动、恢复、排空（Drain）、检查点事务、准入下发以及故障传播的执行顺序。
 - **纯状态机与效应调度器**：`ControllerStateMachine` (`ControllerFSM`) 以纯状态转移归约集群状态。外部副作用由 `BoundedLifecycleEffectScheduler` 在有界容量通道中调度（`ASYNC` 处理可等待 I/O，`THREAD` 处理阻塞调用，`PROCESS` 处理 CPU 密集型编译）。
-- **SPMD 与驱动拓扑管理**：`SPMDManager` 与 `SPMDHandle` 维护 SPMD 网格拓扑关系，负责驱动器（Driver）角色的创建、拓扑注册与生命周期管理。
+- **SPMD 与协调器管理**：`SPMDManager` 与 `SPMDHandle` 维护 SPMD 网格拓扑，负责协调器（`SPMDCoordinator`）角色的创建、拓扑注册与生命周期管理。
 - **放置求解与资源调度**：`PlacementPlanner` 求解多维约束与按优先级排序的目标（`PlacementRecipe`），通过 `PGManager` 与 `Scheduler` 将其映射为带有 `STRICT_SPREAD` 绑定的 Ray 异构放置组（Placement Group）。
-- **健康监测与全局流控**：`HeartbeatManager` 汇总驱动器就绪心跳并监控节点存活；`FlowControlManager` 管理全局步进准入边界与缓冲区配额。
-- **数据源规划与账本管理**：`IngestionLayoutPlanningComponent` 将数据扫描与布局规划隔离在专用 `IOLane` 中，`SourceProgressSupervisor` 事件驱动补窗，`LogicalWorkLedger` 维护任务纪元、租约、确认前沿与提交切点，`AlgebraicLayoutCompiler` 编译输出 `CompiledIngestionLayout` 与 `WorkerCompiledLayout`。
+- **健康监测与全局流控**：`HeartbeatManager` 汇总协调器就绪心跳并监控节点存活；`FlowControlManager` 管理全局步进准入边界与缓冲区配额。
+- **数据源规划与账本管理**：`IngestionLayoutPlanningComponent` 将数据扫描与布局规划隔离在专用 `IOLane` 中，`SourceProgressSupervisor` 按事件驱动补窗，`LogicalWorkLedger` 维护任务纪元、租约、确认前沿与提交切点，`AlgebraicLayoutCompiler` 编译输出 `CompiledIngestionLayout` 与 `WorkerCompiledLayout`。
 - **检查点事务编排**：`FluxwayCheckpointer` 与 `CheckpointRepository` 协调两阶段提交事务（`STAGED` -> `COMMIT_DECIDED` -> `COMMITTED` / `ABANDONED`）。`CheckpointRetentionCoordinator` 负责版本保留与清理，`CheckpointComponentRegistry` 集成可插拔状态组件（`SafeTensors`、`Orbax`、`WorkerLocalCheckpointComponent`、`StateCheckpointComponent`）。
 
-#### 2. 驱动/协调平面 (`fluxway.spmd_runtime.driver`)
-- **SPMD 驱动监督者**：`SPMDDriver` 作为单个 SPMD 网格节点的协调根节点。
-- **驱动器状态机**：`DriverStateMachine` (`DriverFSM`) 负责本地网格状态转移，通过 `BoundedLifecycleEffectScheduler` 调度执行副作用。
-- **工作进程代理执行**：`RayWorkerExecutor` 与 `DriverComponentRegistry` 向工作进程下发计算图投影并转发控制准入。
+#### 2. 协调平面 (`fluxway.spmd_runtime.coordinator`)
+- **SPMD 协调器角色**：`SPMDCoordinator` 作为单个 SPMD 网格节点的协调根节点。
+- **协调器状态机**：`CoordinatorStateMachine` (`CoordinatorFSM`) 负责本地网格状态转移，通过 `BoundedLifecycleEffectScheduler` 调度执行副作用。
+- **工作进程代理执行**：`RayWorkerExecutor` 与 `CoordinatorComponentRegistry` 向工作进程下发计算图投影并转发控制准入。
 - **流控信用管理**：`CreditManager` 跟踪跨阶段依赖缓冲区（`CreditWindow`、`CreditEdge`、`UpstreamCreditState`），防止缓冲区无限膨胀。
 - **步进同步与防倾斜**：`SPMDSynchronizer` 基于 `MaxRankStepSkewSyncPolicy` 协调网格内部各 rank 的步进推进。通过 `SPMDConfig.max_rank_step_skew` 约束最快与最慢 rank 之间已完成步数的最大差值：`0` 表示严格步进锁定（Lockstep），`N > 0` 则允许领先 rank 最多超前完成 `N` 步，超出后暂停准入调度。该 rank 级防倾斜同步约束完全独立于算子流水线深度与跨 SPMD 信用窗口。支持通过 `@spmd(max_rank_step_skew=...)` 静态声明，或通过 `bind_spmd(..., max_rank_step_skew=...)` 动态配置：
 
@@ -188,7 +188,7 @@ flowchart TB
   class Input:
       ...
   ```
-- **局部快照与健康聚合**：`SnapshotOrchestrator` 在检查点期间编排本地工作进程状态快照，`HeartbeatManager` 聚合工作进程健康与就绪状态。
+- **局部快照与健康聚合**：`SnapshotOrchestrator` 在检查点期间编排本地工作进程状态快照；`HeartbeatManager` 通过 `PeriodicAsyncLoop` 在协调器事件循环上非阻塞聚合工作进程健康与就绪状态。
 
 #### 3. 工作进程/执行平面 (`fluxway.spmd_runtime.worker`)
 - **SPMD 工作进程实体**：`SPMDWorker` 对应 SPMD 网格物理坐标上的分片工作节点，执行具体算子计算。
@@ -203,7 +203,7 @@ flowchart TB
 - **算子邮箱、直接落地与输入组装**：基于统一 `OperatorMailbox` 抽象，严格区分 `DirectLocalMailbox`（面向 `local_only` 边的零锁直通入站）与 `DelegatedWorkerMailbox`（委托 `WorkerMailbox` 处理分布式步进栅障与依赖裁决）。分层包 `fluxway/spmd_runtime/worker/assembly/`（`buffer_domain.py`、`shard_ops.py`、`sinks.py`、`coordinator.py`、`strategies.py`）作为单一事实来源，统一提供可变暂存缓冲域、分片与来源索引操作、多态 `PlacementSink`（`ContiguousSliceSink`、`IndexedScatterSink`）、`TargetPlacementCoordinator` 预接收切片预留、跨生产者 `global_shape` 共识校验以及静态、动态转静态与融合转动态装配。
 - **算子管理与分发**：`OperatorManager` 与 `ExecutionDispatcher` 负责算子实例管理、生命周期挂钩以及依赖路由解析。
 - **执行通道划分**：`UserCallableExecutor` 在进程内通道（`UserCallableLane`）运行用户算子；对于需要进程隔离的算子（如 `BaseReader`、`GrainReader`），由 `WorkerProcessCallRuntime` 调度独立子进程算子（Worker Process Operators）。
-- **本地状态持久化**：`WorkerCheckpointCoordinator` 与 `CheckpointActivity` 负责在检查点切点处保持执行门关闭并持久化本地组件状态。
+- **本地状态持久化与执行诊断**：`WorkerCheckpointCoordinator` 与 `CheckpointActivity` 负责在检查点切点处保持执行门关闭并持久化本地组件状态；`fluxway.spmd_runtime.worker.diagnostics` 提供无副作用的执行停滞与等待状态诊断快照。
 
 #### 4. 数据与传输平面 (`fluxway.transport` 与 `fluxway.rpc`)
 - **出站数据面与批处理**：`LocalWorkerDataPlane` 与 `BatchingDataPlaneExecutor` 将出站张量帧聚合成批次进行高效传输。
@@ -225,11 +225,11 @@ flowchart TB
   - 高性能汇聚内核：`FrameTableKernel`、`ragged.py` 以及用于加速帧表拼接的 Numba JIT 内核。
 
 #### 5. 观测、监控、性能分析与横切基础设施 (`fluxway.monitoring`、`fluxway.diagnostics`、`fluxway.profiler`、`fluxway.common`)
-- **常驻运行时监控 (`fluxway.monitoring`)**：覆盖 Worker、Driver 与 Controller 的低开销监控系统。默认按 SPMD 聚合后向 `ray.util.metrics` 上报低基数指标，摘要随现有心跳一起携带（稳态无新增 RPC、无 GPU 同步），明细与事件通过有界异步队列 `AsyncBatchDispatcher` 批量导出到可插拔后端（`JsonlSpoolConfig`、`OtlpExporterConfig`、`KafkaExporterConfig`），并对外提供 `fw.metrics` 以及 `GraphExecution.health()` / `telemetry()` / `anomalies()` / `events()` / `inspect_ray_state()` 查询接口。详见[监控与可观测性](monitoring_zh.md)。
+- **常驻运行时监控 (`fluxway.monitoring`)**：覆盖 Worker、Coordinator 与 Controller 的低开销监控系统。默认按 SPMD 聚合后向 `ray.util.metrics` 上报低基数指标，摘要随现有心跳一起携带（稳态无新增 RPC、无 GPU 同步），明细与事件通过有界异步队列 `AsyncBatchDispatcher` 批量导出到可插拔后端（`JsonlSpoolConfig`、`OtlpExporterConfig`、`KafkaExporterConfig`），并对外提供 `fw.metrics` 以及 `GraphExecution.health()` / `telemetry()` / `anomalies()` / `events()` / `inspect_ray_state()` 查询接口。详见[监控与可观测性](monitoring_zh.md)。
 - **非阻塞诊断与信号捕获**：`prepare_worker_runtime_env` 向 Ray 工作进程注入 `worker_process_setup_hook`，拦截 Ray SIGTERM 处理，通过非阻塞管道（`os.pipe()` 配合 `os.set_blocking(..., False)`）向后台守护输出线程（`_SignalEventEmitter`）投递事件，避免在信号处理上下文中执行阻塞 I/O；`report_actor_exit` 精准归因外部驱逐与抢占。
 - **高精分布式 Profiler**：`ProfilerRuntimeFactory` 与 `PerfettoTraceWriter` 输出 Perfetto `.pftrace` 跟踪文件与 Google Model Explorer 计算图，基于混合逻辑时钟（`TraceClockSource` HLC）对齐多节点时间戳，提供分层跟踪作用域（`async_scope`、`function_scope`）和由 `scope().launched()` 显式标记的用户发射边界。
 - **动态资源注册中心**：`ResourceRegistry` 与 `LogicalPartitionBinding` 在运行时跨分片绑定动态资源句柄（`ResourceHandle(namespace, resource_id)`）。
-- **多框架与序列化适配**：通过 DLPack 协议统一适配 JAX、PyTorch 与 NumPy 张量后端；通过 `msgpack_codec.py` 二进制序列化事务清单与持久化元数据。
+- **张量后端注册表与序列化**：`TensorBackendRegistry`（`fluxway.common.tensor.backend.registry`）统一管理可插拔张量后端（PyTorch、Hybrid、JAX），支持零拷贝 DLPack 桥接与 `SPMDConfig` 快速失败校验；`msgpack_codec.py` 负责事务清单与持久化元数据的二进制序列化。
 
 ## 构建并检查计算图
 
@@ -287,14 +287,14 @@ assert compiled.spmd("source").outgoing[0] is compiled.dependencies[0]
 
 | 对象 | 负责的工作 |
 | --- | --- |
-| 控制器 | 图生命周期、资源放置、驱动器、心跳、排空、检查点编排与故障传播 |
-| 驱动器 | 监督工作进程，转发控制命令 |
+| 控制器 | 图生命周期、资源放置、协调器、心跳、排空、检查点编排与故障传播 |
+| 协调器 | 监督工作进程，转发控制命令 |
 | 工作进程 | 本地执行、准入、待执行步骤、传输交付和本地计划 |
 | `ExecutionLifecycle` | 启动、恢复、准入交付、检查点后继续执行及故障处理的顺序 |
 
-驱动器心跳只报告就绪情况，不授权开始执行。详细状态流见[执行生命周期](execution_lifecycle_zh.md)。
+协调器心跳只报告就绪情况，不授权开始执行。详细状态流见[执行生命周期](execution_lifecycle_zh.md)。
 
-控制器和驱动器使用纯状态转移：锁内只提交状态与失败记录，释放锁后才执行外部操作。来源进度由唯一的监督器管理；终止清理和工作进程资源释放各自复用同一个异步结果，重复请求不会创建重复任务。
+控制器和协调器使用纯状态转移：锁内只提交状态与失败记录，释放锁后才执行外部操作。来源进度由唯一的监督器管理；终止清理和工作进程资源释放各自复用同一个异步结果，重复请求不会创建重复任务。
 
 `BoundedLifecycleEffectScheduler` 以有界队列和固定数量的执行任务处理外部操作。同一排序键串行，不同键在容量内并发；队列满时抛出异常。真正可等待的输入输出使用 `ASYNC`，短阻塞调用或释放 GIL 的调用使用 `THREAD`，可序列化的纯 Python 计算使用 `PROCESS`。结果带有 `state_revision`，状态拥有者忽略过期结果。仅写成 `async def` 不会把阻塞代码移出事件循环。
 
@@ -316,9 +316,9 @@ CPU 与 Ray 承载方式下，接收完成表示数据帧已通过准入并进�
 
 ## 排空与恢复
 
-`DrainBoundary` 统一归约已观察、已准入、已排空和已提交的边界。控制器据此产生 `DrainAdmission(revision, target, terminal_cut)`，通过控制消息和完成报告交接。驱动器与工作进程先拒绝过期或冲突版本，再开放有限执行范围。排空完成要求全部已登记参与者在当前准入版本下报告完成。
+`DrainBoundary` 统一归约已观察、已准入、已排空和已提交的边界。控制器据此产生 `DrainAdmission(revision, target, terminal_cut)`，通过控制消息和完成报告交接。协调器与工作进程先拒绝过期或冲突版本，再开放有限执行范围。排空完成要求全部已登记参与者在当前准入版本下报告完成。
 
-控制器锁内不等待远程调用、来源确认或检查点取消。排空后、准备检查点前，需要确认来源任务已完整确认。恢复先重建逻辑计划与物理绑定，应用已提交位置，再恢复模型与运行状态；此时工作进程的执行门保持关闭。驱动器继续执行时只重置检查点记账，新的准入才提供下一段执行范围。
+控制器锁内不等待远程调用、来源确认或检查点取消。排空后、准备检查点前，需要确认来源任务已完整确认。恢复先重建逻辑计划与物理绑定，应用已提交位置，再恢复模型与运行状态；此时工作进程的执行门保持关闭。协调器继续执行时只重置检查点记账，新的准入才提供下一段执行范围。
 
 ## 检查点事务
 
@@ -346,7 +346,7 @@ flowchart LR
 
 ## 摄取布局与来源协调
 
-适配器 `IngestionSourceAdapter` 按有界请求返回不可变的 `SourceScanResult`。控制器中的 `SourceProgressSupervisor` 负责事件驱动的扫描与激活发布。编译器先构建由 `SourceWorkKey(epoch, step, assignment_id)` 标识的规范任务，再按当前读取配额绑定为瞬态的 `WorkerLayoutDescriptor`。只有 `LogicalWorkLedger` 管理租约、确认前沿和已提交位置，驱动器不保存激活检查点状态。
+适配器 `IngestionSourceAdapter` 按有界请求返回不可变的 `SourceScanResult`。控制器中的 `SourceProgressSupervisor` 负责事件驱动的扫描与激活发布。编译器先构建由 `SourceWorkKey(epoch, step, assignment_id)` 标识的规范任务，再按当前读取配额绑定为瞬态的 `WorkerLayoutDescriptor`。只有 `LogicalWorkLedger` 管理租约、确认前沿和已提交位置，协调器不保存激活检查点状态。
 
 `IngestionLayoutPlanningComponent` 统一管理来源绑定与适配器的生命周期。绑定构造、数据扫描和资源关闭均在专用 `IOLane` 中执行，纯编译使用常驻进程池。规划器关闭时拒绝新请求并等待已有任务落盘，随后并发释放适配器并退出编译池，最后彻底回收各通道。
 
@@ -356,7 +356,7 @@ flowchart LR
 
 `SourceExecutionScope` 管理工作进程窗口安装、活跃步骤索引和瞬态授权。它按算子流水深度批量请求，只获取信用额度允许的完整步骤前缀。普通检查点继续使用当前作用域；恢复使用新的执行角色，随后才激活来源。确认通过有界异步队列提交，容量满时施加背压。
 
-公开启动入口启动生命周期，控制器监督器负责补窗；适配器自身不调度补窗。规划器支持暂时无新数据和待补齐尾部。持久化切点会回收已完成的控制器窗口、账本绑定和扫描观察，并保留连续性锚点；工作进程安装窗口与驱动器激活摘要仍被保留，因此按窗口增长的元数据仍需验证。示例与限制见[来源协调](source_coordination_zh.md)和[来源任务协议](source_spmd_formal_protocol_zh.md)。
+公开启动入口启动生命周期，控制器监督器负责补窗；适配器自身不调度补窗。规划器支持暂时无新数据和待补齐尾部。持久化切点会回收已完成的控制器窗口、账本绑定和扫描观察，同时保留连续性锚点、工作进程安装窗口与协调器激活摘要。示例与协议边界见[来源协调](source_coordination_zh.md)和[来源任务协议](source_spmd_formal_protocol_zh.md)。
 
 ## 进程诊断与信号捕获
 
