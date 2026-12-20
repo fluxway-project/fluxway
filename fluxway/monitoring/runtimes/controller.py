@@ -58,7 +58,7 @@ class ControllerMonitorRuntime:
         self._final_details: dict[str, SpmdTelemetryDetail] = {}
         self._active: tuple[AnomalyRecord, ...] = ()
         self._state: str | None = None
-        self._driver_hb_times: dict[str, float] = {}
+        self._coordinator_hb_times: dict[str, float] = {}
         self._bus = MonitorTelemetryBus(
             config,
             source=self._source,
@@ -168,13 +168,13 @@ class ControllerMonitorRuntime:
         if self._anomaly_engine is not None:
             self._anomaly_engine.register_hook(hook)
 
-    def observe_driver_heartbeat(self, heartbeat: Any) -> None:
+    def observe_coordinator_heartbeat(self, heartbeat: Any) -> None:
         if not self._enabled:
             return
         spmd_id = str(getattr(heartbeat, "spmd_id", ""))
         if not spmd_id or spmd_id in self._final_details:
             return
-        self._driver_hb_times[spmd_id] = time.time()
+        self._coordinator_hb_times[spmd_id] = time.time()
         summary = getattr(heartbeat, "monitor_summary", None)
         if isinstance(summary, SpmdTelemetrySummary):
             self._spmd_summaries[spmd_id] = summary
@@ -301,14 +301,15 @@ class ControllerMonitorRuntime:
         now = time.time()
         if self._enabled and self._anomaly_engine is not None:
             ages = {
-                sid: max(0.0, now - ts) for sid, ts in self._driver_hb_times.items()
+                sid: max(0.0, now - ts)
+                for sid, ts in self._coordinator_hb_times.items()
             }
             ctx = AnomalyEvalContext(
                 spmd_id="controller",
                 now=now,
                 thresholds=self._config.thresholds,
                 heartbeat_timeout_s=heartbeat_timeout_s,
-                driver_heartbeat_ages_s=ages,
+                coordinator_heartbeat_ages_s=ages,
             )
             ctrl_active, ctrl_emitted = self._anomaly_engine.evaluate(ctx)
             await self._anomaly_engine.drain_hooks()

@@ -518,7 +518,7 @@ def main():
         "--profiler-clock-sync-rounds",
         type=int,
         default=8,
-        help="Clock sync ping-pong rounds per controller/driver/worker edge",
+        help="Clock sync ping-pong rounds per controller/coordinator/worker edge",
     )
     parser.add_argument(
         "--profiler-max-clock-uncertainty-us",

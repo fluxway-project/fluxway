@@ -10,7 +10,7 @@ from fluxway.common.graph import (
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import AsyncStepConfig, Graph, Node, SPMDConfig
 from fluxway.control_plane.async_manager.manager import AsyncStepManager
-from fluxway.spmd_runtime.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.coordinator.coordinator import SPMDCoordinator
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
 
@@ -82,8 +82,8 @@ def test_spmd_compiled_graph_caches_canonical_operator_ids() -> None:
     assert plan.operator_ids is plan.operator_ids
 
 
-def test_driver_registers_only_compiled_graph_operators() -> None:
-    driver = SPMDDriver.__ray_actor_class__(  # type: ignore[attr-defined]
+def test_coordinator_registers_only_compiled_graph_operators() -> None:
+    coordinator = SPMDCoordinator.__ray_actor_class__(  # type: ignore[attr-defined]
         spmd_id="train",
         config=_config("train", "update", "forward"),
         placement_group=None,
@@ -95,14 +95,14 @@ def test_driver_registers_only_compiled_graph_operators() -> None:
     )
 
     drained: list[bool] = []
-    driver.spmd_synchronizer.drain_to_step_count(1, lambda: drained.append(True))
+    coordinator.spmd_synchronizer.drain_to_step_count(1, lambda: drained.append(True))
     for rank in range(2):
-        driver.spmd_synchronizer.report_worker_op_completed(rank, "not-active", 1)
-        driver.spmd_synchronizer.report_worker_op_completed(rank, "forward", 1)
+        coordinator.spmd_synchronizer.report_worker_op_completed(rank, "not-active", 1)
+        coordinator.spmd_synchronizer.report_worker_op_completed(rank, "forward", 1)
     assert drained == []
 
     for rank in range(2):
-        driver.spmd_synchronizer.report_worker_op_completed(rank, "update", 1)
+        coordinator.spmd_synchronizer.report_worker_op_completed(rank, "update", 1)
     assert drained == [True]
 
 
@@ -121,7 +121,7 @@ def test_async_manager_completes_only_compiled_graph_operators() -> None:
 def test_active_operator_consumers_reject_missing_compiled_graph() -> None:
     config = SPMDConfig(spmd_id="train")
     with pytest.raises(RuntimeError, match="has no graph view"):
-        SPMDDriver.__ray_actor_class__(  # type: ignore[attr-defined]
+        SPMDCoordinator.__ray_actor_class__(  # type: ignore[attr-defined]
             spmd_id="train",
             config=config,
             placement_group=None,

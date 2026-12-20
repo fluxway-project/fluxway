@@ -184,7 +184,7 @@ class AnomalyEvalContext:
     max_rank_step_skew: int = 0
     locked_worker_count: int = 0
     heartbeat_timeout_s: float = 90.0
-    driver_heartbeat_ages_s: Mapping[str, float] = field(default_factory=dict)
+    coordinator_heartbeat_ages_s: Mapping[str, float] = field(default_factory=dict)
 
 
 class AnomalyRule(Protocol):

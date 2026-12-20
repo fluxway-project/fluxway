@@ -146,8 +146,8 @@ class PGManager:
                     assignment.node_id for assignment in assignments
                 ),
                 worker_resources=dict(next(iter(resource_vectors))),
-                driver_bundle_index=node_to_bundle[rank_zero.node_id],
-                driver_resources=dict(rank_zero.driver_resources),
+                coordinator_bundle_index=node_to_bundle[rank_zero.node_id],
+                coordinator_resources=dict(rank_zero.coordinator_resources),
             )
         return worker_groups
 

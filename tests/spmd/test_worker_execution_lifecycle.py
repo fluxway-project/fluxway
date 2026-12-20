@@ -10,19 +10,19 @@ from fluxway.common.types import (
     ControllerEvent,
     ControllerState,
     DrainBoundary,
-    DriverEvent,
-    DriverState,
+    CoordinatorEvent,
+    CoordinatorState,
     WorkerHeartbeat,
     WorkerStatus,
 )
-from fluxway.spmd_runtime.driver.executor.base import WorkerShutdownResult
+from fluxway.spmd_runtime.coordinator.executor.base import WorkerShutdownResult
 from fluxway.spmd_runtime.worker.checkpoint_activity import CheckpointActivity
 from fluxway.spmd_runtime.worker.lifecycle import WorkerExecutionLifecycle, WorkerPhase
 from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
 from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.control_plane.errors import ExecutionFailedError
 from tests.control_plane.test_execution_lifecycle import harness
-from tests.spmd.test_driver_failure_channel import _driver
+from tests.spmd.test_coordinator_failure_channel import _coordinator
 
 
 def fresh_worker():
@@ -93,7 +93,7 @@ async def test_pending_restore_preserves_heartbeat_progress_and_excludes_activat
 
     worker._drain_outbound_tasks = AsyncMock()
     worker._get_checkpoint_coordinator = lambda _: SimpleNamespace(restore=restore)
-    worker._driver_handle = MagicMock()
+    worker._coordinator_handle = MagicMock()
     worker._checkpoint_activity = CheckpointActivity()
     pending = asyncio.create_task(
         worker.checkpoint_restore(
@@ -112,7 +112,7 @@ async def test_pending_restore_preserves_heartbeat_progress_and_excludes_activat
             worker.activate_execution()
         await asyncio.wait_for(worker._send_heartbeat(), 1)
         heartbeat = (
-            worker._driver_handle.receive_worker_heartbeat.remote.call_args.args[1]
+            worker._coordinator_handle.receive_worker_heartbeat.remote.call_args.args[1]
         )
         assert heartbeat.status is WorkerStatus.RESTORING
         assert not pending.done()
@@ -123,10 +123,10 @@ async def test_pending_restore_preserves_heartbeat_progress_and_excludes_activat
     assert worker.is_running()
 
 
-def test_ready_heartbeat_does_not_authorize_driver_start():
-    driver, _ = _driver()
-    driver.state_machine.reset()
-    driver.receive_worker_heartbeat(
+def test_ready_heartbeat_does_not_authorize_coordinator_start():
+    coordinator, _ = _coordinator()
+    coordinator.state_machine.reset()
+    coordinator.receive_worker_heartbeat(
         0,
         WorkerHeartbeat(
             rank=0,
@@ -134,32 +134,32 @@ def test_ready_heartbeat_does_not_authorize_driver_start():
             status=WorkerStatus.READY,
         ),
     )
-    assert driver._topology_ready
-    assert driver.state_machine.state is DriverState.READY
+    assert coordinator._topology_ready
+    assert coordinator.state_machine.state is CoordinatorState.READY
 
 
 @pytest.mark.asyncio
-async def test_driver_activation_reserves_phase_without_locking_heartbeat():
-    driver, _ = _driver()
-    driver.state_machine.reset()
-    driver.state_machine.require_transition(DriverEvent.INIT_COMPLETE)
+async def test_coordinator_activation_reserves_phase_without_locking_heartbeat():
+    coordinator, _ = _coordinator()
+    coordinator.state_machine.reset()
+    coordinator.state_machine.require_transition(CoordinatorEvent.INIT_COMPLETE)
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def activate():
         entered.set()
         await release.wait()
 
-    driver.executor = SimpleNamespace(activate_execution=activate)
-    driver._notify_driver_components = AsyncMock()
-    task = asyncio.create_task(driver.activate_execution())
+    coordinator.executor = SimpleNamespace(activate_execution=activate)
+    coordinator._notify_coordinator_components = AsyncMock()
+    task = asyncio.create_task(coordinator.activate_execution())
     await asyncio.wait_for(entered.wait(), 1)
     try:
-        state = driver.state_machine.state
-        assert state is DriverState.ACTIVATING
-        assert not driver.state_machine.can_transition(
-            DriverState.ACTIVATING, DriverEvent.RESTORE_REQUESTED
+        state = coordinator.state_machine.state
+        assert state is CoordinatorState.ACTIVATING
+        assert not coordinator.state_machine.can_transition(
+            CoordinatorState.ACTIVATING, CoordinatorEvent.RESTORE_REQUESTED
         )
-        driver.receive_worker_heartbeat(
+        coordinator.receive_worker_heartbeat(
             0,
             WorkerHeartbeat(
                 rank=0,
@@ -167,19 +167,19 @@ async def test_driver_activation_reserves_phase_without_locking_heartbeat():
                 status=WorkerStatus.READY,
             ),
         )
-        assert driver._topology_ready
+        assert coordinator._topology_ready
         assert not task.done()
     finally:
         release.set()
         await task
-    assert driver.state_machine.state is DriverState.RUNNING
+    assert coordinator.state_machine.state is CoordinatorState.RUNNING
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "event,outcome",
     [
-        (ControllerEvent.ALL_DRIVERS_COMPLETED, ControllerState.COMPLETED),
+        (ControllerEvent.ALL_COORDINATORS_COMPLETED, ControllerState.COMPLETED),
         (ControllerEvent.CANCEL, ControllerState.CANCELLED),
     ],
 )
@@ -243,31 +243,31 @@ async def test_failure_settles_pending_startup_before_reclamation():
 
 
 @pytest.mark.asyncio
-async def test_driver_stop_excludes_late_activation_and_shares_shutdown():
-    driver, _ = _driver()
-    driver.state_machine.reset()
-    driver.state_machine.require_transition(DriverEvent.INIT_COMPLETE)
+async def test_coordinator_stop_excludes_late_activation_and_shares_shutdown():
+    coordinator, _ = _coordinator()
+    coordinator.state_machine.reset()
+    coordinator.state_machine.require_transition(CoordinatorEvent.INIT_COMPLETE)
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def activate():
         entered.set()
         await release.wait()
 
-    driver.executor = SimpleNamespace(
+    coordinator.executor = SimpleNamespace(
         activate_execution=activate,
         stop_workers=AsyncMock(return_value=WorkerShutdownResult()),
     )
-    driver.heartbeat_manager.stop = AsyncMock()
-    driver._wait_for_driver_component_notifications = AsyncMock()
-    driver._notify_driver_components = AsyncMock()
-    activation = asyncio.create_task(driver.activate_execution())
+    coordinator.heartbeat_manager.stop = AsyncMock()
+    coordinator._wait_for_coordinator_component_notifications = AsyncMock()
+    coordinator._notify_coordinator_components = AsyncMock()
+    activation = asyncio.create_task(coordinator.activate_execution())
     await asyncio.wait_for(entered.wait(), 1)
-    await asyncio.gather(driver.stop(), driver.stop())
+    await asyncio.gather(coordinator.stop(), coordinator.stop())
     release.set()
     with pytest.raises(RuntimeError):
         await activation
-    assert driver.state_machine.state is DriverState.STOPPED
-    driver.executor.stop_workers.assert_awaited_once()
+    assert coordinator.state_machine.state is CoordinatorState.STOPPED
+    coordinator.executor.stop_workers.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -305,7 +305,7 @@ async def test_terminal_notification_failure_cannot_publish_success():
 
     controller._notify_control_plane_components = notify
     await controller._execution_lifecycle.transition(
-        ControllerEvent.ALL_DRIVERS_COMPLETED
+        ControllerEvent.ALL_COORDINATORS_COMPLETED
     )
     assert (
         await controller.state_machine.wait_until_terminal(1) is ControllerState.FAILED

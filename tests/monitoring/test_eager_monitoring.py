@@ -11,7 +11,7 @@ import fluxway as fw
 from fluxway.common.types import ExecutionWaitState, WorkerHeartbeat
 from fluxway.monitoring import (
     ControllerMonitorRuntime,
-    DriverMonitorRuntime,
+    CoordinatorMonitorRuntime,
     JsonlSpoolConfig,
     LifecycleEventKind,
     MonitorConfig,
@@ -146,9 +146,9 @@ def test_eager_session_disabled_and_ray_fail_fast() -> None:
             eager_session(MonitorConfig(metric_sinks=("ray",), event_sinks=()))
 
 
-def test_dynamic_eager_ops_on_driver_and_controller_runtimes() -> None:
+def test_dynamic_eager_ops_on_coordinator_and_controller_runtimes() -> None:
     cfg = MonitorConfig(metric_sinks=("memory",), event_sinks=("memory",))
-    driver_mon = DriverMonitorRuntime.from_config(
+    coordinator_mon = CoordinatorMonitorRuntime.from_config(
         cfg, spmd_id="dynamic_spmd", num_workers=0, max_rank_step_skew=0
     )
     hb = WorkerHeartbeat(
@@ -158,8 +158,8 @@ def test_dynamic_eager_ops_on_driver_and_controller_runtimes() -> None:
         execution_step=None,
         execution_wait_state=ExecutionWaitState.OPERATOR_EXECUTION_ACTIVE,
     )
-    driver_mon.observe_worker_heartbeat(0, hb)
-    summary = driver_mon.build_driver_summary(
+    coordinator_mon.observe_worker_heartbeat(0, hb)
+    summary = coordinator_mon.build_coordinator_summary(
         worker_heartbeats={0: hb},
         worker_steps_by_rank={0: {"dynamic_op_1": 3}},
         locked_worker_count=0,

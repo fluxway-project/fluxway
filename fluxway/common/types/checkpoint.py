@@ -629,7 +629,7 @@ class SpmdCheckpoint:
     source_topology: TopologySnapshot
     runtime_state: Mapping[str, Any]
     components: Mapping[str, CheckpointComponentPublication]
-    driver_components: Mapping[str, Any] = field(default_factory=dict)
+    coordinator_components: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if any(
@@ -637,8 +637,8 @@ class SpmdCheckpoint:
             for component_id, publication in self.components.items()
         ):
             raise ValueError("component publication does not match its mapping key")
-        if not isinstance(self.driver_components, Mapping):
-            raise TypeError("driver_components must be a mapping")
+        if not isinstance(self.coordinator_components, Mapping):
+            raise TypeError("coordinator_components must be a mapping")
 
 
 @dataclass(frozen=True, slots=True)

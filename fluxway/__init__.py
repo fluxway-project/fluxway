@@ -29,7 +29,7 @@ Usage:
 
 import ml_dtypes as _ml_dtypes  # noqa: F401
 
-# Force logging to be visible across driver + Ray worker processes.
+# Force logging to be visible across the Ray driver + Ray worker processes.
 # Users of this repo want INFO logs by default.
 from fluxway.common.core.logging import (
     ensure_logging_configured as _ensure_logging_configured,
@@ -40,9 +40,11 @@ from fluxway.common.core.markers import Control, ControlFlow, Data, DataFlow
 # SPMD & Common Types (imported first to initialize type definitions and prevent circular imports)
 from fluxway.common.graph.config import Graph, Node, SPMDConfig
 from fluxway.common.tensor.backend import (
+    TensorBackendRegistration,
+    TensorBackendRegistry,
+    configure_worker_backend,
     get_backend,
     set_backend,
-    set_hybrid_device,
     use_backend,
 )
 from fluxway.common.tensor.index_descriptor import (
@@ -287,9 +289,11 @@ __all__ = [
     "ShardingSpec",
     "SymmetryReceipt",
     "TransportTensor",
+    "TensorBackendRegistration",
+    "TensorBackendRegistry",
+    "configure_worker_backend",
     "get_backend",
     "set_backend",
-    "set_hybrid_device",
     "use_backend",
     # Resource Registry & Execution Binding
     "ResourceHandle",

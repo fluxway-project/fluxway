@@ -76,7 +76,7 @@ def test_global_scope(target):
 
 
 @pytest.mark.parametrize("target", [{}, {"rank": 0}])
-def test_driver_scope_is_local_to_spmd(target):
+def test_coordinator_scope_is_local_to_spmd(target):
     source = trace(
         interval(0, 10, rank=None, step=None, phase=True),
         interval(1, 9),
@@ -265,7 +265,7 @@ async def test_partial_start_is_compensated(tmp_path):
         state[node] = change.enabled
 
     actor.spmd_manager.get_all_spmd_ids = lambda: list(state)
-    actor.spmd_manager.get_driver_handle = lambda node: NS(
+    actor.spmd_manager.get_coordinator_handle = lambda node: NS(
         set_profiler_recording=NS(remote=partial(remote, node))
     )
     with pytest.raises(RuntimeError, match="RPC failure"):

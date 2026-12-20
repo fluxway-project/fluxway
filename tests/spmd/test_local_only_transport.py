@@ -18,7 +18,7 @@ from fluxway.spmd_runtime.worker.data_plane import (
     CompiledSendPlan,
     CompiledSuccessorRoute,
 )
-from fluxway.spmd_runtime.worker.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox import WorkerMailbox, create_worker_mailbox
 from fluxway.spmd_runtime.worker.data_plane_executor import _validate_local_only_batch
 from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
     ExecutionResult,
@@ -720,7 +720,7 @@ async def test_send_output_all_local_only_returns_no_background_tasks_with_profi
         _successor_handlers={},
         _operator_send_context_cache={},
         _profiler_runtime=profiler_runtime,
-        _mailbox=profiler_runtime.create_worker_mailbox(),
+        _mailbox=create_worker_mailbox(profiler_runtime),
         _barriers_declared={},
         _op_manager=op_manager,
         op_manager=op_manager,
@@ -728,7 +728,7 @@ async def test_send_output_all_local_only_returns_no_background_tasks_with_profi
         _data_plane_batch_flush_us=0,
         _data_plane_executor=None,
         _delivery_runtime=types.SimpleNamespace(submit=None),
-        _driver_handle=None,
+        _coordinator_handle=None,
         receive_transport_frames=_receive_transport_frames,
         receive_control=_receive_control,
         _coherence_directory=CoherenceDirectory(),

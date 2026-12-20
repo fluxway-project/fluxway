@@ -21,7 +21,7 @@ class ControllerStateMachine:
     State machine for Controller lifecycle management.
 
     Handles state transitions based on events from heartbeat manager
-    and driver reports. Supports async callbacks for Ray Actor.
+    and coordinator reports. Supports async callbacks for Ray Actor.
     """
 
     def __init__(self, controller: "ControllerActor"):  # type: ignore
@@ -56,7 +56,7 @@ class ControllerStateMachine:
         Args:
             event: The event to trigger
             **kwargs: Additional event data
-                - spmd_id: SPMD ID (for DRIVER_ERROR)
+                - spmd_id: SPMD ID (for COORDINATOR_ERROR)
                 - failure: Structured execution failure
 
         Returns:
@@ -68,10 +68,10 @@ class ControllerStateMachine:
             current = self._state
             repeated_failure = (
                 current is ControllerState.FAILING
-                and event is ControllerEvent.DRIVER_ERROR
+                and event is ControllerEvent.COORDINATOR_ERROR
             )
             if repeated_failure:
-                self._record_driver_failure(kwargs)
+                self._record_coordinator_failure(kwargs)
                 failure_to_log = kwargs["failure"]
             else:
                 transition = plan_controller_transition(current, event)
@@ -88,8 +88,8 @@ class ControllerStateMachine:
                 assert transition is not None
                 next_state = transition.target_state
 
-            if not repeated_failure and event == ControllerEvent.DRIVER_ERROR:
-                self._record_driver_failure(kwargs)
+            if not repeated_failure and event == ControllerEvent.COORDINATOR_ERROR:
+                self._record_coordinator_failure(kwargs)
                 failure_to_log = kwargs["failure"]
             elif not repeated_failure and event == ControllerEvent.CLEANUP_FAILED:
                 self._record_reclaim_failure(kwargs)
@@ -169,16 +169,16 @@ class ControllerStateMachine:
     def get_failures(self) -> dict[str, ExecutionFailure]:
         return dict(self._failures)
 
-    def _record_driver_failure(self, event_data: dict) -> None:
+    def _record_coordinator_failure(self, event_data: dict) -> None:
         spmd_id = event_data.get("spmd_id")
         failure = event_data.get("failure")
         if not isinstance(spmd_id, str) or not spmd_id:
-            raise TypeError("DRIVER_ERROR requires a non-empty spmd_id.")
+            raise TypeError("COORDINATOR_ERROR requires a non-empty spmd_id.")
         if not isinstance(failure, ExecutionFailure):
-            raise TypeError("DRIVER_ERROR requires an ExecutionFailure.")
+            raise TypeError("COORDINATOR_ERROR requires an ExecutionFailure.")
         if spmd_id != failure.spmd_id:
             raise ValueError(
-                "DRIVER_ERROR spmd_id must match failure.spmd_id: "
+                "COORDINATOR_ERROR spmd_id must match failure.spmd_id: "
                 f"{spmd_id!r} != {failure.spmd_id!r}"
             )
         self._failures[spmd_id] = failure

@@ -1,4 +1,4 @@
-"""Driver-scoped monitoring runtime aggregating worker digests & running AnomalyEngine (Layer 4)."""
+"""Coordinator-scoped monitoring runtime aggregating worker digests & running AnomalyEngine (Layer 4)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Any
 import uuid
 
 from fluxway.monitoring.anomalies.engine import AnomalyEngine
-from fluxway.monitoring.anomalies.rules import default_driver_rules
+from fluxway.monitoring.anomalies.rules import default_coordinator_rules
 from fluxway.monitoring.catalog import Metrics
 from fluxway.monitoring.config import MonitorConfig
 from fluxway.monitoring.contracts import (
@@ -45,8 +45,8 @@ def _percentile(values: list[float], p: float) -> float:
     return ordered[idx]
 
 
-class DriverMonitorRuntime:
-    """Aggregates WorkerHeartbeat + WorkerTelemetryDigest on SPMDDriver."""
+class CoordinatorMonitorRuntime:
+    """Aggregates WorkerHeartbeat + WorkerTelemetryDigest on SPMDCoordinator."""
 
     def __init__(
         self,
@@ -61,14 +61,14 @@ class DriverMonitorRuntime:
         self._spmd_id = spmd_id
         self._num_workers = num_workers
         self._max_rank_step_skew = max_rank_step_skew
-        self._source = f"driver:{spmd_id}"
+        self._source = f"coordinator:{spmd_id}"
         self._enabled = config.enabled
         self._worker_digests: dict[int, WorkerTelemetryDigest] = {}
         self._last_detail: SpmdTelemetryDetail | None = None
         self._bus = MonitorTelemetryBus(
             config,
             source=self._source,
-            actor_tag=f"driver_{spmd_id}",
+            actor_tag=f"coordinator_{spmd_id}",
             is_worker=False,
             include_event_sinks=True,
             include_event_ring=False,
@@ -76,7 +76,7 @@ class DriverMonitorRuntime:
         )
         self._anomaly_engine: AnomalyEngine | None = (
             AnomalyEngine(
-                default_driver_rules(),
+                default_coordinator_rules(),
                 overflow_policy=config.overflow_policy,
             )
             if self._enabled
@@ -92,7 +92,7 @@ class DriverMonitorRuntime:
         num_workers: int,
         max_rank_step_skew: int = 0,
         registry: MonitorSinkRegistry | None = None,
-    ) -> DriverMonitorRuntime:
+    ) -> CoordinatorMonitorRuntime:
         resolved = config if config is not None else MonitorConfig.disabled()
         return cls(
             resolved,
@@ -142,7 +142,7 @@ class DriverMonitorRuntime:
         self._bus.sample_periodically(interval, sample, fail)
 
     async def sample(self, **state: Any) -> None:
-        await asyncio.to_thread(self.build_driver_summary, **state)
+        await asyncio.to_thread(self.build_coordinator_summary, **state)
         if self._anomaly_engine is not None:
             await self._anomaly_engine.drain_hooks()
 
@@ -177,7 +177,7 @@ class DriverMonitorRuntime:
     ) -> None:
         self._worker_digests.update(digests)
 
-    def build_driver_summary(
+    def build_coordinator_summary(
         self,
         *,
         worker_heartbeats: Mapping[int, Any],
@@ -470,4 +470,4 @@ class DriverMonitorRuntime:
             )
 
 
-__all__ = ["DriverMonitorRuntime"]
+__all__ = ["CoordinatorMonitorRuntime"]

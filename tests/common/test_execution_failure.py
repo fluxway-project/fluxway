@@ -7,9 +7,9 @@ from ray import cloudpickle
 
 import fluxway
 from fluxway.common.types import (
-    DriverHeartbeat,
-    DriverState,
-    DriverStatus,
+    CoordinatorHeartbeat,
+    CoordinatorState,
+    CoordinatorStatus,
     ExecutionFailure,
     WorkerHeartbeat,
     WorkerStatus,
@@ -92,20 +92,20 @@ def test_heartbeat_uses_failure_as_the_only_error_fact() -> None:
         status=WorkerStatus.ERROR,
         failure=failure,
     )
-    driver = DriverHeartbeat(
+    coordinator = CoordinatorHeartbeat(
         spmd_id="dense",
         timestamp=1.0,
-        status=DriverStatus.ERROR,
-        state=DriverState.ERROR,
+        status=CoordinatorStatus.ERROR,
+        state=CoordinatorState.ERROR,
         failure=failure,
         num_workers=1,
         healthy_num_workers=0,
     )
 
     assert worker.failure is failure
-    assert driver.failure is failure
+    assert coordinator.failure is failure
     assert not hasattr(worker, "error_message")
-    assert not hasattr(driver, "error_message")
+    assert not hasattr(coordinator, "error_message")
 
 
 @pytest.mark.parametrize(
@@ -117,11 +117,11 @@ def test_heartbeat_uses_failure_as_the_only_error_fact() -> None:
             status=WorkerStatus.ERROR,
             failure=failure,
         ),
-        lambda failure: DriverHeartbeat(
+        lambda failure: CoordinatorHeartbeat(
             spmd_id="dense",
             timestamp=1.0,
-            status=DriverStatus.ERROR,
-            state=DriverState.ERROR,
+            status=CoordinatorStatus.ERROR,
+            state=CoordinatorState.ERROR,
             failure=failure,
         ),
     ),
@@ -140,11 +140,11 @@ def test_error_heartbeat_requires_failure(heartbeat) -> None:
             status=WorkerStatus.RUNNING,
             failure=failure,
         ),
-        lambda failure: DriverHeartbeat(
+        lambda failure: CoordinatorHeartbeat(
             spmd_id="dense",
             timestamp=1.0,
-            status=DriverStatus.HEALTHY,
-            state=DriverState.RUNNING,
+            status=CoordinatorStatus.HEALTHY,
+            state=CoordinatorState.RUNNING,
             failure=failure,
         ),
     ),

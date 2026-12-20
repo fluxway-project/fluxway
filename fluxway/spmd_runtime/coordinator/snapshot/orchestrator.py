@@ -14,8 +14,8 @@ from fluxway.common.types import (
     CheckpointCommitPermit,
     CheckpointCut,
     checkpoint_position,
-    DriverEvent,
-    DriverState,
+    CoordinatorEvent,
+    CoordinatorState,
     WorkerSaveResult,
     SpmdCheckpoint,
     TopologySnapshot,
@@ -24,8 +24,8 @@ from fluxway.common.types import (
     RestoreOptionsByRank,
 )
 from fluxway.common.core.logging import get_logger
-from fluxway.control_plane.components import DriverComponentRegistry
-from fluxway.spmd_runtime.driver.state_machine import DriverStateMachine
+from fluxway.common.runtime.components import CoordinatorComponentRegistry
+from fluxway.spmd_runtime.coordinator.state_machine import CoordinatorStateMachine
 
 logger = get_logger(__name__)
 
@@ -37,10 +37,10 @@ class SnapshotOrchestrator:
         executor: Any,
         synchronizer: Any,
         controller_handle: Any | None,
-        state_machine: DriverStateMachine,
+        state_machine: CoordinatorStateMachine,
         profiler_runtime: ProfilerRuntimeFactory,
-        component_registry: DriverComponentRegistry,
-        notify_component_state: Callable[[DriverState], Any],
+        component_registry: CoordinatorComponentRegistry,
+        notify_component_state: Callable[[CoordinatorState], Any],
     ) -> None:
         self.spmd_id = spmd_id
         self.executor = executor
@@ -79,7 +79,7 @@ class SnapshotOrchestrator:
 
     async def _apply_admission(self, admission: DrainAdmission, entered: bool) -> None:
         if entered:
-            await self._notify_component_state(DriverState.DRAINING)
+            await self._notify_component_state(CoordinatorState.DRAINING)
         if self._admission != admission:
             return
         if admission.terminal_cut is not None:
@@ -108,13 +108,13 @@ class SnapshotOrchestrator:
     ) -> None:
         if cut.position is None:
             raise ValueError("checkpoint cut requires a valid position")
-        self.state_machine.require_transition(DriverEvent.SNAPSHOT_REQUESTED)
+        self.state_machine.require_transition(CoordinatorEvent.SNAPSHOT_REQUESTED)
         notification = self._drained_component_notification
         if notification is not None:
             await notification
             self._drained_component_notification = None
         if self._profiler_runtime.enabled:
-            async with self._profiler_runtime.recorder.driver_snapshot(
+            async with self._profiler_runtime.recorder.coordinator_snapshot(
                 checkpoint_id=checkpoint_id,
                 target_step=cut.position,
                 worker_count=len(self.executor.get_worker_handles()),
@@ -153,19 +153,21 @@ class SnapshotOrchestrator:
 
     def _on_drain_complete(self, admission: DrainAdmission) -> None:
         if admission != self._admission:
-            raise ValueError("completion belongs to a superseded Driver admission")
-        if self.state_machine.state is DriverState.DRAINING:
-            self.state_machine.require_transition(DriverEvent.DRAIN_COMPLETE)
-        elif self.state_machine.state is not DriverState.DRAINED:
+            raise ValueError("completion belongs to a superseded Coordinator admission")
+        if self.state_machine.state is CoordinatorState.DRAINING:
+            self.state_machine.require_transition(CoordinatorEvent.DRAIN_COMPLETE)
+        elif self.state_machine.state is not CoordinatorState.DRAINED:
             raise RuntimeError(
-                "drain completion requires DRAINING or DRAINED Driver state, "
+                "drain completion requires DRAINING or DRAINED Coordinator state, "
                 f"got {self.state_machine.state} spmd_id={self.spmd_id}"
             )
         self._drained_component_notification = self._schedule_component_state(
-            DriverState.DRAINED
+            CoordinatorState.DRAINED
         )
         if self.controller_handle is not None:
-            self.controller_handle.report_driver_drained.remote(self.spmd_id, admission)
+            self.controller_handle.report_coordinator_drained.remote(
+                self.spmd_id, admission
+            )
 
     async def _persist_worker_states(self) -> None:
         checkpoint_id = self._pending_checkpoint_id
@@ -180,9 +182,9 @@ class SnapshotOrchestrator:
             or cut is None
             or repository_root is None
         ):
-            raise RuntimeError("Driver checkpoint transaction is incomplete")
+            raise RuntimeError("Coordinator checkpoint transaction is incomplete")
         if self.controller_handle is None:
-            raise RuntimeError("Driver checkpoint requires a Controller handle")
+            raise RuntimeError("Coordinator checkpoint requires a Controller handle")
         try:
             await self.executor.checkpoint_prepare_save(
                 repository_root, checkpoint_id, attempt_id, permit, cut
@@ -201,7 +203,7 @@ class SnapshotOrchestrator:
                 source_topology=self._current_topology(),
                 runtime_state=runtime_state,
                 components=publications,
-                driver_components={},
+                coordinator_components={},
             )
             self._pending_snapshot = snapshot
         except BaseException as primary_error:
@@ -213,7 +215,9 @@ class SnapshotOrchestrator:
             failure = (
                 errors[0]
                 if len(errors) == 1
-                else BaseExceptionGroup("Driver checkpoint rollback failed", errors)
+                else BaseExceptionGroup(
+                    "Coordinator checkpoint rollback failed", errors
+                )
             )
             logger.error(
                 "checkpoint lifecycle failed spmd_id=%s error=%r",
@@ -226,7 +230,7 @@ class SnapshotOrchestrator:
             self.spmd_id, checkpoint_id, snapshot, self._pending_permit
         )
 
-    def capture_driver_components(
+    def capture_coordinator_components(
         self, checkpoint_id: str, cut: CheckpointCut
     ) -> SpmdCheckpoint:
         self._require_assembled_snapshot(checkpoint_id)
@@ -239,7 +243,7 @@ class SnapshotOrchestrator:
             )
         resolved = replace(
             snapshot,
-            driver_components=self._component_registry.checkpoint_state(cut),
+            coordinator_components=self._component_registry.checkpoint_state(cut),
         )
         self._pending_snapshot = resolved
         return resolved
@@ -273,7 +277,7 @@ class SnapshotOrchestrator:
     def _require_attempt(self, checkpoint_id: str) -> None:
         if checkpoint_id != self._pending_checkpoint_id:
             raise ValueError(
-                f"snapshot transaction does not match Driver state: {checkpoint_id!r}"
+                f"snapshot transaction does not match Coordinator state: {checkpoint_id!r}"
             )
 
     def _require_assembled_snapshot(self, checkpoint_id: str) -> None:
@@ -294,7 +298,7 @@ class SnapshotOrchestrator:
         self._published = False
         self._published_has_output = False
 
-    def _schedule_component_state(self, state: DriverState) -> asyncio.Task[None]:
+    def _schedule_component_state(self, state: CoordinatorState) -> asyncio.Task[None]:
         task = asyncio.create_task(self._notify_component_state(state))
         task.add_done_callback(self._consume_component_notification)
         return task
@@ -303,7 +307,7 @@ class SnapshotOrchestrator:
     def _consume_component_notification(task: asyncio.Task[Any]) -> None:
         error = task.exception()
         if error is not None:
-            logger.error("driver component state notification failed: %r", error)
+            logger.error("coordinator component state notification failed: %r", error)
 
     def _fail_snapshot_state(self) -> None:
         self.synchronizer.clear_drain()
@@ -314,8 +318,8 @@ class SnapshotOrchestrator:
             self.controller_handle.report_snapshot_failed.remote(
                 self.spmd_id, self._pending_checkpoint_id, self._pending_permit
             )
-        if self.state_machine.state is DriverState.SNAPSHOTTING:
-            self.state_machine.require_transition(DriverEvent.SNAPSHOT_FAILED)
+        if self.state_machine.state is CoordinatorState.SNAPSHOTTING:
+            self.state_machine.require_transition(CoordinatorEvent.SNAPSHOT_FAILED)
 
     async def _rollback_save_once(self) -> None:
         task = self._rollback_task
@@ -343,17 +347,19 @@ class SnapshotOrchestrator:
 
     async def resume(self) -> None:
         if not self.state_machine.can_transition(
-            self.state_machine.state, DriverEvent.RESUME
+            self.state_machine.state, CoordinatorEvent.RESUME
         ):
             raise RuntimeError(
                 "resume requires SNAPSHOTTING or DRAINED state, "
                 f"got {self.state_machine.state} spmd_id={self.spmd_id}"
             )
         if self._pending_snapshot is not None and not self._published:
-            raise RuntimeError("Driver cannot resume before checkpoint publication")
+            raise RuntimeError(
+                "Coordinator cannot resume before checkpoint publication"
+            )
         self.synchronizer.clear_drain()
-        self.state_machine.require_transition(DriverEvent.RESUME)
-        await self._notify_component_state(DriverState.RUNNING)
+        self.state_machine.require_transition(CoordinatorEvent.RESUME)
+        await self._notify_component_state(CoordinatorState.RUNNING)
         self._reset_checkpoint_transaction()
 
     async def restore_from_manifest(
@@ -365,7 +371,7 @@ class SnapshotOrchestrator:
         restore_options_by_rank: RestoreOptionsByRank | None = None,
     ) -> None:
         if self._profiler_runtime.enabled:
-            async with self._profiler_runtime.recorder.driver_restore(
+            async with self._profiler_runtime.recorder.coordinator_restore(
                 checkpoint_id=checkpoint_id,
                 worker_count=len(self.executor.get_worker_handles()),
             ):
@@ -393,10 +399,10 @@ class SnapshotOrchestrator:
         repository_root: str,
         restore_options_by_rank: RestoreOptionsByRank | None = None,
     ) -> None:
-        self.state_machine.require_transition(DriverEvent.RESTORE_REQUESTED)
-        await self._notify_component_state(DriverState.RESTORING)
+        self.state_machine.require_transition(CoordinatorEvent.RESTORE_REQUESTED)
+        await self._notify_component_state(CoordinatorState.RESTORING)
         try:
-            self._component_registry.restore_state(snapshot.driver_components, cut)
+            self._component_registry.restore_state(snapshot.coordinator_components, cut)
             self.synchronizer.load_spmd_state(snapshot.runtime_state)
             await self.executor.checkpoint_restore(
                 repository_root,
@@ -409,11 +415,11 @@ class SnapshotOrchestrator:
                 restore_options_by_rank,
             )
         except BaseException:
-            if self.state_machine.state is DriverState.RESTORING:
-                self.state_machine.require_transition(DriverEvent.RESTORE_FAILED)
+            if self.state_machine.state is CoordinatorState.RESTORING:
+                self.state_machine.require_transition(CoordinatorEvent.RESTORE_FAILED)
             raise
-        self.state_machine.require_transition(DriverEvent.RESTORE_COMPLETE)
-        await self._notify_component_state(DriverState.READY)
+        self.state_machine.require_transition(CoordinatorEvent.RESTORE_COMPLETE)
+        await self._notify_component_state(CoordinatorState.READY)
 
     @staticmethod
     def _canonical_runtime_state(

@@ -9,17 +9,17 @@ from fluxway.common.types import (
     CheckpointCommitPermit,
     CheckpointCut,
     DrainBoundary,
-    DriverEvent,
-    DriverState,
+    CoordinatorEvent,
+    CoordinatorState,
     SpmdCheckpoint,
     TopologySnapshot,
 )
 from fluxway.profiler.record import PAYLOAD_START_COLUMN, TraceArena
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.profiler.runtime import ProfilerRuntimeFactory
-from fluxway.spmd_runtime.driver.snapshot.orchestrator import SnapshotOrchestrator
-from fluxway.spmd_runtime.driver.state_machine import DriverStateMachine
-from fluxway.spmd_runtime.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.coordinator.snapshot.orchestrator import SnapshotOrchestrator
+from fluxway.spmd_runtime.coordinator.state_machine import CoordinatorStateMachine
+from fluxway.spmd_runtime.coordinator.coordinator import SPMDCoordinator
 
 
 class _RemoteMethod:
@@ -35,7 +35,7 @@ class _RemoteMethod:
 
 class _Controller:
     def __init__(self, events):
-        self.report_driver_drained = _RemoteMethod(events, "report_drained")
+        self.report_coordinator_drained = _RemoteMethod(events, "report_drained")
         self.receive_snapshot_metadata = _RemoteMethod(events, "snapshot_metadata")
         self.report_snapshot_failed = _RemoteMethod(events, "snapshot_failed")
 
@@ -137,18 +137,18 @@ class _PublicationOrchestrator:
         self.calls.append(("rollback_save", checkpoint_id, permit))
 
 
-def _orchestrator(events, *, state=DriverState.DRAINED, profiler_runtime=None):
+def _orchestrator(events, *, state=CoordinatorState.DRAINED, profiler_runtime=None):
     controller = _Controller(events)
     registry = _Registry(events)
-    driver = SimpleNamespace(
+    coordinator = SimpleNamespace(
         spmd_id="reader",
-        _submit_driver_effect=lambda operation, args=(), **_: operation(*args),
-        _schedule_driver_component_state=lambda state: events.append(
+        _submit_coordinator_effect=lambda operation, args=(), **_: operation(*args),
+        _schedule_coordinator_component_state=lambda state: events.append(
             ("component_state", state)
         ),
-        _report_error=lambda failure: events.append(("driver_error", failure)),
+        _report_error=lambda failure: events.append(("coordinator_error", failure)),
     )
-    state_machine = DriverStateMachine(driver)
+    state_machine = CoordinatorStateMachine(coordinator)
     state_machine._state = state
 
     async def notify(component_state):
@@ -173,7 +173,7 @@ def _orchestrator(events, *, state=DriverState.DRAINED, profiler_runtime=None):
     )
 
 
-def test_snapshot_contains_driver_component_state():
+def test_snapshot_contains_coordinator_component_state():
     events = []
     orchestrator, controller, _ = _orchestrator(events)
     cut = CheckpointCut.for_step("tx", 5)
@@ -190,15 +190,15 @@ def test_snapshot_contains_driver_component_state():
 
     preliminary = controller.receive_snapshot_metadata.calls[0][2]
     assert isinstance(preliminary, SpmdCheckpoint)
-    assert preliminary.driver_components == {}
+    assert preliminary.coordinator_components == {}
     resolved_cut = CheckpointCut(
         cut_id=cut.cut_id,
         position=cut.position,
         stream_cuts={"reader:read": 5},
     )
-    snapshot = orchestrator.capture_driver_components("snapshot", resolved_cut)
+    snapshot = orchestrator.capture_coordinator_components("snapshot", resolved_cut)
     assert isinstance(snapshot, SpmdCheckpoint)
-    assert snapshot.driver_components == {
+    assert snapshot.coordinator_components == {
         "reader:read": {"cursor": {"checkpoint_id": 3}}
     }
     assert events.index("worker_finalize") < events.index("worker_commit")
@@ -207,7 +207,7 @@ def test_snapshot_contains_driver_component_state():
 
 def test_restore_components_precedes_component_restore():
     events = []
-    orchestrator, _, registry = _orchestrator(events, state=DriverState.READY)
+    orchestrator, _, registry = _orchestrator(events, state=CoordinatorState.READY)
     topology = TopologySnapshot(1, ("data",), (1,))
     snapshot = SpmdCheckpoint(
         topology,
@@ -317,14 +317,14 @@ def test_unassembled_snapshot_failure_uses_prepublication_cleanup_once():
     asyncio.run(scenario())
 
 
-def test_driver_uses_snapshot_publication_protocol_names():
-    raw_driver = cast(Any, SPMDDriver).__ray_actor_class__
+def test_coordinator_uses_snapshot_publication_protocol_names():
+    raw_coordinator = cast(Any, SPMDCoordinator).__ray_actor_class__
     orchestrator = _PublicationOrchestrator()
-    driver = SimpleNamespace(snapshot_orchestrator=orchestrator)
+    coordinator = SimpleNamespace(snapshot_orchestrator=orchestrator)
     permit = CheckpointCommitPermit("attempt", 1, b"permit")
 
-    asyncio.run(raw_driver.publish_snapshot(driver, "snapshot", permit))
-    asyncio.run(raw_driver.rollback_snapshot(driver, "snapshot", permit))
+    asyncio.run(raw_coordinator.publish_snapshot(coordinator, "snapshot", permit))
+    asyncio.run(raw_coordinator.rollback_snapshot(coordinator, "snapshot", permit))
 
     assert orchestrator.calls == [
         ("publish_save", "snapshot", permit),
@@ -332,12 +332,12 @@ def test_driver_uses_snapshot_publication_protocol_names():
     ]
 
 
-def test_profiled_driver_snapshot_records_canonical_checkpoint_id():
+def test_profiled_coordinator_snapshot_records_canonical_checkpoint_id():
     events = []
     recorder = TraceRecorder(
         TraceArena(buffer_bytes=64 * 1024),
         run_id="test-run",
-        process_name="driver/reader",
+        process_name="coordinator/reader",
     )
     profiler_runtime = ProfilerRuntimeFactory(recorder)
     orchestrator, _, _ = _orchestrator(events, profiler_runtime=profiler_runtime)
@@ -355,7 +355,7 @@ def test_profiled_driver_snapshot_records_canonical_checkpoint_id():
 
     rows = recorder.arena.snapshot()
     names = [recorder.metadata.name_for(int(row[4])) for row in rows]
-    assert names == ["driver.snapshot"]
+    assert names == ["coordinator.snapshot"]
 
     span = rows[0]
     payload_fields = recorder.metadata.payload_fields_for(int(span[4]))
@@ -386,7 +386,7 @@ def test_prepare_snapshot_requires_position():
     ("source_workers", "target_workers"),
     [(2, 2), (2, 4)],
 )
-def test_profiled_driver_restore_same_and_resized_topology(
+def test_profiled_coordinator_restore_same_and_resized_topology(
     source_workers, target_workers
 ):
     checkpoint_id = f"ckpt-restore-{source_workers}-to-{target_workers}"
@@ -396,21 +396,21 @@ def test_profiled_driver_restore_same_and_resized_topology(
     async def restore_dispatch(*args):
         restore_calls.append(args)
 
-    driver = SimpleNamespace(
+    coordinator = SimpleNamespace(
         spmd_id="reader",
-        _submit_driver_effect=lambda op, args=(), **_: op(*args),
-        _schedule_driver_component_state=lambda s: events.append(
+        _submit_coordinator_effect=lambda op, args=(), **_: op(*args),
+        _schedule_coordinator_component_state=lambda s: events.append(
             ("component_state", s)
         ),
-        _report_error=lambda f: events.append(("driver_error", f)),
+        _report_error=lambda f: events.append(("coordinator_error", f)),
     )
-    machine = DriverStateMachine(driver)
-    machine.require_transition(DriverEvent.INIT_COMPLETE)
+    machine = CoordinatorStateMachine(coordinator)
+    machine.require_transition(CoordinatorEvent.INIT_COMPLETE)
 
     recorder = TraceRecorder(
         TraceArena(buffer_bytes=64 * 1024),
         run_id="test-run",
-        process_name="driver/reader",
+        process_name="coordinator/reader",
     )
     profiler_runtime = ProfilerRuntimeFactory(recorder)
 
@@ -456,11 +456,11 @@ def test_profiled_driver_restore_same_and_resized_topology(
 
     assert len(restore_calls) == 1
     assert restore_calls[0][1] == checkpoint_id
-    assert machine.state is DriverState.READY
+    assert machine.state is CoordinatorState.READY
 
     rows = recorder.arena.snapshot()
     names = [recorder.metadata.name_for(int(row[4])) for row in rows]
-    assert names == ["driver.restore"]
+    assert names == ["coordinator.restore"]
 
     span = rows[0]
     payload_fields = recorder.metadata.payload_fields_for(int(span[4]))

@@ -214,7 +214,7 @@ def test_custom_ocp_exporter_config_and_plugin_without_modifying_monitor_config(
         == []
     )
     agg = reg.create_batch_exporters_for_scope(
-        cfg.batch_exporters, is_worker=False, actor_tag="driver_0"
+        cfg.batch_exporters, is_worker=False, actor_tag="coordinator_0"
     )
     assert len(agg) == 1
     assert isinstance(agg[0], _CustomAggregatedExporter)

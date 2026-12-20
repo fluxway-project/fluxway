@@ -17,7 +17,7 @@ from fluxway.common.ingestion.source_scan import (
 )
 from fluxway.common.core.metadata import metadata_digest, pack_metadata
 from fluxway import SPMDConfig
-from fluxway.control_plane.components import DriverComponentContext
+from fluxway.common.runtime.components import CoordinatorComponentContext
 from fluxway.control_plane.ingestion.activation import (
     IngestionLayoutActivationComponent,
 )
@@ -307,7 +307,7 @@ class RecommendationSourceDescriptor:
         return TailLayoutMode.DISCARD_REMAINDER
 
     def build_component(
-        self, context: DriverComponentContext
+        self, context: CoordinatorComponentContext
     ) -> IngestionLayoutActivationComponent:
         return IngestionLayoutActivationComponent(context)
 

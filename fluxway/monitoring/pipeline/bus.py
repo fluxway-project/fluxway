@@ -1,4 +1,4 @@
-"""SSOT telemetry bus shared by Worker, Driver, Controller, and Eager runtimes (Layer 2)."""
+"""SSOT telemetry bus shared by Worker, Coordinator, Controller, and Eager runtimes (Layer 2)."""
 
 from __future__ import annotations
 

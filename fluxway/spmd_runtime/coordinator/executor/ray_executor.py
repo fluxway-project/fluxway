@@ -20,8 +20,8 @@ from fluxway.common.types import (
     TopologySnapshot,
     RestoreOptionsByRank,
 )
-from fluxway.common.ingestion.driver_control import (
-    DriverControlRequest,
+from fluxway.common.ingestion.coordinator_control import (
+    CoordinatorControlRequest,
     IngestionLayoutActivationRequest,
 )
 from fluxway.spmd_runtime.worker import SPMDWorker
@@ -40,7 +40,7 @@ from fluxway.profiler.snapshots import apply_recording_change, collect_snapshots
 from fluxway.profiler.record import RecordingChange, ProfilerSnapshot
 from fluxway.diagnostics import prepare_worker_runtime_env
 from fluxway.rpc.contracts import PeerEndpointDescriptor, TransportConfig
-from fluxway.spmd_runtime.driver.executor.base import (
+from fluxway.spmd_runtime.coordinator.executor.base import (
     AbstractWorkerExecutor,
     WorkerShutdownResult,
 )
@@ -217,7 +217,7 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
             await asyncio.gather(*connect_refs)
 
     async def start_workers(
-        self, spmd_id: str, driver_handle: Any, controller_handle: Any
+        self, spmd_id: str, coordinator_handle: Any, controller_handle: Any
     ) -> None:
         self.spmd_id = spmd_id
         world_size = len(self.worker_bundle_indices)
@@ -246,7 +246,7 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
                     config=self.config,
                     rank=rank,
                     spmd_id=self.spmd_id,
-                    driver_handle=driver_handle,
+                    coordinator_handle=coordinator_handle,
                     tensor_device=worker_tensor_device(self.worker_resource),
                     control_plane_handle=controller_handle,
                 )
@@ -342,7 +342,8 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
 
         result.digests = await fanout("stop()", lambda worker: worker.stop.remote())
         await fanout(
-            "set_driver_handle()", lambda worker: worker.set_driver_handle.remote(None)
+            "set_coordinator_handle()",
+            lambda worker: worker.set_coordinator_handle.remote(None),
         )
         for _, worker in workers:
             try:
@@ -546,10 +547,10 @@ class RayWorkerExecutor(AbstractWorkerExecutor):
         for rank, worker in self._worker_handles.items():
             worker.receive_control.remote(target_op, step, names, values)
 
-    async def dispatch(self, request: DriverControlRequest) -> object:
+    async def dispatch(self, request: CoordinatorControlRequest) -> object:
         if not isinstance(request, IngestionLayoutActivationRequest):
             raise TypeError(
-                "Ray worker control requires a registered DriverControlRequest"
+                "Ray worker control requires a registered CoordinatorControlRequest"
             )
         try:
             worker = self._worker_handles[request.rank]

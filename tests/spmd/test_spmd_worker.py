@@ -349,7 +349,7 @@ def test_worker_phase_one_does_not_start_runtime(monkeypatch):
         config=config,
         rank=0,
         spmd_id="spmd-a",
-        driver_handle=object(),
+        coordinator_handle=object(),
     )
 
     assert started == {"heartbeat": 0, "run_loop": 0}
@@ -432,7 +432,7 @@ def test_worker_setup_and_start_initializes_runtime(monkeypatch):
         config=config,
         rank=2,
         spmd_id="spmd-a",
-        driver_handle=object(),
+        coordinator_handle=object(),
     )
     worker.setup_and_start(local_rank=1, local_world_size=3, node_rank=0, num_nodes=2)
 
@@ -455,7 +455,7 @@ def test_worker_setup_and_start_initializes_runtime(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_worker_stop_clears_driver_handle_and_waits_for_tasks():
+async def test_worker_stop_clears_coordinator_handle_and_waits_for_tasks():
     mesh = DeviceMesh(axis_names=("dp",), device_shape=(1,))
     config = _make_config(mesh, "compute")
     worker_cls = _worker_cls()
@@ -463,7 +463,7 @@ async def test_worker_stop_clears_driver_handle_and_waits_for_tasks():
         config=config,
         rank=0,
         spmd_id="spmd-a",
-        driver_handle=object(),
+        coordinator_handle=object(),
     )
 
     async def run_forever():
@@ -484,7 +484,7 @@ async def test_worker_stop_clears_driver_handle_and_waits_for_tasks():
 
     await worker.stop()
 
-    assert worker.get_driver_handle() is None
+    assert worker.get_coordinator_handle() is None
     assert worker._run_task.cancelled()
     assert worker._heartbeat_task.cancelled()
     assert worker._background_tasks == set()
@@ -524,7 +524,7 @@ def test_worker_setup_and_start_logs_phase_markers(monkeypatch, capsys):
         config=config,
         rank=0,
         spmd_id="spmd-log",
-        driver_handle=object(),
+        coordinator_handle=object(),
     )
 
     worker.setup_and_start(local_rank=0, local_world_size=1, node_rank=0, num_nodes=1)

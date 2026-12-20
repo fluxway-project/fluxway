@@ -304,8 +304,8 @@ def manifest_to_payload(manifest: CheckpointManifest) -> dict[str, Any]:
             snapshot.runtime_state, f"manifest.spmds.{spmd_id}.runtime_state"
         )
         validate_checkpoint_value(
-            snapshot.driver_components,
-            f"manifest.spmds.{spmd_id}.driver_components",
+            snapshot.coordinator_components,
+            f"manifest.spmds.{spmd_id}.coordinator_components",
         )
     return {
         "checkpoint_id": manifest.checkpoint_id,
@@ -327,7 +327,7 @@ def manifest_to_payload(manifest: CheckpointManifest) -> dict[str, Any]:
             spmd_id: {
                 "source_topology": _encode_topology(snapshot.source_topology),
                 "runtime_state": dict(snapshot.runtime_state),
-                "driver_components": dict(snapshot.driver_components),
+                "coordinator_components": dict(snapshot.coordinator_components),
                 "components": {
                     component_id: _encode_publication(publication)
                     for component_id, publication in snapshot.components.items()
@@ -362,8 +362,8 @@ def manifest_from_payload(payload: Any) -> CheckpointManifest:
                 f"SPMD {spmd_id!r} runtime position {runtime_position!r}"
             )
         validate_checkpoint_value(
-            snapshot["driver_components"],
-            f"manifest.spmds.{spmd_id}.driver_components",
+            snapshot["coordinator_components"],
+            f"manifest.spmds.{spmd_id}.coordinator_components",
         )
         spmds[spmd_id] = SpmdCheckpoint(
             source_topology=_decode_topology(snapshot["source_topology"]),
@@ -372,7 +372,7 @@ def manifest_from_payload(payload: Any) -> CheckpointManifest:
                 component_id: _decode_publication(publication)
                 for component_id, publication in snapshot["components"].items()
             },
-            driver_components=snapshot["driver_components"],
+            coordinator_components=snapshot["coordinator_components"],
         )
     return CheckpointManifest(
         checkpoint_id=payload["checkpoint_id"],

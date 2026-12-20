@@ -1216,7 +1216,7 @@ def test_top_level_fluxway_public_api_exports():
 
     import fluxway as fw
     import fluxway.control_plane
-    import fluxway.spmd_runtime.driver
+    import fluxway.spmd_runtime.coordinator
     import fluxway.spmd_runtime.worker
     from fluxway.common.graph import (
         decorators as graph_decorators,
@@ -1264,9 +1264,11 @@ def test_top_level_fluxway_public_api_exports():
         "HeartbeatConfig",
         "RestoreOptions",
         "SourceControlConfig",
+        "TensorBackendRegistration",
+        "TensorBackendRegistry",
+        "configure_worker_backend",
         "get_backend",
         "set_backend",
-        "set_hybrid_device",
         "use_backend",
         "get_logger",
         "checkpoint",
@@ -1314,7 +1316,7 @@ def test_top_level_fluxway_public_api_exports():
     ]
     assert not init_imports, (
         "fluxway/spmd_runtime/__init__.py must stay import-free to preserve "
-        "unidirectional driver -> worker layering"
+        "unidirectional coordinator -> worker layering"
     )
 
     monkeypatch = pytest.MonkeyPatch()
@@ -1325,7 +1327,7 @@ def test_top_level_fluxway_public_api_exports():
             "fluxway.spmd_runtime.worker.worker.OperatorManager", sentinel_op_mgr
         )
         monkeypatch.setattr(
-            "fluxway.spmd_runtime.driver.executor.ray_executor.SPMDWorker",
+            "fluxway.spmd_runtime.coordinator.executor.ray_executor.SPMDWorker",
             sentinel_worker,
         )
         assert fw.spmd is graph_decorators.spmd

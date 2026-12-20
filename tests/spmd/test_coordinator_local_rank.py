@@ -3,21 +3,21 @@ from fluxway.common.graph.config import SPMDConfig
 from fluxway import OperatorSpec
 from fluxway.common.graph import compile_graph
 from fluxway.common.runtime.worker_env import WorkerEnvMode
-from fluxway.spmd_runtime.driver.driver import SPMDDriver
+from fluxway.spmd_runtime.coordinator.coordinator import SPMDCoordinator
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 import pytest
 
 
-def _driver_cls():
-    cls = getattr(SPMDDriver, "__ray_metadata__", None)
-    return cls.modified_class if cls else SPMDDriver
+def _coordinator_cls():
+    cls = getattr(SPMDCoordinator, "__ray_metadata__", None)
+    return cls.modified_class if cls else SPMDCoordinator
 
 
-def _make_driver():
+def _make_coordinator():
     mesh = DeviceMesh(axis_names=("dp",), device_shape=(4,))
     operator = OperatorSpec(name="compute")
     compiled_graph = compile_graph(
-        name="driver-local-rank-test",
+        name="coordinator-local-rank-test",
         spmds=(
             compiled_spmd_spec(
                 spmd_id="spmd-a",
@@ -33,8 +33,8 @@ def _make_driver():
         mesh=mesh,
         operator_specs={"compute": operator},
     )
-    driver_cls = _driver_cls()
-    return driver_cls(
+    coordinator_cls = _coordinator_cls()
+    return coordinator_cls(
         spmd_id="spmd-a",
         config=config,
         placement_group=object(),
@@ -47,10 +47,10 @@ def _make_driver():
 
 
 def test_compute_rank_info_single_node():
-    driver = _make_driver()
+    coordinator = _make_coordinator()
     node_ids = {0: "node-a", 1: "node-a", 2: "node-a"}
 
-    assert driver.executor._compute_rank_info(node_ids) == {
+    assert coordinator.executor._compute_rank_info(node_ids) == {
         0: {"local_rank": 0, "local_world_size": 3, "node_rank": 0, "num_nodes": 1},
         1: {"local_rank": 1, "local_world_size": 3, "node_rank": 0, "num_nodes": 1},
         2: {"local_rank": 2, "local_world_size": 3, "node_rank": 0, "num_nodes": 1},
@@ -58,10 +58,10 @@ def test_compute_rank_info_single_node():
 
 
 def test_compute_rank_info_partial_fill_orders_node_rank_by_smallest_rank():
-    driver = _make_driver()
+    coordinator = _make_coordinator()
     node_ids = {0: "node-b", 1: "node-b", 2: "node-a", 3: "node-a", 4: "node-a"}
 
-    assert driver.executor._compute_rank_info(node_ids) == {
+    assert coordinator.executor._compute_rank_info(node_ids) == {
         0: {"local_rank": 0, "local_world_size": 2, "node_rank": 0, "num_nodes": 2},
         1: {"local_rank": 1, "local_world_size": 2, "node_rank": 0, "num_nodes": 2},
         2: {"local_rank": 0, "local_world_size": 3, "node_rank": 1, "num_nodes": 2},
@@ -110,9 +110,9 @@ class FakeWorker:
 
 @pytest.mark.asyncio
 async def test_start_workers_queries_node_ids_before_setup(monkeypatch):
-    driver = _make_driver()
-    driver.executor.worker_bundle_indices = [0, 1, 2]
-    driver.executor.expected_node_ids = ["node-a", "node-a", "node-b"]
+    coordinator = _make_coordinator()
+    coordinator.executor.worker_bundle_indices = [0, 1, 2]
+    coordinator.executor.expected_node_ids = ["node-a", "node-a", "node-b"]
     fake_workers = [FakeWorker("node-a"), FakeWorker("node-a"), FakeWorker("node-b")]
     worker_iter = iter(fake_workers)
     captured_opts: list[dict] = []
@@ -126,10 +126,12 @@ async def test_start_workers_queries_node_ids_before_setup(monkeypatch):
             return next(worker_iter)
 
     monkeypatch.setattr(
-        "fluxway.spmd_runtime.driver.executor.ray_executor.SPMDWorker",
+        "fluxway.spmd_runtime.coordinator.executor.ray_executor.SPMDWorker",
         _FakeActorClass(),
     )
-    await driver.executor.start_workers(driver.spmd_id, None, driver.controller_handle)
+    await coordinator.executor.start_workers(
+        coordinator.spmd_id, None, coordinator.controller_handle
+    )
 
     assert len(captured_opts) == 3
     env0 = captured_opts[0]["runtime_env"]["env_vars"]
@@ -146,13 +148,13 @@ async def test_start_workers_queries_node_ids_before_setup(monkeypatch):
     assert "LOCAL_RANK" not in env0
 
     # Verify TORCH_COMPAT mode injects PyTorch/Triton env vars while preserving explicit user overrides.
-    driver_compat = _make_driver()
-    driver_compat.config.worker_env_mode = WorkerEnvMode.TORCH_COMPAT
-    driver_compat.executor._runtime_env = {
+    coordinator_compat = _make_coordinator()
+    coordinator_compat.config.worker_env_mode = WorkerEnvMode.TORCH_COMPAT
+    coordinator_compat.executor._runtime_env = {
         "env_vars": {"RANK": "99", "CUSTOM_FLAG": "1"}
     }
-    driver_compat.executor.worker_bundle_indices = [0, 1]
-    driver_compat.executor.expected_node_ids = ["node-a", "node-a"]
+    coordinator_compat.executor.worker_bundle_indices = [0, 1]
+    coordinator_compat.executor.expected_node_ids = ["node-a", "node-a"]
     compat_workers = [FakeWorker("node-a"), FakeWorker("node-a")]
     compat_iter = iter(compat_workers)
     compat_opts: list[dict] = []
@@ -166,11 +168,11 @@ async def test_start_workers_queries_node_ids_before_setup(monkeypatch):
             return next(compat_iter)
 
     monkeypatch.setattr(
-        "fluxway.spmd_runtime.driver.executor.ray_executor.SPMDWorker",
+        "fluxway.spmd_runtime.coordinator.executor.ray_executor.SPMDWorker",
         _CompatActorClass(),
     )
-    await driver_compat.executor.start_workers(
-        driver_compat.spmd_id, None, driver_compat.controller_handle
+    await coordinator_compat.executor.start_workers(
+        coordinator_compat.spmd_id, None, coordinator_compat.controller_handle
     )
     c_env0 = compat_opts[0]["runtime_env"]["env_vars"]
     c_env1 = compat_opts[1]["runtime_env"]["env_vars"]

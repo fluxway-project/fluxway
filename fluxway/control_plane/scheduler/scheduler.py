@@ -155,7 +155,7 @@ class Scheduler:
     def _placement_snapshot(self, snapshot: ClusterSnapshot) -> ClusterSnapshot:
         requested_resources = {
             resource
-            for resource, quantity in self._placement_runtime.driver_resources.items()
+            for resource, quantity in self._placement_runtime.coordinator_resources.items()
             if quantity > 0
         }
         requested_resources.update(self._placement_inventory.resource_names)
@@ -261,7 +261,7 @@ class Scheduler:
     def _planner(self) -> PlacementPlanner:
         return PlacementPlanner(
             solve_timeout_s=self._placement_runtime.solve_timeout_s,
-            driver_resources=self._placement_runtime.driver_resources,
+            coordinator_resources=self._placement_runtime.coordinator_resources,
             max_objective_components=self._placement_runtime.max_objective_components,
             max_sorting_comparators=self._placement_runtime.max_sorting_comparators,
             max_lexicographic_solves=self._placement_runtime.max_lexicographic_solves,

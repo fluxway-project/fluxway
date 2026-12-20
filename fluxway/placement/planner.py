@@ -79,7 +79,7 @@ class PlacementPlanner:
         self,
         *,
         solve_timeout_s: float,
-        driver_resources: Mapping[str, Decimal] | None = None,
+        coordinator_resources: Mapping[str, Decimal] | None = None,
         max_objective_components: int = DEFAULT_MAX_OBJECTIVE_COMPONENTS,
         max_sorting_comparators: int = DEFAULT_MAX_SORTING_COMPARATORS,
         max_lexicographic_solves: int = DEFAULT_MAX_LEXICOGRAPHIC_SOLVES,
@@ -89,7 +89,9 @@ class PlacementPlanner:
         if solve_timeout_s <= 0:
             raise ValueError("solve_timeout_s must be positive")
         self._solve_timeout_s = solve_timeout_s
-        self._driver_resources = normalize_resource_vector(driver_resources or {})
+        self._coordinator_resources = normalize_resource_vector(
+            coordinator_resources or {}
+        )
         limits = {
             "max_objective_components": max_objective_components,
             "max_sorting_comparators": max_sorting_comparators,
@@ -424,7 +426,7 @@ class PlacementPlanner:
                     for resource in (
                         set(worker.profile.base)
                         | set(worker.profile.ray_component_limits)
-                        | set(worker.driver_resources)
+                        | set(worker.coordinator_resources)
                         | (
                             set(worker.profile.scale.step)
                             if worker.profile.scale is not None
@@ -441,7 +443,7 @@ class PlacementPlanner:
             candidates = [
                 worker.profile.base,
                 worker.profile.ray_component_limits,
-                worker.driver_resources,
+                worker.coordinator_resources,
             ]
             if worker.profile.scale is not None:
                 candidates.append(worker.profile.scale.step)
@@ -541,7 +543,7 @@ class PlacementPlanner:
     ) -> None:
         requested = {
             resource
-            for resource, quantity in self._driver_resources.items()
+            for resource, quantity in self._coordinator_resources.items()
             if quantity > 0
         }
         requested.update(inventory.resource_names)
@@ -647,7 +649,9 @@ class PlacementPlanner:
                         spmd_id=declaration.spmd_id,
                         rank=rank,
                         profile=declaration.resource_profile,
-                        driver_resources=(self._driver_resources if rank == 0 else {}),
+                        coordinator_resources=(
+                            self._coordinator_resources if rank == 0 else {}
+                        ),
                     )
                 )
         return tuple(workers)
@@ -661,7 +665,7 @@ class PlacementPlanner:
         self, worker: _Worker, units: Mapping[str, int]
     ) -> dict[str, Decimal]:
         resources = dict(worker.profile.placement_resources_at(units[worker.spmd_id]))
-        for resource, quantity in worker.driver_resources.items():
+        for resource, quantity in worker.coordinator_resources.items():
             resources[resource] = resources.get(resource, Decimal(0)) + quantity
         return resources
 
@@ -702,7 +706,7 @@ class PlacementPlanner:
                     for worker in compiled.workers
                     for resource in (
                         set(worker.profile.placement_base)
-                        | set(worker.driver_resources)
+                        | set(worker.coordinator_resources)
                     )
                 }
             )
@@ -716,7 +720,7 @@ class PlacementPlanner:
             for resource in resource_names:
                 quantity = worker.profile.placement_base.get(
                     resource, Decimal(0)
-                ) + worker.driver_resources.get(resource, Decimal(0))
+                ) + worker.coordinator_resources.get(resource, Decimal(0))
                 demand[resource] = demand.get(resource, Decimal(0)) + quantity
                 worker_maxima[resource] = max(worker_maxima[resource], quantity)
 
@@ -804,7 +808,7 @@ class PlacementPlanner:
         recipe: PlacementRecipe,
     ) -> tuple[_PlacementUnit, ...]:
         sensitive: set[int] = {
-            worker.index for worker in workers if worker.driver_resources
+            worker.index for worker in workers if worker.coordinator_resources
         }
 
         def collect(value: Any) -> None:
@@ -837,7 +841,7 @@ class PlacementPlanner:
                 worker_indices=worker_indices,
                 spmd_id=workers[worker_indices[0]].spmd_id,
                 profile=workers[worker_indices[0]].profile,
-                driver_resources=workers[worker_indices[0]].driver_resources,
+                coordinator_resources=workers[worker_indices[0]].coordinator_resources,
             )
             for unit_index, worker_indices in enumerate(ordered)
         )
@@ -931,7 +935,7 @@ class PlacementPlanner:
                     * unit.size
                     + resource_units.units(
                         resource,
-                        unit.driver_resources.get(resource, Decimal(0)),
+                        unit.coordinator_resources.get(resource, Decimal(0)),
                     )
                     * unit.size
                     + (
@@ -958,7 +962,7 @@ class PlacementPlanner:
                     * assignments[(unit.index, node_index)]
                     + resource_units.units(
                         resource,
-                        unit.driver_resources.get(resource, Decimal(0)),
+                        unit.coordinator_resources.get(resource, Decimal(0)),
                     )
                     * assignments[(unit.index, node_index)]
                     + (
@@ -986,7 +990,7 @@ class PlacementPlanner:
                 )
                 + resource_units.units(
                     resource,
-                    worker.driver_resources.get(resource, Decimal(0)),
+                    worker.coordinator_resources.get(resource, Decimal(0)),
                 )
                 + (
                     resource_units.units(
@@ -1010,7 +1014,7 @@ class PlacementPlanner:
                 )
                 + resource_units.units(
                     resource,
-                    worker.driver_resources.get(resource, Decimal(0)),
+                    worker.coordinator_resources.get(resource, Decimal(0)),
                 )
                 + (
                     resource_units.units(
@@ -1048,7 +1052,7 @@ class PlacementPlanner:
             allocation_key = tuple(
                 sorted(
                     (resource, resource_units.units(resource, quantity))
-                    for resource, quantity in worker.driver_resources.items()
+                    for resource, quantity in worker.coordinator_resources.items()
                     if quantity > 0
                 )
             )
@@ -1597,7 +1601,7 @@ class PlacementPlanner:
                         node_id=snapshot.nodes[node_index].node_id,
                         resources=self._worker_resources(worker, allocated_quanta),
                         ray_component_limits=dict(worker.profile.ray_component_limits),
-                        driver_resources=worker.driver_resources,
+                        coordinator_resources=worker.coordinator_resources,
                     )
                 )
         return tuple(sorted(assignments, key=lambda item: (item.spmd_id, item.rank)))
@@ -1686,7 +1690,7 @@ class PlacementPlanner:
                 used[resource] += quantity
             for resource, quantity in assignment.ray_component_limits.items():
                 used[resource] += quantity
-            for resource, quantity in assignment.driver_resources.items():
+            for resource, quantity in assignment.coordinator_resources.items():
                 used[resource] += quantity
         return {
             resource: quantity - used.get(resource, Decimal(0))

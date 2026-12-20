@@ -12,14 +12,14 @@ from .heartbeat import HeartbeatManager
 from .state_machine import ControllerStateMachine
 from .async_manager import AsyncStepManager
 from .errors import ExecutionFailedError
-from .components import (
+from fluxway.common.runtime.components import (
     ControlPlaneComponent,
     ControlPlaneComponentRegistry,
     TransactionalControlPlaneComponent,
-    DriverComponentContext,
-    DriverComponentRegistry,
+    CoordinatorComponentContext,
+    CoordinatorComponentRegistry,
 )
-from .ledger_client import SourceWorkClient
+from fluxway.common.ingestion.ledger_client import SourceWorkClient
 from .source_control import SourceControlRuntime
 from .logical_work_ledger import LogicalWorkEpoch, LogicalWorkLedger, StepBatchLayout
 from .ingestion import (
@@ -75,8 +75,8 @@ __all__ = [
     "ControlPlaneComponent",
     "ControlPlaneComponentRegistry",
     "TransactionalControlPlaneComponent",
-    "DriverComponentContext",
-    "DriverComponentRegistry",
+    "CoordinatorComponentContext",
+    "CoordinatorComponentRegistry",
     "SourceWorkClient",
     "SourceControlRuntime",
     "LogicalWorkEpoch",

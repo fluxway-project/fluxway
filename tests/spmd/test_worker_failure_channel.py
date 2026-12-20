@@ -23,7 +23,7 @@ def _raw_worker_class():
     return SPMDWorker.__ray_actor_class__  # type: ignore[attr-defined]
 
 
-def _driver():
+def _coordinator():
     receive_worker_failure = MagicMock()
     receive_worker_heartbeat = MagicMock()
     return SimpleNamespace(
@@ -39,7 +39,7 @@ def _worker():
         rank=2,
         _failure=None,
         _execution_lifecycle=WorkerExecutionLifecycle(),
-        _driver_handle=_driver(),
+        _coordinator_handle=_coordinator(),
         _execution_queues={
             "compute": asyncio.PriorityQueue(),
             "communication": asyncio.PriorityQueue(),
@@ -91,7 +91,7 @@ async def test_first_failure_stops_execution_and_reports_one_structured_fact():
     assert latched.step == 4
     assert latched.phase == "LOCAL_STEP_PLAN"
     assert latched.exception_type == "RuntimeError"
-    worker._driver_handle.receive_worker_failure.remote.assert_called_once_with(
+    worker._coordinator_handle.receive_worker_failure.remote.assert_called_once_with(
         worker.rank,
         latched,
     )
@@ -134,7 +134,7 @@ async def test_failure_heartbeat_carries_the_latched_execution_failure():
 
     await worker._send_heartbeat()
 
-    call = worker._driver_handle.receive_worker_heartbeat.remote.call_args
+    call = worker._coordinator_handle.receive_worker_heartbeat.remote.call_args
     assert call.args[0] == worker.rank
     heartbeat = call.args[1]
     assert heartbeat.status is WorkerStatus.ERROR

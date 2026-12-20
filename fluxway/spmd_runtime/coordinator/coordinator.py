@@ -1,9 +1,9 @@
 """
-SPMD Driver: Master controller for an SPMD instance.
+SPMD Coordinator: Master controller for an SPMD instance.
 
 Based on ARCHITECTURE.md Section 3.1
 
-The SPMD Driver coordinates all workers within the SPMD:
+The SPMD Coordinator coordinates all workers within the SPMD:
 - Starts and manages worker actors using placement group
 - Handles worker heartbeats and monitors health
 - Synchronizes worker steps within the SPMD
@@ -21,8 +21,8 @@ import ray
 from fluxway.common.types.drain import DrainAdmission
 from fluxway.common.types import (
     CheckpointCut,
-    DriverEvent,
-    DriverState,
+    CoordinatorEvent,
+    CoordinatorState,
     ExecutionFailure,
     FlowControlState,
     HeartbeatConfig,
@@ -33,26 +33,28 @@ from fluxway.common.types import (
     RestoreOptionsByRank,
 )
 from fluxway.common.core import ensure_logging_configured
-from fluxway.common.ingestion.driver_control import DriverComponentCapabilities
+from fluxway.common.ingestion.coordinator_control import (
+    CoordinatorComponentCapabilities,
+)
 from fluxway.common.runtime.effect_scheduler import (
     BoundedLifecycleEffectScheduler,
     LifecycleEffectExecutionMode,
     LifecycleEffectSubmission,
 )
 from contextlib import nullcontext
-from fluxway.spmd_runtime.driver.credit import CreditUpdate, CreditWindow
-from fluxway.spmd_runtime.driver.state_machine import DriverStateMachine
-from fluxway.spmd_runtime.driver.synchronizer import (
+from fluxway.spmd_runtime.coordinator.credit import CreditUpdate, CreditWindow
+from fluxway.spmd_runtime.coordinator.state_machine import CoordinatorStateMachine
+from fluxway.spmd_runtime.coordinator.synchronizer import (
     MaxRankStepSkewSyncPolicy,
     SPMDSynchronizer,
 )
-from fluxway.spmd_runtime.driver.executor.ray_executor import RayWorkerExecutor
-from fluxway.spmd_runtime.driver.snapshot.orchestrator import SnapshotOrchestrator
-from fluxway.spmd_runtime.driver.heartbeat import HeartbeatManager
-from fluxway.spmd_runtime.driver.credit import CreditManager
-from fluxway.control_plane.components import (
-    DriverComponentRegistry,
-    build_driver_component_registry,
+from fluxway.spmd_runtime.coordinator.executor.ray_executor import RayWorkerExecutor
+from fluxway.spmd_runtime.coordinator.snapshot.orchestrator import SnapshotOrchestrator
+from fluxway.spmd_runtime.coordinator.heartbeat import HeartbeatManager
+from fluxway.spmd_runtime.coordinator.credit import CreditManager
+from fluxway.common.runtime.components import (
+    CoordinatorComponentRegistry,
+    build_coordinator_component_registry,
 )
 from fluxway.profiler import ProfilerRuntimeFactory
 from fluxway.common.runtime.async_utils import consume_task_exception
@@ -64,9 +66,9 @@ logger = get_logger(__name__)
 
 
 @ray.remote
-class SPMDDriver:
+class SPMDCoordinator:
     """
-    SPMD Driver (Ray Actor).
+    SPMD Coordinator (Ray Actor).
 
     Coordinates workers within a single SPMD instance.
     Started by SPMDManager, manages workers using placement group.
@@ -84,7 +86,7 @@ class SPMDDriver:
         expected_node_ids: list[str],
     ):
         """
-        Initialize SPMD Driver.
+        Initialize SPMD Coordinator.
         """
         ensure_logging_configured()
 
@@ -95,11 +97,11 @@ class SPMDDriver:
         self.expected_node_ids = expected_node_ids
 
         # State machine
-        self.state_machine = DriverStateMachine(self)
+        self.state_machine = CoordinatorStateMachine(self)
         self._effect_scheduler = BoundedLifecycleEffectScheduler(
             queue_size=64, worker_count=4
         )
-        self._driver_effect_outcomes: set[asyncio.Future] = set()
+        self._coordinator_effect_outcomes: set[asyncio.Future] = set()
 
         self.spmd_synchronizer = SPMDSynchronizer(
             spmd_id=spmd_id,
@@ -125,13 +127,13 @@ class SPMDDriver:
         profiler_config = getattr(config, "profiler_config", None)
         self._profiler_runtime = ProfilerRuntimeFactory.from_config(
             profiler_config,
-            process_name=f"driver/{self.spmd_id}",
+            process_name=f"coordinator/{self.spmd_id}",
         )
         self._profile_heartbeat = self._profiler_runtime.heartbeat_diagnostics_enabled()
-        from fluxway.monitoring.runtimes.driver import DriverMonitorRuntime
+        from fluxway.monitoring.runtimes.coordinator import CoordinatorMonitorRuntime
 
         monitor_config = getattr(config, "monitor_config", None)
-        self._monitor = DriverMonitorRuntime.from_config(
+        self._monitor = CoordinatorMonitorRuntime.from_config(
             monitor_config,
             spmd_id=self.spmd_id,
             num_workers=self.config.num_workers,
@@ -146,16 +148,18 @@ class SPMDDriver:
             worker_resource=worker_resource,
             expected_node_ids=expected_node_ids,
         )
-        self._driver_components: DriverComponentRegistry = (
-            build_driver_component_registry(
+        self._coordinator_components: CoordinatorComponentRegistry = (
+            build_coordinator_component_registry(
                 config,
                 spmd_id=spmd_id,
                 controller_handle=controller_handle,
                 report_failure=self._report_component_failure,
-                capabilities=DriverComponentCapabilities(worker_control=self.executor),
+                capabilities=CoordinatorComponentCapabilities(
+                    worker_control=self.executor
+                ),
             )
         )
-        self._driver_component_notification_tasks: set[asyncio.Task[None]] = set()
+        self._coordinator_component_notification_tasks: set[asyncio.Task[None]] = set()
 
         self.snapshot_orchestrator = SnapshotOrchestrator(
             spmd_id=self.spmd_id,
@@ -164,8 +168,8 @@ class SPMDDriver:
             controller_handle=self.controller_handle,
             state_machine=self.state_machine,
             profiler_runtime=self._profiler_runtime,
-            component_registry=self._driver_components,
-            notify_component_state=self._notify_driver_components,
+            component_registry=self._coordinator_components,
+            notify_component_state=self._notify_coordinator_components,
         )
 
         self.heartbeat_manager = HeartbeatManager(
@@ -176,8 +180,8 @@ class SPMDDriver:
                 heartbeat_timeout=self.config.heartbeat_timeout_s,
             ),
             profile_heartbeat=self._profile_heartbeat,
-            get_driver_state=lambda: self.state_machine.state,
-            get_driver_failure=lambda: self.state_machine.failure,
+            get_coordinator_state=lambda: self.state_machine.state,
+            get_coordinator_failure=lambda: self.state_machine.failure,
             get_workers_ready=lambda: self._workers_ready,
             get_topology_ready=lambda: self._topology_ready,
             get_worker_heartbeat_times=lambda: self._worker_heartbeat_times,
@@ -208,7 +212,7 @@ class SPMDDriver:
         )
 
         logger.debug(
-            f"Driver initialized spmd_id={spmd_id} num_workers={config.num_workers}"
+            f"Coordinator initialized spmd_id={spmd_id} num_workers={config.num_workers}"
         )
 
     # =====================================================================
@@ -216,7 +220,7 @@ class SPMDDriver:
     # =====================================================================
 
     async def initialize(self, checkpoint_id: str | None = None) -> None:
-        monitor = getattr(self, "_monitor", None)
+        monitor = self._monitor
         if monitor is not None and monitor.enabled:
             monitor.start()
             monitor.start_sampling(
@@ -229,7 +233,7 @@ class SPMDDriver:
             self._profiler_runtime.recorder if self._profiler_runtime.enabled else None
         )
         if profiler_recorder is not None:
-            span = profiler_recorder.driver_initialize(
+            span = profiler_recorder.coordinator_initialize(
                 worker_count=self.config.num_workers
             )
             await span.__aenter__()
@@ -248,7 +252,7 @@ class SPMDDriver:
                 self_handle = ray.get_runtime_context().current_actor
             except Exception as exc:
                 raise RuntimeError(
-                    f"SPMDDriver {self.spmd_id!r} must run inside a Ray actor."
+                    f"SPMDCoordinator {self.spmd_id!r} must run inside a Ray actor."
                 ) from exc
 
             await self.executor.start_workers(
@@ -265,15 +269,15 @@ class SPMDDriver:
         except Exception as e:
             logger.error(f"Initialization failed error={e} spmd_id={self.spmd_id}")
             self.state_machine.trigger(
-                DriverEvent.INIT_FAILED,
+                CoordinatorEvent.INIT_FAILED,
                 failure=ExecutionFailure.from_exception(
                     spmd_id=self.spmd_id,
                     rank=None,
-                    phase="DRIVER_INITIALIZATION",
+                    phase="COORDINATOR_INITIALIZATION",
                     exception=e,
                 ),
             )
-            await self._wait_for_driver_effects()
+            await self._wait_for_coordinator_effects()
             await self._effect_scheduler.close()
             raise
         finally:
@@ -313,7 +317,7 @@ class SPMDDriver:
             f"spmd_id={self.spmd_id}"
         )
         async with (
-            self._profiler_runtime.recorder.driver_register_topology(
+            self._profiler_runtime.recorder.coordinator_register_topology(
                 predecessor_count=predecessor_count,
                 successor_count=successor_count,
             )
@@ -347,12 +351,12 @@ class SPMDDriver:
         )
         if self._profiler_runtime.enabled:
             try:
-                snapshots["driver"] = self._profiler_runtime.snapshot()
+                snapshots["coordinator"] = self._profiler_runtime.snapshot()
             except Exception as exc:
                 if not best_effort:
                     raise
                 logger.warning(
-                    "Driver profiler snapshot failed for spmd_id=%s: %r",
+                    "Coordinator profiler snapshot failed for spmd_id=%s: %r",
                     self.spmd_id,
                     exc,
                 )
@@ -362,21 +366,21 @@ class SPMDDriver:
         self, change: RecordingChange
     ) -> dict[int | str, ProfilerSnapshot | None] | None:
         workers = await self.executor.set_profiler_recording(change)
-        driver = self._profiler_runtime.transition(change)
+        coordinator = self._profiler_runtime.transition(change)
         if change.window == "capture":
-            return {**workers, "driver": driver}
+            return {**workers, "coordinator": coordinator}
         return None
 
     def register_credit_topology(
         self,
-        upstream_driver_handles: dict[str, Any],
+        upstream_coordinator_handles: dict[str, Any],
         upstream_edges: tuple[Any, ...],
         downstream_edges: tuple[Any, ...],
         epoch: int = 0,
         initial_windows: tuple[CreditWindow, ...] = (),
     ) -> None:
         self.credit_manager.register_credit_topology(
-            upstream_driver_handles,
+            upstream_coordinator_handles,
             upstream_edges,
             downstream_edges,
             epoch,
@@ -398,13 +402,7 @@ class SPMDDriver:
             self.credit_manager.get_credit_epoch(),
         )
 
-    def _block_all_workers(self) -> None:
-        """Block all workers (internal method)."""
-        ops = tuple(self.spmd_synchronizer.get_spmd_steps())
-        for op_name in ops:
-            self.spmd_synchronizer.block_spmd_op(op_name)
-
-    def _submit_driver_effect(
+    def _submit_coordinator_effect(
         self,
         operation: Any,
         *,
@@ -413,36 +411,36 @@ class SPMDDriver:
         state_revision: int,
     ) -> None:
         if not self._effect_scheduler.started:
-            raise RuntimeError("Driver effect scheduler is not started")
+            raise RuntimeError("Coordinator effect scheduler is not started")
         submission = LifecycleEffectSubmission(
             operation=operation,
             args=args,
-            ordering_key=f"driver:{self.spmd_id}",
+            ordering_key=f"coordinator:{self.spmd_id}",
             state_revision=state_revision,
             mode=LifecycleEffectExecutionMode.THREAD,
         )
         outcome = self._effect_scheduler.submit(submission)
-        self._driver_effect_outcomes.add(outcome)
+        self._coordinator_effect_outcomes.add(outcome)
         outcome.add_done_callback(
-            lambda completed: self._driver_effect_finished(
+            lambda completed: self._coordinator_effect_finished(
                 completed, effect_name=effect_name
             )
         )
 
-    def _driver_effect_finished(
+    def _coordinator_effect_finished(
         self,
         outcome: asyncio.Future,
         *,
         effect_name: str,
     ) -> None:
-        self._driver_effect_outcomes.discard(outcome)
+        self._coordinator_effect_outcomes.discard(outcome)
         if outcome.cancelled():
             return
         result = outcome.result()
         if result.error is not None:
             if result.state_revision != self.state_machine.state_revision:
                 logger.error(
-                    "Stale Driver effect failure state_revision=%s current=%s effect=%s: %s",
+                    "Stale Coordinator effect failure state_revision=%s current=%s effect=%s: %s",
                     result.state_revision,
                     self.state_machine.state_revision,
                     effect_name,
@@ -451,29 +449,32 @@ class SPMDDriver:
                 )
                 return
             self._report_component_failure(
-                RuntimeError(f"driver effect {effect_name} failed: {result.error}")
+                RuntimeError(f"coordinator effect {effect_name} failed: {result.error}")
             )
 
-    async def _wait_for_driver_effects(self) -> None:
-        outcomes = tuple(self._driver_effect_outcomes)
+    async def _wait_for_coordinator_effects(self) -> None:
+        outcomes = tuple(self._coordinator_effect_outcomes)
         if outcomes:
             await asyncio.gather(*outcomes)
 
     @property
     def _stopping(self) -> bool:
-        return self.state_machine.state in (DriverState.STOPPING, DriverState.STOPPED)
+        return self.state_machine.state in (
+            CoordinatorState.STOPPING,
+            CoordinatorState.STOPPED,
+        )
 
     async def stop(self, save_checkpoint: bool = False) -> SpmdTelemetryDetail | None:
         if save_checkpoint:
             raise ValueError(
-                "Driver stop requires checkpoint coordination before shutdown"
+                "Coordinator stop requires checkpoint coordination before shutdown"
             )
         if self._shutdown_task is None:
-            self.state_machine.require_transition(DriverEvent.STOP)
+            self.state_machine.require_transition(CoordinatorEvent.STOP)
             self._shutdown_task = asyncio.create_task(self._shutdown())
             self._shutdown_task.add_done_callback(self._shutdown_finished)
         await asyncio.shield(self._shutdown_task)
-        monitor = getattr(self, "_monitor", None)
+        monitor = self._monitor
         if monitor is not None and monitor.enabled:
             return monitor.get_detail(include_workers=True)
         return None
@@ -485,18 +486,18 @@ class SPMDDriver:
         logger.debug(f"Stopping spmd_id={self.spmd_id}")
         shutdown_errors: list[Exception] = []
         try:
-            await self._wait_for_driver_component_notifications()
+            await self._wait_for_coordinator_component_notifications()
         except Exception as error:
             shutdown_errors.append(error)
         try:
-            await self._notify_driver_components(DriverState.STOPPING)
+            await self._notify_coordinator_components(CoordinatorState.STOPPING)
         except Exception as error:
             shutdown_errors.append(error)
         try:
             await self.heartbeat_manager.stop()
         except Exception as error:
             shutdown_errors.append(error)
-        monitor = getattr(self, "_monitor", None)
+        monitor = self._monitor
         try:
             result = await self.executor.stop_workers()
             shutdown_errors.extend(result.errors)
@@ -510,11 +511,11 @@ class SPMDDriver:
             except Exception as error:
                 shutdown_errors.append(error)
         try:
-            await self._wait_for_driver_effects()
+            await self._wait_for_coordinator_effects()
             await self._effect_scheduler.close()
         except Exception as error:
             shutdown_errors.append(error)
-        self.state_machine.require_transition(DriverEvent.STOPPED)
+        self.state_machine.require_transition(CoordinatorEvent.STOPPED)
 
         if shutdown_errors:
             raise ExceptionGroup(
@@ -532,7 +533,9 @@ class SPMDDriver:
     async def dispatch_component_request(
         self, component_id: str, request: object
     ) -> object:
-        return await self._driver_components.dispatch_request(component_id, request)
+        return await self._coordinator_components.dispatch_request(
+            component_id, request
+        )
 
     async def forward_control_plane_request(self, request: object) -> object:
         if self.controller_handle is None:
@@ -555,10 +558,12 @@ class SPMDDriver:
             checkpoint_id, attempt_id, permit, cut, repository_root
         )
 
-    async def capture_driver_components(
+    async def capture_coordinator_components(
         self, checkpoint_id: str, cut: CheckpointCut
     ) -> SpmdCheckpoint:
-        return self.snapshot_orchestrator.capture_driver_components(checkpoint_id, cut)
+        return self.snapshot_orchestrator.capture_coordinator_components(
+            checkpoint_id, cut
+        )
 
     async def resume(self) -> None:
         await self.snapshot_orchestrator.resume()
@@ -601,11 +606,11 @@ class SPMDDriver:
 
         self._worker_heartbeats[rank] = heartbeat
         self._worker_heartbeat_times[rank] = time.time()
-        monitor = getattr(self, "_monitor", None)
+        monitor = self._monitor
         if monitor is not None:
             monitor.observe_worker_heartbeat(rank, heartbeat)
         if self._profile_heartbeat:
-            self._profiler_runtime.recorder.driver_worker_heartbeat(
+            self._profiler_runtime.recorder.coordinator_worker_heartbeat(
                 rank=rank,
                 status=heartbeat.status.name,
             )
@@ -625,8 +630,8 @@ class SPMDDriver:
                     f"All workers ready worker_count={self.config.num_workers} spmd_id={self.spmd_id}"
                 )
 
-                if self.state_machine.state == DriverState.INITIALIZING:
-                    self.state_machine.trigger(DriverEvent.INIT_COMPLETE)
+                if self.state_machine.state == CoordinatorState.INITIALIZING:
+                    self.state_machine.trigger(CoordinatorEvent.INIT_COMPLETE)
                     logger.heartbeat(f"INIT_COMPLETE triggered spmd_id={self.spmd_id}")
 
         if not self._topology_ready and self._workers_ready:
@@ -664,7 +669,7 @@ class SPMDDriver:
         if failure.spmd_id != self.spmd_id:
             raise ValueError(
                 f"Worker failure SPMD {failure.spmd_id!r} does not match "
-                f"driver {self.spmd_id!r}."
+                f"coordinator {self.spmd_id!r}."
             )
         if failure.rank != rank:
             raise ValueError(
@@ -672,7 +677,7 @@ class SPMDDriver:
                 f"reported rank {rank}."
             )
         logger.error("Worker failure rank=%s failure=%s", rank, failure)
-        self.state_machine.trigger(DriverEvent.WORKER_ERROR, failure=failure)
+        self.state_machine.trigger(CoordinatorEvent.WORKER_ERROR, failure=failure)
 
     # =====================================================================
     # Worker Op Completion Handling
@@ -687,7 +692,7 @@ class SPMDDriver:
             return
 
         if self._profiler_runtime.enabled:
-            self._profiler_runtime.recorder.driver_op_completion(
+            self._profiler_runtime.recorder.coordinator_op_completion(
                 rank=rank,
                 op_name=op_name,
                 step=step,
@@ -699,7 +704,7 @@ class SPMDDriver:
             raise TypeError("boundary event must be a DrainEvent")
         if self.controller_handle is None:
             raise RuntimeError(
-                f"Driver {self.spmd_id!r} cannot report a boundary event without "
+                f"Coordinator {self.spmd_id!r} cannot report a boundary event without "
                 "a controller handle."
             )
         previous = self.spmd_synchronizer.drain_boundary
@@ -714,7 +719,7 @@ class SPMDDriver:
     def _on_spmd_op_completed(self, spmd_id: str, op_name: str, step: int) -> None:
         if self.controller_handle is None:
             raise RuntimeError(
-                f"Driver {self.spmd_id!r} cannot report op completion without "
+                f"Coordinator {self.spmd_id!r} cannot report op completion without "
                 "a controller handle."
             )
         self.controller_handle.report_op_completed.remote(spmd_id, op_name, step)
@@ -726,11 +731,11 @@ class SPMDDriver:
 
     def block_all_ops(self) -> None:
         self.spmd_synchronizer.block_all_ops()
-        self.state_machine.trigger(DriverEvent.BLOCK_REQUESTED)
+        self.state_machine.trigger(CoordinatorEvent.BLOCK_REQUESTED)
 
     def unblock_all_ops(self) -> None:
         self.spmd_synchronizer.unblock_all_ops()
-        self.state_machine.trigger(DriverEvent.UNBLOCK_REQUESTED)
+        self.state_machine.trigger(CoordinatorEvent.UNBLOCK_REQUESTED)
 
     # =====================================================================
     # State Argument Broadcasting
@@ -762,7 +767,7 @@ class SPMDDriver:
 
         if self.controller_handle is None:
             raise RuntimeError(
-                f"Driver {self.spmd_id!r} cannot route control_arguments without a controller handle."
+                f"Coordinator {self.spmd_id!r} cannot route control_arguments without a controller handle."
             )
         self.controller_handle.receive_control_argument.remote(
             self.spmd_id, target_spmd_id, target_op, names, step, values
@@ -788,7 +793,7 @@ class SPMDDriver:
     # Status Query
     # =====================================================================
 
-    def get_state(self) -> DriverState:
+    def get_state(self) -> CoordinatorState:
         return self.state_machine.state
 
     def get_status(self) -> dict[str, Any]:
@@ -812,7 +817,7 @@ class SPMDDriver:
         )
 
     def get_telemetry(self, include_workers: bool = False) -> Any:
-        monitor = getattr(self, "_monitor", None)
+        monitor = self._monitor
         if monitor is None:
             return None
         return monitor.get_detail(include_workers=include_workers)
@@ -840,24 +845,24 @@ class SPMDDriver:
         self.executor.resume_sources()
 
     async def activate_execution(self) -> None:
-        self.state_machine.require_transition(DriverEvent.START)
+        self.state_machine.require_transition(CoordinatorEvent.START)
         await self.executor.activate_execution()
-        self.state_machine.require_transition(DriverEvent.ACTIVATION_COMPLETE)
+        self.state_machine.require_transition(CoordinatorEvent.ACTIVATION_COMPLETE)
         self.spmd_synchronizer.unblock_all_ops()
-        await self._notify_driver_components(DriverState.RUNNING)
+        await self._notify_coordinator_components(CoordinatorState.RUNNING)
 
     async def start_source_operators(self) -> None:
         if self.state_machine.state not in {
-            DriverState.RUNNING,
-            DriverState.DRAINING,
-            DriverState.DRAINED,
+            CoordinatorState.RUNNING,
+            CoordinatorState.DRAINING,
+            CoordinatorState.DRAINED,
         }:
             raise RuntimeError(
-                "source operators require a running Driver, got "
+                "source operators require a running Coordinator, got "
                 f"{self.state_machine.state.name} spmd_id={self.spmd_id}"
             )
         async with (
-            self._profiler_runtime.recorder.driver_source_start(
+            self._profiler_runtime.recorder.coordinator_source_start(
                 worker_count=len(self.executor.get_worker_handles()),
             )
             if self._profiler_runtime.enabled
@@ -869,7 +874,7 @@ class SPMDDriver:
     def _report_flow_control_state(self) -> None:
         if self.controller_handle is None:
             raise RuntimeError(
-                f"Driver {self.spmd_id!r} cannot report flow-control state "
+                f"Coordinator {self.spmd_id!r} cannot report flow-control state "
                 "without a controller handle."
             )
         self.controller_handle.report_flow_control_state.remote(
@@ -882,29 +887,31 @@ class SPMDDriver:
         )
 
     @property
-    def driver_components(self) -> DriverComponentRegistry:
-        return self._driver_components
+    def coordinator_components(self) -> CoordinatorComponentRegistry:
+        return self._coordinator_components
 
-    def _schedule_driver_component_state(self, state: DriverState) -> None:
-        if not self._driver_components.component_ids:
+    def _schedule_coordinator_component_state(self, state: CoordinatorState) -> None:
+        if not self._coordinator_components.component_ids:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             raise RuntimeError(
-                "Driver component state notification requires an active event loop"
+                "Coordinator component state notification requires an active event loop"
             ) from None
-        task = loop.create_task(self._notify_driver_components(state))
-        self._driver_component_notification_tasks.add(task)
-        task.add_done_callback(self._on_driver_component_notification_done)
+        task = loop.create_task(self._notify_coordinator_components(state))
+        self._coordinator_component_notification_tasks.add(task)
+        task.add_done_callback(self._on_coordinator_component_notification_done)
 
-    def _on_driver_component_notification_done(self, task: asyncio.Task[None]) -> None:
-        self._driver_component_notification_tasks.discard(task)
+    def _on_coordinator_component_notification_done(
+        self, task: asyncio.Task[None]
+    ) -> None:
+        self._coordinator_component_notification_tasks.discard(task)
         consume_task_exception(task)
 
-    async def _wait_for_driver_component_notifications(self) -> None:
-        tasks = tuple(self._driver_component_notification_tasks)
-        self._driver_component_notification_tasks.difference_update(tasks)
+    async def _wait_for_coordinator_component_notifications(self) -> None:
+        tasks = tuple(self._coordinator_component_notification_tasks)
+        self._coordinator_component_notification_tasks.difference_update(tasks)
         if not tasks:
             return
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -912,9 +919,9 @@ class SPMDDriver:
             if isinstance(result, BaseException):
                 raise result
 
-    async def _notify_driver_components(self, state: DriverState) -> None:
+    async def _notify_coordinator_components(self, state: CoordinatorState) -> None:
         try:
-            await self._driver_components.notify_state(state)
+            await self._coordinator_components.notify_state(state)
         except Exception as error:
             self._report_component_failure(error)
             raise
@@ -923,11 +930,11 @@ class SPMDDriver:
         failure = ExecutionFailure.from_exception(
             spmd_id=self.spmd_id,
             rank=None,
-            phase="DRIVER_COMPONENT",
+            phase="COORDINATOR_COMPONENT",
             exception=error,
         )
-        if self.state_machine.state is not DriverState.ERROR:
+        if self.state_machine.state is not CoordinatorState.ERROR:
             self.state_machine.trigger(
-                DriverEvent.COMPONENT_ERROR,
+                CoordinatorEvent.COMPONENT_ERROR,
                 failure=failure,
             )

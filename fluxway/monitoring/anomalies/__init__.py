@@ -12,7 +12,7 @@ from fluxway.monitoring.anomalies.rules import (
     StragglerRankRule,
     WorkerStallRule,
     default_controller_rules,
-    default_driver_rules,
+    default_coordinator_rules,
 )
 
 __all__ = [
@@ -25,5 +25,5 @@ __all__ = [
     "StragglerRankRule",
     "WorkerStallRule",
     "default_controller_rules",
-    "default_driver_rules",
+    "default_coordinator_rules",
 ]

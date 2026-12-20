@@ -12,7 +12,7 @@ class DataFlow:
 
 
 class ControlFlow:
-    """Marker for Driver-to-Driver (Control Plane) transport. Broadcast to all workers."""
+    """Marker for Coordinator-to-Coordinator (Control Plane) transport. Broadcast to all workers."""
 
 
 Data = Annotated[T, DataFlow]

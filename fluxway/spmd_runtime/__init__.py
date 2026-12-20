@@ -1,1 +1,1 @@
-"""SPMD runtime package housing per-SPMD driver coordination and worker execution."""
+"""SPMD runtime package housing per-SPMD coordinator coordination and worker execution."""

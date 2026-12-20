@@ -54,8 +54,8 @@ class SPMDWorkerGroup:
     rank_to_bundle: tuple[int, ...]
     expected_node_ids: tuple[str, ...]
     worker_resources: dict[str, Decimal]
-    driver_bundle_index: int = 0
-    driver_resources: dict[str, Decimal] = field(default_factory=dict)
+    coordinator_bundle_index: int = 0
+    coordinator_resources: dict[str, Decimal] = field(default_factory=dict)
 
     def attest(self, actual_node_ids: tuple[str, ...]) -> None:
         attest_node_ids(self.spmd_id, self.expected_node_ids, actual_node_ids)

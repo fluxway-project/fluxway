@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from fluxway.monitoring.runtimes.controller import ControllerMonitorRuntime
-    from fluxway.monitoring.runtimes.driver import DriverMonitorRuntime
+    from fluxway.monitoring.runtimes.coordinator import CoordinatorMonitorRuntime
     from fluxway.monitoring.runtimes.eager import (
         EagerMonitorSession,
         current_eager_session,
@@ -20,9 +20,9 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
         "fluxway.monitoring.runtimes.controller",
         "ControllerMonitorRuntime",
     ),
-    "DriverMonitorRuntime": (
-        "fluxway.monitoring.runtimes.driver",
-        "DriverMonitorRuntime",
+    "CoordinatorMonitorRuntime": (
+        "fluxway.monitoring.runtimes.coordinator",
+        "CoordinatorMonitorRuntime",
     ),
     "EagerMonitorSession": (
         "fluxway.monitoring.runtimes.eager",
@@ -41,7 +41,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
 
 __all__ = [
     "ControllerMonitorRuntime",
-    "DriverMonitorRuntime",
+    "CoordinatorMonitorRuntime",
     "EagerMonitorSession",
     "WorkerMonitorRuntime",
     "current_eager_session",

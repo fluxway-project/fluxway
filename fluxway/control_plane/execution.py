@@ -162,7 +162,7 @@ class GraphExecution:
         )
 
     async def start_profiler_recording(self, *, clear_buffer: bool = False) -> int:
-        """Enable profiler recording across controller, drivers, and workers."""
+        """Enable profiler recording across controller, coordinators, and workers."""
         return int(
             await self._controller.set_profiler_recording.remote(
                 True, clear_buffer=clear_buffer
@@ -170,7 +170,7 @@ class GraphExecution:
         )
 
     async def stop_profiler_recording(self) -> int:
-        """Pause profiler recording across controller, drivers, and workers."""
+        """Pause profiler recording across controller, coordinators, and workers."""
         return int(
             await self._controller.set_profiler_recording.remote(
                 False, clear_buffer=False

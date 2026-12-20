@@ -5,10 +5,10 @@ import asyncio
 import pytest
 
 from fluxway.common.graph.spec import OperatorSpec
-from fluxway.common.types import CheckpointCut, DriverState
-from fluxway.control_plane.components import DriverComponentContext
-from fluxway.common.ingestion.driver_control import (
-    DriverComponentCapabilities,
+from fluxway.common.types import CheckpointCut, CoordinatorState
+from fluxway.common.runtime.components import CoordinatorComponentContext
+from fluxway.common.ingestion.coordinator_control import (
+    CoordinatorComponentCapabilities,
     IngestionLayoutActivationRequest,
 )
 from fluxway.control_plane.ingestion import (
@@ -78,11 +78,11 @@ def _capabilities(callback):
                 request.rank, request.operator_name, request.activation
             )
 
-    return DriverComponentCapabilities(worker_control=Transport())
+    return CoordinatorComponentCapabilities(worker_control=Transport())
 
 
 @pytest.mark.asyncio
-async def test_driver_component_delivers_targeted_descriptors_concurrently():
+async def test_coordinator_component_delivers_targeted_descriptors_concurrently():
     started: list[int] = []
     release = asyncio.Event()
     delivered = {}
@@ -94,7 +94,7 @@ async def test_driver_component_delivers_targeted_descriptors_concurrently():
         await release.wait()
         delivered[rank] = (operator_name, activation)
 
-    context = DriverComponentContext(
+    context = CoordinatorComponentContext(
         component_id="reader:read",
         spmd_id="reader",
         operator_name="read",
@@ -122,13 +122,13 @@ async def test_driver_component_delivers_targeted_descriptors_concurrently():
 
 
 @pytest.mark.asyncio
-async def test_driver_component_rejects_another_worker_set_before_delivery():
+async def test_coordinator_component_rejects_another_worker_set_before_delivery():
     delivered = []
 
     async def activate(*args):
         delivered.append(args)
 
-    context = DriverComponentContext(
+    context = CoordinatorComponentContext(
         component_id="other:read",
         spmd_id="other",
         operator_name="read",
@@ -152,7 +152,7 @@ async def test_activation_component_is_checkpoint_neutral():
     async def activate(*args):
         return None
 
-    context = DriverComponentContext(
+    context = CoordinatorComponentContext(
         component_id="reader:read",
         spmd_id="reader",
         operator_name="read",
@@ -166,7 +166,7 @@ async def test_activation_component_is_checkpoint_neutral():
     )
     component = IngestionLayoutActivationComponent(context)
 
-    await component.on_state(DriverState.RUNNING)
+    await component.on_state(CoordinatorState.RUNNING)
     cut = CheckpointCut.for_position("cut", 10)
     assert component.checkpoint_state(cut) == {}
     component.restore_state({}, cut)
@@ -179,7 +179,7 @@ async def test_activation_replay_is_idempotent_and_rebound_after_restore():
     async def activate(rank, operator_name, activation):
         calls.append(rank)
 
-    context = DriverComponentContext(
+    context = CoordinatorComponentContext(
         component_id="reader:read",
         spmd_id="reader",
         operator_name="read",
@@ -212,7 +212,7 @@ async def test_activation_replay_conflict_is_rejected_before_dispatch():
     async def activate(rank, operator_name, activation):
         calls.append(rank)
 
-    context = DriverComponentContext(
+    context = CoordinatorComponentContext(
         component_id="reader:read",
         spmd_id="reader",
         operator_name="read",

@@ -69,7 +69,7 @@ if TYPE_CHECKING:
     )
     from fluxway.monitoring.runtimes import (
         ControllerMonitorRuntime,
-        DriverMonitorRuntime,
+        CoordinatorMonitorRuntime,
         EagerMonitorSession,
         WorkerMonitorRuntime,
         current_eager_session,
@@ -232,9 +232,9 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
         "fluxway.monitoring.runtimes.controller",
         "ControllerMonitorRuntime",
     ),
-    "DriverMonitorRuntime": (
-        "fluxway.monitoring.runtimes.driver",
-        "DriverMonitorRuntime",
+    "CoordinatorMonitorRuntime": (
+        "fluxway.monitoring.runtimes.coordinator",
+        "CoordinatorMonitorRuntime",
     ),
     "EagerMonitorSession": (
         "fluxway.monitoring.runtimes.eager",
@@ -277,7 +277,7 @@ __all__ = [
     "DEFAULT_MONITOR_SINK_REGISTRY",
     "DeviceMemoryStats",
     "DirectPlacementFallbackSpikeRule",
-    "DriverMonitorRuntime",
+    "CoordinatorMonitorRuntime",
     "EagerMonitorSession",
     "EventSink",
     "EventSinkPlugin",

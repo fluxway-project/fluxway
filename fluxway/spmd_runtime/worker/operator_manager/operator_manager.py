@@ -911,7 +911,7 @@ class OperatorManager:
         1. Explicit metadata: @operator(..., is_source=True).
         2. Graph Topology: 0 predecessors and 0 input tensor arguments.
 
-        Note: Source operators can still have static/state arguments (e.g., from Driver),
+        Note: Source operators can still have static/state arguments (e.g., from Coordinator),
         but they do not depend on other operators for execution triggers.
         """
         meta = self._get_operator_spec(op_name)

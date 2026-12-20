@@ -56,7 +56,7 @@ class Metrics:
     SPMD_HEALTHY_WORKERS = MetricSpec(
         name="fluxway_spmd_healthy_workers",
         kind=MetricKind.GAUGE,
-        description="Number of healthy workers reported by an SPMD driver.",
+        description="Number of healthy workers reported by an SPMD coordinator.",
         tag_keys=("spmd_id",),
     )
     SPMD_TOTAL_WORKERS = MetricSpec(
@@ -119,7 +119,7 @@ class Metrics:
         tag_keys=("outcome",),
     )
 
-    # --- Driver / SPMD Coordination ---
+    # --- Coordinator / SPMD Coordination ---
     SPMD_RANK_STEP_SKEW = MetricSpec(
         name="fluxway_spmd_rank_step_skew",
         kind=MetricKind.GAUGE,

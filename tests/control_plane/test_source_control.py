@@ -255,7 +255,7 @@ async def test_controller_first_activation_uses_scan_result_capabilities(
         _require_ingestion_planner=lambda: planner,
         _require_source_control=lambda: runtime,
         _source_window_activation_lock=asyncio.Lock(),
-        dispatch_driver_component=dispatch,
+        dispatch_coordinator_component=dispatch,
     )
     try:
         await modified_controller.activate_source_scan_layout_from_descriptor(
@@ -339,7 +339,7 @@ async def test_controller_reuses_binding_identity_across_activation(monkeypatch)
         _require_ingestion_planner=lambda: planner,
         _require_source_control=lambda: runtime,
         _source_window_activation_lock=asyncio.Lock(),
-        dispatch_driver_component=dispatch,
+        dispatch_coordinator_component=dispatch,
     )
     try:
         await modified_controller.activate_source_scan_layout_from_descriptor(
@@ -425,7 +425,7 @@ async def test_controller_retries_empty_initial_source_without_fabricating_curso
         _require_ingestion_planner=lambda: planner,
         _require_source_control=lambda: runtime,
         _source_window_activation_lock=asyncio.Lock(),
-        dispatch_driver_component=dispatch,
+        dispatch_coordinator_component=dispatch,
     )
     try:
         await modified_controller.activate_source_scan_layout_from_descriptor(

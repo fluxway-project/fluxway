@@ -66,7 +66,7 @@ _SUMMARY_TRACK_PREFIXES = (
     "compute/user_callable",
     "controller/",
     "data_plane/",
-    "driver/",
+    "coordinator/",
     "lifecycle/",
     "mailbox/barrier",
     "spmd_manager/",
@@ -563,66 +563,66 @@ SPMD_MANAGER_PLACEMENT_GROUP_CREATE = TraceEventSpec(
     "spmd_manager/placement_group_create",
     ("spmd_id", "worker_count"),
 )
-SPMD_MANAGER_DRIVER_START = TraceEventSpec(
-    "spmd_manager.driver_start",
-    "spmd_manager/driver_start",
+SPMD_MANAGER_COORDINATOR_START = TraceEventSpec(
+    "spmd_manager.coordinator_start",
+    "spmd_manager/coordinator_start",
     ("spmd_id", "worker_count"),
 )
-SPMD_MANAGER_DRIVER_STOP = TraceEventSpec(
-    "spmd_manager.driver_stop",
-    "spmd_manager/driver_stop",
+SPMD_MANAGER_COORDINATOR_STOP = TraceEventSpec(
+    "spmd_manager.coordinator_stop",
+    "spmd_manager/coordinator_stop",
     ("spmd_id",),
 )
-DRIVER_INITIALIZE = TraceEventSpec(
-    "driver.initialize",
-    "driver/lifecycle",
+COORDINATOR_INITIALIZE = TraceEventSpec(
+    "coordinator.initialize",
+    "coordinator/lifecycle",
     ("worker_count",),
 )
-DRIVER_START_WORKERS = TraceEventSpec(
-    "driver.start_workers",
-    "driver/lifecycle",
+COORDINATOR_START_WORKERS = TraceEventSpec(
+    "coordinator.start_workers",
+    "coordinator/lifecycle",
     ("worker_count",),
 )
-DRIVER_REGISTER_TOPOLOGY = TraceEventSpec(
-    "driver.register_topology",
-    "driver/topology",
+COORDINATOR_REGISTER_TOPOLOGY = TraceEventSpec(
+    "coordinator.register_topology",
+    "coordinator/topology",
     ("predecessor_count", "successor_count"),
 )
-DRIVER_DRAIN = TraceEventSpec(
-    "driver.drain",
-    "driver/drain",
+COORDINATOR_DRAIN = TraceEventSpec(
+    "coordinator.drain",
+    "coordinator/drain",
     ("target_step", "worker_count"),
     "target_step",
 )
-DRIVER_SNAPSHOT = TraceEventSpec(
-    "driver.snapshot",
-    "driver/checkpoint",
+COORDINATOR_SNAPSHOT = TraceEventSpec(
+    "coordinator.snapshot",
+    "coordinator/checkpoint",
     ("checkpoint_id", "target_step", "worker_count"),
     "target_step",
 )
-DRIVER_RESTORE = TraceEventSpec(
-    "driver.restore",
-    "driver/checkpoint",
+COORDINATOR_RESTORE = TraceEventSpec(
+    "coordinator.restore",
+    "coordinator/checkpoint",
     ("checkpoint_id", "worker_count"),
 )
-DRIVER_HEARTBEAT_THREAD_JOIN = TraceEventSpec(
-    "driver.heartbeat_thread_join",
-    "driver/heartbeat",
-    ("timeout_ms",),
+COORDINATOR_HEARTBEAT_STOP = TraceEventSpec(
+    "coordinator.heartbeat_stop",
+    "coordinator/heartbeat",
+    (),
 )
-DRIVER_SOURCE_START = TraceEventSpec(
-    "driver.source_start",
-    "driver/source",
+COORDINATOR_SOURCE_START = TraceEventSpec(
+    "coordinator.source_start",
+    "coordinator/source",
     ("worker_count",),
 )
-DRIVER_WORKER_HEARTBEAT = TraceEventSpec(
-    "driver.worker_heartbeat",
-    "driver/heartbeat",
+COORDINATOR_WORKER_HEARTBEAT = TraceEventSpec(
+    "coordinator.worker_heartbeat",
+    "coordinator/heartbeat",
     ("rank", "status_id"),
 )
-DRIVER_OP_COMPLETION = TraceEventSpec(
-    "driver.op_completion",
-    "driver/completion",
+COORDINATOR_OP_COMPLETION = TraceEventSpec(
+    "coordinator.op_completion",
+    "coordinator/completion",
     ("rank", "op_id", "step"),
     "step",
 )
@@ -1737,80 +1737,80 @@ class TraceRecorder:
             payload=(self.intern(spmd_id), worker_count),
         )
 
-    def spmd_manager_driver_start(
+    def spmd_manager_coordinator_start(
         self, *, spmd_id: str, worker_count: int
     ) -> AbstractAsyncContextManager[None]:
         return self._async_span(
-            SPMD_MANAGER_DRIVER_START,
+            SPMD_MANAGER_COORDINATOR_START,
             payload=(self.intern(spmd_id), worker_count),
         )
 
-    def spmd_manager_driver_stop(
+    def spmd_manager_coordinator_stop(
         self, *, spmd_id: str
     ) -> AbstractAsyncContextManager[None]:
         return self._async_span(
-            SPMD_MANAGER_DRIVER_STOP,
+            SPMD_MANAGER_COORDINATOR_STOP,
             payload=(self.intern(spmd_id),),
         )
 
-    def driver_initialize(
+    def coordinator_initialize(
         self, *, worker_count: int
     ) -> AbstractAsyncContextManager[None]:
-        return self._async_span(DRIVER_INITIALIZE, payload=(worker_count,))
+        return self._async_span(COORDINATOR_INITIALIZE, payload=(worker_count,))
 
-    def driver_start_workers(
+    def coordinator_start_workers(
         self, *, worker_count: int
     ) -> AbstractAsyncContextManager[None]:
-        return self._async_span(DRIVER_START_WORKERS, payload=(worker_count,))
+        return self._async_span(COORDINATOR_START_WORKERS, payload=(worker_count,))
 
-    def driver_register_topology(
+    def coordinator_register_topology(
         self, *, predecessor_count: int, successor_count: int
     ) -> AbstractAsyncContextManager[None]:
         return self._async_span(
-            DRIVER_REGISTER_TOPOLOGY,
+            COORDINATOR_REGISTER_TOPOLOGY,
             payload=(predecessor_count, successor_count),
         )
 
-    def driver_drain(
+    def coordinator_drain(
         self, *, target_step: int, worker_count: int
     ) -> AbstractAsyncContextManager[None]:
-        return self._async_span(DRIVER_DRAIN, payload=(target_step, worker_count))
+        return self._async_span(COORDINATOR_DRAIN, payload=(target_step, worker_count))
 
-    def driver_snapshot(
+    def coordinator_snapshot(
         self, *, checkpoint_id: str, target_step: int, worker_count: int
     ) -> AbstractAsyncContextManager[None]:
         return self._async_span(
-            DRIVER_SNAPSHOT,
+            COORDINATOR_SNAPSHOT,
             payload=(self.intern(checkpoint_id), target_step, worker_count),
         )
 
-    def driver_restore(
+    def coordinator_restore(
         self, *, checkpoint_id: str, worker_count: int
     ) -> AbstractAsyncContextManager[None]:
         return self._async_span(
-            DRIVER_RESTORE,
+            COORDINATOR_RESTORE,
             payload=(self.intern(checkpoint_id), worker_count),
         )
 
-    def driver_heartbeat_thread_join(
-        self, *, timeout_ms: int
+    def coordinator_heartbeat_stop(
+        self,
     ) -> AbstractAsyncContextManager[None]:
-        return self._async_span(DRIVER_HEARTBEAT_THREAD_JOIN, payload=(timeout_ms,))
+        return self._async_span(COORDINATOR_HEARTBEAT_STOP, payload=())
 
-    def driver_source_start(
+    def coordinator_source_start(
         self, *, worker_count: int
     ) -> AbstractAsyncContextManager[None]:
-        return self._async_span(DRIVER_SOURCE_START, payload=(worker_count,))
+        return self._async_span(COORDINATOR_SOURCE_START, payload=(worker_count,))
 
-    def driver_worker_heartbeat(self, *, rank: int, status: str) -> None:
+    def coordinator_worker_heartbeat(self, *, rank: int, status: str) -> None:
         self._instant(
-            DRIVER_WORKER_HEARTBEAT,
+            COORDINATOR_WORKER_HEARTBEAT,
             payload=(rank, self.intern(status)),
         )
 
-    def driver_op_completion(self, *, rank: int, op_name: str, step: int) -> None:
+    def coordinator_op_completion(self, *, rank: int, op_name: str, step: int) -> None:
         self._instant(
-            DRIVER_OP_COMPLETION,
+            COORDINATOR_OP_COMPLETION,
             payload=(rank, self.intern(op_name), step),
         )
 

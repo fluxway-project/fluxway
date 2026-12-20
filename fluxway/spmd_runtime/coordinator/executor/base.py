@@ -8,7 +8,7 @@ from fluxway.common.types.drain import DrainAdmission
 
 if TYPE_CHECKING:
     from fluxway.monitoring.schema import WorkerTelemetryDigest
-    from fluxway.common.ingestion.driver_control import DriverControlRequest
+    from fluxway.common.ingestion.coordinator_control import CoordinatorControlRequest
     from fluxway.profiler.record import ProfilerSnapshot, RecordingChange
     from fluxway.rpc.contracts import PeerEndpointDescriptor, TransportConfig
 
@@ -27,7 +27,7 @@ class AbstractWorkerExecutor(ABC):
 
     @abstractmethod
     async def start_workers(
-        self, spmd_id: str, driver_handle: Any, controller_handle: Any
+        self, spmd_id: str, coordinator_handle: Any, controller_handle: Any
     ) -> None: ...
 
     @abstractmethod
@@ -131,7 +131,7 @@ class AbstractWorkerExecutor(ABC):
     ) -> None: ...
 
     @abstractmethod
-    async def dispatch(self, request: DriverControlRequest) -> object: ...
+    async def dispatch(self, request: CoordinatorControlRequest) -> object: ...
 
     @abstractmethod
     def pause_sources(self) -> None: ...

@@ -13,7 +13,9 @@ from fluxway.common.graph import (
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.ingestion.driver_control import IngestionLayoutActivationRequest
+from fluxway.common.ingestion.coordinator_control import (
+    IngestionLayoutActivationRequest,
+)
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.graph.spec import OperatorSpec
@@ -202,7 +204,7 @@ def test_controlled_interleaved_source_eof_is_explicit_execution_status():
         graph_view=graph.spmd("loader"),
     )
     worker._drain_boundary = DrainBoundary()
-    worker._driver_handle = SimpleNamespace(
+    worker._coordinator_handle = SimpleNamespace(
         report_boundary_event=SimpleNamespace(remote=Mock())
     )
     worker._pending_terminal_observation = None
@@ -305,7 +307,7 @@ async def test_source_exhaustion_does_not_advance_the_data_watermark():
     worker._local_input_origins = {}
     worker._barriers_declared = {("loader", 3): True}
     worker._drain_boundary = DrainBoundary()
-    worker._driver_handle = SimpleNamespace(
+    worker._coordinator_handle = SimpleNamespace(
         report_boundary_event=SimpleNamespace(remote=Mock())
     )
     worker._pending_terminal_observation = None

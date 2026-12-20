@@ -2,7 +2,7 @@
 Mailbox module for dual-stream convergence.
 
 Data plane: tensor shards from upstream workers, indexed by (op_type, name, step).
-Control plane: state scalars from Driver.
+Control plane: state scalars from Coordinator.
 
 Completion tracking is event-driven, not polled:
   - Each (op_type, step) has a StepBarrier composed of ArrivalBarriers.

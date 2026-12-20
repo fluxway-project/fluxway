@@ -13,10 +13,10 @@ from fluxway.common.types import (
     SaveCheckpointRequest,
     WorkerHeartbeat,
     WorkerStatus,
-    DriverState,
+    CoordinatorState,
     HeartbeatConfig,
 )
-from fluxway.spmd_runtime.driver.heartbeat import HeartbeatManager
+from fluxway.spmd_runtime.coordinator.heartbeat import HeartbeatManager
 
 
 @pytest.mark.asyncio
@@ -131,8 +131,8 @@ def test_heartbeat_watchdog_detects_checkpoint_stalled_worker():
             heartbeat_interval=1.0, heartbeat_timeout=600.0
         ),
         profile_heartbeat=False,
-        get_driver_state=lambda: DriverState.SNAPSHOTTING,
-        get_driver_failure=lambda: None,
+        get_coordinator_state=lambda: CoordinatorState.SNAPSHOTTING,
+        get_coordinator_failure=lambda: None,
         get_workers_ready=lambda: True,
         get_topology_ready=lambda: True,
         get_worker_heartbeat_times=lambda: worker_times,
@@ -171,8 +171,8 @@ def test_heartbeat_watchdog_ignores_idle_worker_during_snapshotting():
             heartbeat_interval=1.0, heartbeat_timeout=600.0
         ),
         profile_heartbeat=False,
-        get_driver_state=lambda: DriverState.SNAPSHOTTING,
-        get_driver_failure=lambda: None,
+        get_coordinator_state=lambda: CoordinatorState.SNAPSHOTTING,
+        get_coordinator_failure=lambda: None,
         get_workers_ready=lambda: True,
         get_topology_ready=lambda: True,
         get_worker_heartbeat_times=lambda: worker_times,
@@ -199,8 +199,8 @@ def test_heartbeat_watchdog_detects_dead_worker_during_snapshotting():
             heartbeat_interval=1.0, heartbeat_timeout=600.0
         ),
         profile_heartbeat=False,
-        get_driver_state=lambda: DriverState.SNAPSHOTTING,
-        get_driver_failure=lambda: None,
+        get_coordinator_state=lambda: CoordinatorState.SNAPSHOTTING,
+        get_coordinator_failure=lambda: None,
         get_workers_ready=lambda: True,
         get_topology_ready=lambda: True,
         get_worker_heartbeat_times=lambda: worker_times,

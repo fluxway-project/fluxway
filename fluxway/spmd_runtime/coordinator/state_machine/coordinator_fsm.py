@@ -1,5 +1,5 @@
 """
-DriverStateMachine for managing SPMD Driver lifecycle.
+CoordinatorStateMachine for managing SPMD Coordinator lifecycle.
 
 State transitions:
 - INITIALIZING -> READY (on INIT_COMPLETE)
@@ -15,31 +15,31 @@ import logging
 import threading
 from typing import Any
 
-from fluxway.common.types import DriverEvent, DriverState, ExecutionFailure
-from fluxway.spmd_runtime.driver.state_machine.driver_transitions import (
-    DriverEffect,
-    plan_driver_transition,
+from fluxway.common.types import CoordinatorEvent, CoordinatorState, ExecutionFailure
+from fluxway.spmd_runtime.coordinator.state_machine.coordinator_transitions import (
+    CoordinatorEffect,
+    plan_coordinator_transition,
 )
 
 logger = logging.getLogger(__name__)
 
 
-class DriverStateMachine:
+class CoordinatorStateMachine:
     """
-    State machine for SPMD Driver lifecycle management.
+    State machine for SPMD Coordinator lifecycle management.
 
     Applies pure lifecycle transitions and executes their local effects.
     """
 
-    def __init__(self, driver: "Any"):
+    def __init__(self, coordinator: "Any"):
         """
-        Initialize DriverStateMachine.
+        Initialize CoordinatorStateMachine.
 
         Args:
-            driver: Reference to the SPMDDriver instance
+            coordinator: Reference to the SPMDCoordinator instance
         """
-        self._driver = driver
-        self._state = DriverState.INITIALIZING
+        self._coordinator = coordinator
+        self._state = CoordinatorState.INITIALIZING
         self._state_revision = 0
         self._lock = threading.Lock()
 
@@ -47,7 +47,7 @@ class DriverStateMachine:
         self._failure: ExecutionFailure | None = None
 
     @property
-    def state(self) -> DriverState:
+    def state(self) -> CoordinatorState:
         """Get current state."""
         with self._lock:
             return self._state
@@ -58,10 +58,10 @@ class DriverStateMachine:
             return self._state_revision
 
     @classmethod
-    def can_transition(cls, state: DriverState, event: DriverEvent) -> bool:
-        return plan_driver_transition(state, event) is not None
+    def can_transition(cls, state: CoordinatorState, event: CoordinatorEvent) -> bool:
+        return plan_coordinator_transition(state, event) is not None
 
-    def trigger(self, event: DriverEvent, **kwargs) -> bool:
+    def trigger(self, event: CoordinatorEvent, **kwargs) -> bool:
         """
         Trigger a state transition event.
 
@@ -78,20 +78,20 @@ class DriverStateMachine:
         with self._lock:
             current = self._state
             if event in (
-                DriverEvent.BLOCK_REQUESTED,
-                DriverEvent.UNBLOCK_REQUESTED,
+                CoordinatorEvent.BLOCK_REQUESTED,
+                CoordinatorEvent.UNBLOCK_REQUESTED,
             ) and current in (
-                DriverState.DRAINING,
-                DriverState.DRAINED,
-                DriverState.SNAPSHOTTING,
+                CoordinatorState.DRAINING,
+                CoordinatorState.DRAINED,
+                CoordinatorState.SNAPSHOTTING,
             ):
                 invalid_reason = (
                     f"Ignoring {event} in {current} state "
-                    f"spmd_id={self._driver.spmd_id}"
+                    f"spmd_id={self._coordinator.spmd_id}"
                 )
                 transition = None
             else:
-                transition = plan_driver_transition(current, event)
+                transition = plan_coordinator_transition(current, event)
                 if transition is None:
                     invalid_reason = f"No transition for: {current} + {event}"
 
@@ -102,9 +102,9 @@ class DriverStateMachine:
                 pass
             else:
                 next_state = transition.target_state
-                if next_state is DriverState.ERROR:
+                if next_state is CoordinatorState.ERROR:
                     failure = self._failure_for_event(event, kwargs)
-                    if event is DriverEvent.WORKER_ERROR:
+                    if event is CoordinatorEvent.WORKER_ERROR:
                         worker_rank = failure.rank
                         if worker_rank is None:
                             raise ValueError(
@@ -127,15 +127,15 @@ class DriverStateMachine:
             return False
         logger.debug(
             "SPMD %s state transition: %s -> %s (event: %s)",
-            self._driver.spmd_id,
+            self._coordinator.spmd_id,
             old_state,
             next_state,
             event,
         )
         if failure_to_report is not None:
             logger.error(
-                "Driver failure in SPMD %s: %s",
-                self._driver.spmd_id,
+                "Coordinator failure in SPMD %s: %s",
+                self._coordinator.spmd_id,
                 failure_to_report,
             )
 
@@ -143,11 +143,11 @@ class DriverStateMachine:
 
         return True
 
-    def require_transition(self, event: DriverEvent, **kwargs) -> DriverState:
+    def require_transition(self, event: CoordinatorEvent, **kwargs) -> CoordinatorState:
         if not self.trigger(event, **kwargs):
             raise RuntimeError(
-                f"Driver event {event.name} is invalid in {self.state.name} state "
-                f"spmd_id={self._driver.spmd_id}"
+                f"Coordinator event {event.name} is invalid in {self.state.name} state "
+                f"spmd_id={self._coordinator.spmd_id}"
             )
         return self.state
 
@@ -159,19 +159,19 @@ class DriverStateMachine:
         synchronizer target reducer.
         """
         state = self.state
-        if state in (DriverState.RUNNING, DriverState.SNAPSHOTTING):
-            self.require_transition(DriverEvent.DRAIN_REQUESTED)
+        if state in (CoordinatorState.RUNNING, CoordinatorState.SNAPSHOTTING):
+            self.require_transition(CoordinatorEvent.DRAIN_REQUESTED)
             return True
-        if state in (DriverState.DRAINING, DriverState.DRAINED):
+        if state in (CoordinatorState.DRAINING, CoordinatorState.DRAINED):
             return False
         raise RuntimeError(
-            "drain requires RUNNING, DRAINING, or DRAINED Driver state, "
-            f"got {state} spmd_id={self._driver.spmd_id}"
+            "drain requires RUNNING, DRAINING, or DRAINED Coordinator state, "
+            f"got {state} spmd_id={self._coordinator.spmd_id}"
         )
 
     def _failure_for_event(
         self,
-        event: DriverEvent,
+        event: CoordinatorEvent,
         event_data: dict[str, Any],
     ) -> ExecutionFailure:
         failure = event_data.get("failure")
@@ -181,30 +181,30 @@ class DriverStateMachine:
                     f"{event.name} failure must be ExecutionFailure, "
                     f"got {type(failure).__name__}."
                 )
-            if failure.spmd_id != self._driver.spmd_id:
+            if failure.spmd_id != self._coordinator.spmd_id:
                 raise ValueError(
                     f"{event.name} failure SPMD {failure.spmd_id!r} does not match "
-                    f"driver {self._driver.spmd_id!r}."
+                    f"coordinator {self._coordinator.spmd_id!r}."
                 )
             return failure
-        if event is DriverEvent.WORKER_ERROR:
+        if event is CoordinatorEvent.WORKER_ERROR:
             raise TypeError("WORKER_ERROR requires failure=ExecutionFailure(...).")
-        if event is DriverEvent.COMPONENT_ERROR:
+        if event is CoordinatorEvent.COMPONENT_ERROR:
             raise TypeError("COMPONENT_ERROR requires failure=ExecutionFailure(...).")
-        if event is DriverEvent.INIT_FAILED:
+        if event is CoordinatorEvent.INIT_FAILED:
             return ExecutionFailure(
-                spmd_id=self._driver.spmd_id,
+                spmd_id=self._coordinator.spmd_id,
                 rank=None,
                 op_name=None,
                 step=None,
-                phase="DRIVER_INITIALIZATION",
-                exception_type="DriverInitializationFailed",
-                message="SPMD driver initialization failed.",
+                phase="COORDINATOR_INITIALIZATION",
+                exception_type="CoordinatorInitializationFailed",
+                message="SPMD coordinator initialization failed.",
                 traceback=None,
             )
-        if event is DriverEvent.SNAPSHOT_FAILED:
+        if event is CoordinatorEvent.SNAPSHOT_FAILED:
             return ExecutionFailure(
-                spmd_id=self._driver.spmd_id,
+                spmd_id=self._coordinator.spmd_id,
                 rank=None,
                 op_name=None,
                 step=None,
@@ -213,9 +213,9 @@ class DriverStateMachine:
                 message="SPMD snapshot failed.",
                 traceback=None,
             )
-        if event is DriverEvent.RESTORE_FAILED:
+        if event is CoordinatorEvent.RESTORE_FAILED:
             return ExecutionFailure(
-                spmd_id=self._driver.spmd_id,
+                spmd_id=self._coordinator.spmd_id,
                 rank=None,
                 op_name=None,
                 step=None,
@@ -224,27 +224,27 @@ class DriverStateMachine:
                 message="SPMD restore failed.",
                 traceback=None,
             )
-        raise ValueError(f"Driver event {event.name} cannot enter ERROR.")
+        raise ValueError(f"Coordinator event {event.name} cannot enter ERROR.")
 
-    def get_state(self) -> DriverState:
+    def get_state(self) -> CoordinatorState:
         """Get current state (alias for property)."""
         return self.state
 
     def is_running(self) -> bool:
-        """Check if driver is in RUNNING state."""
-        return self.state == DriverState.RUNNING
+        """Check if coordinator is in RUNNING state."""
+        return self.state == CoordinatorState.RUNNING
 
     def is_ready(self) -> bool:
-        """Check if driver is in READY state."""
-        return self.state == DriverState.READY
+        """Check if coordinator is in READY state."""
+        return self.state == CoordinatorState.READY
 
     def is_error(self) -> bool:
-        """Check if driver is in ERROR state."""
-        return self.state == DriverState.ERROR
+        """Check if coordinator is in ERROR state."""
+        return self.state == CoordinatorState.ERROR
 
     def is_completed(self) -> bool:
-        """Check if driver has completed."""
-        return self.state == DriverState.COMPLETED
+        """Check if coordinator has completed."""
+        return self.state == CoordinatorState.COMPLETED
 
     @property
     def failure(self) -> ExecutionFailure | None:
@@ -255,51 +255,53 @@ class DriverStateMachine:
         with self._lock:
             return dict(self._worker_failures)
 
-    def _apply_effect(self, effect: DriverEffect, *, state_revision: int) -> None:
-        if effect is DriverEffect.NONE:
+    def _apply_effect(self, effect: CoordinatorEffect, *, state_revision: int) -> None:
+        if effect is CoordinatorEffect.NONE:
             return
-        if effect is DriverEffect.BLOCK_WORKERS:
-            submit = getattr(self._driver, "_submit_driver_effect", None)
+        if effect is CoordinatorEffect.BLOCK_WORKERS:
+            submit = getattr(self._coordinator, "_submit_coordinator_effect", None)
             if not callable(submit):
-                raise RuntimeError("Driver effect sink is not configured")
+                raise RuntimeError("Coordinator effect sink is not configured")
             submit(
-                self._driver._block_all_workers,
+                self._coordinator.spmd_synchronizer.block_all_ops,
                 effect_name=effect.value,
                 state_revision=state_revision,
             )
             return
-        if effect is DriverEffect.REPORT_COMPLETION:
-            submit = getattr(self._driver, "_submit_driver_effect", None)
+        if effect is CoordinatorEffect.REPORT_COMPLETION:
+            submit = getattr(self._coordinator, "_submit_coordinator_effect", None)
             if not callable(submit):
-                raise RuntimeError("Driver effect sink is not configured")
+                raise RuntimeError("Coordinator effect sink is not configured")
             submit(
-                self._driver._report_completion,
+                self._coordinator._report_completion,
                 effect_name=effect.value,
                 state_revision=state_revision,
             )
             return
-        if effect is DriverEffect.REPORT_ERROR:
+        if effect is CoordinatorEffect.REPORT_ERROR:
             failure = self.failure
             if failure is None:
                 raise RuntimeError("ERROR state requires an ExecutionFailure.")
-            self._driver._schedule_driver_component_state(DriverState.ERROR)
-            submit = getattr(self._driver, "_submit_driver_effect", None)
+            self._coordinator._schedule_coordinator_component_state(
+                CoordinatorState.ERROR
+            )
+            submit = getattr(self._coordinator, "_submit_coordinator_effect", None)
             if not callable(submit):
-                raise RuntimeError("Driver effect sink is not configured")
+                raise RuntimeError("Coordinator effect sink is not configured")
             submit(
-                self._driver._report_error,
+                self._coordinator._report_error,
                 args=(failure,),
                 effect_name=effect.value,
                 state_revision=state_revision,
             )
             return
-        raise RuntimeError(f"unsupported Driver effect: {effect}")
+        raise RuntimeError(f"unsupported Coordinator effect: {effect}")
 
     def reset(self) -> None:
         """Reset state machine to initial state."""
         with self._lock:
-            self._state = DriverState.INITIALIZING
+            self._state = CoordinatorState.INITIALIZING
             self._state_revision = 0
             self._worker_failures.clear()
             self._failure = None
-        logger.debug(f"SPMD {self._driver.spmd_id} state machine reset")
+        logger.debug(f"SPMD {self._coordinator.spmd_id} state machine reset")

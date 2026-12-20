@@ -44,7 +44,7 @@ def _make_worker_stub():
     directory = CoherenceDirectory()
     stub = types.SimpleNamespace(
         _execution_lifecycle=WorkerExecutionLifecycle(),
-        _driver_handle=None,
+        _coordinator_handle=None,
         _drain_step_count=cast(int | None, 5),
         _drain_cond=asyncio.Condition(),
         _execution_queue=asyncio.PriorityQueue(),

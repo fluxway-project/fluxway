@@ -99,7 +99,7 @@ class ExecutionLifecycle:
                 controller.async_step_manager.is_all_completed()
                 and controller._drain_strategy is None
             ):
-                await self.transition(ControllerEvent.ALL_DRIVERS_COMPLETED)
+                await self.transition(ControllerEvent.ALL_COORDINATORS_COMPLETED)
 
     async def start(
         self,
@@ -197,7 +197,7 @@ class ExecutionLifecycle:
     async def resume(self) -> None:
         try:
             if self.completion_reached():
-                await self.transition(ControllerEvent.ALL_DRIVERS_COMPLETED)
+                await self.transition(ControllerEvent.ALL_COORDINATORS_COMPLETED)
                 return
             controller = self._controller
             controller._execution_generation = (
@@ -278,7 +278,7 @@ class ExecutionLifecycle:
         machine = self._controller.state_machine
         if machine.state is not ControllerState.FAILED:
             await machine.trigger_event(
-                ControllerEvent.DRIVER_ERROR,
+                ControllerEvent.COORDINATOR_ERROR,
                 spmd_id="controller",
                 failure=ExecutionFailure.from_exception(
                     spmd_id="controller",
@@ -311,7 +311,7 @@ class ExecutionLifecycle:
             return
         if self._delivery is None or self._delivery[0] != admission:
             try:
-                operation = controller.spmd_manager.enqueue_driver_calls(
+                operation = controller.spmd_manager.enqueue_coordinator_calls(
                     "request_drain", admission
                 )
             except Exception as error:
@@ -413,7 +413,7 @@ class ExecutionLifecycle:
             errors.append(error)
         if controller._spmd_manager is not None:
             try:
-                await controller._spmd_manager.close_driver_calls()
+                await controller._spmd_manager.close_coordinator_calls()
             except Exception as error:
                 errors.append(error)
         await asyncio.gather(*tuple(self._operations), return_exceptions=True)
@@ -462,4 +462,4 @@ class ExecutionLifecycle:
     async def fanout(
         self, method: Literal["activate_execution", "start_source_operators", "resume"]
     ) -> None:
-        await self._controller.spmd_manager.enqueue_driver_calls(method)
+        await self._controller.spmd_manager.enqueue_coordinator_calls(method)

@@ -1,4 +1,4 @@
-"""Typed control requests shared by Driver components and workers."""
+"""Typed control requests shared by Coordinator components and workers."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from fluxway.common.ingestion.protocol import IngestionLayoutActivation
 
 
 @runtime_checkable
-class DriverControlRequest(Protocol):
+class CoordinatorControlRequest(Protocol):
     @property
     def rank(self) -> int: ...
 
@@ -19,17 +19,17 @@ class DriverControlRequest(Protocol):
 
 @runtime_checkable
 class WorkerControlTransport(Protocol):
-    async def dispatch(self, request: DriverControlRequest) -> object: ...
+    async def dispatch(self, request: CoordinatorControlRequest) -> object: ...
 
 
 @dataclass(frozen=True, slots=True)
-class DriverComponentCapabilities:
+class CoordinatorComponentCapabilities:
     worker_control: WorkerControlTransport
 
     def __post_init__(self) -> None:
         if not isinstance(self.worker_control, WorkerControlTransport):
             raise TypeError(
-                "driver worker_control must implement WorkerControlTransport"
+                "coordinator worker_control must implement WorkerControlTransport"
             )
 
 
@@ -53,8 +53,8 @@ class IngestionLayoutActivationRequest:
 
 
 __all__ = [
-    "DriverComponentCapabilities",
-    "DriverControlRequest",
+    "CoordinatorComponentCapabilities",
+    "CoordinatorControlRequest",
     "IngestionLayoutActivationRequest",
     "WorkerControlTransport",
 ]

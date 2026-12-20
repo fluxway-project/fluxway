@@ -112,12 +112,12 @@ class NodeView(FluxwayBaseSchema):
 
 
 # =============================================================================
-# Driver and Worker Status Types (for heartbeat and state management)
+# Coordinator and Worker Status Types (for heartbeat and state management)
 # =============================================================================
 
 
-class DriverStatus(StrEnum):
-    """Driver health status."""
+class CoordinatorStatus(StrEnum):
+    """Coordinator health status."""
 
     HEALTHY = "healthy"
     WARNING = "warning"
@@ -147,7 +147,7 @@ class ExecutionWaitState(StrEnum):
     OUTBOUND_TRANSPORT_WAIT = "outbound_transport_wait"
     INPUT_PREPARE_WAIT = "input_prepare_wait"
     EXECUTION_QUEUE_WAIT = "execution_queue_wait"
-    COMPLETION_BARRIER_OR_DRIVER_WAIT = "completion_barrier_or_driver_wait"
+    COMPLETION_BARRIER_OR_COORDINATOR_WAIT = "completion_barrier_or_coordinator_wait"
 
 
 class CheckpointActivityPhase(StrEnum):
@@ -166,7 +166,7 @@ class ControllerState(StrEnum):
     """Controller lifecycle phases coordinated by ExecutionLifecycle."""
 
     INITIALIZING = "initializing"  # Allocating resources, starting SPMDs
-    PENDING = "pending"  # Waiting for all drivers to init (workers_ready)
+    PENDING = "pending"  # Waiting for all coordinators to init (workers_ready)
     TOPOLOGY_REGISTERING = "topology_registering"  # topology registration in progress
     READY = "ready"  # Topology ready, waiting for start
     ACTIVATING = "activating"
@@ -184,22 +184,26 @@ class ControllerEvent(StrEnum):
     """Events that trigger controller state transitions."""
 
     INIT_COMPLETE = "init_complete"  # Resources allocated, SPMDs started
-    ALL_DRIVERS_READY = "all_drivers_ready"  # All drivers report workers_ready
+    ALL_COORDINATORS_READY = (
+        "all_coordinators_ready"  # All coordinators report workers_ready
+    )
     ALL_SPMDS_TOPOLOGY_READY = (
         "all_spmds_topology_ready"  # All worker topologies ready after topology
     )
     START = "start"  # Start execution
     ACTIVATION_COMPLETE = "activation_complete"
     RESUME = "resume"
-    DRIVER_ERROR = "driver_error"  # Driver heartbeat timeout or error
-    ALL_DRIVERS_COMPLETED = "all_drivers_completed"  # All drivers report completion
+    COORDINATOR_ERROR = "coordinator_error"  # Coordinator heartbeat timeout or error
+    ALL_COORDINATORS_COMPLETED = (
+        "all_coordinators_completed"  # All coordinators report completion
+    )
     CLEANUP_FINISHED = "cleanup_finished"  # Terminal cleanup completed
     CLEANUP_FAILED = "cleanup_failed"  # Terminal cleanup failed
     CANCEL = "cancel"
 
 
-class DriverState(StrEnum):
-    """SPMD Driver state machine states."""
+class CoordinatorState(StrEnum):
+    """SPMD Coordinator state machine states."""
 
     INITIALIZING = "initializing"  # Initializing workers
     READY = "ready"  # Ready, waiting for Controller command
@@ -216,8 +220,8 @@ class DriverState(StrEnum):
     STOPPED = "stopped"
 
 
-class DriverEvent(StrEnum):
-    """Events that trigger driver state transitions."""
+class CoordinatorEvent(StrEnum):
+    """Events that trigger coordinator state transitions."""
 
     INIT_COMPLETE = "init_complete"
     INIT_FAILED = "init_failed"
@@ -247,7 +251,7 @@ class _FailureHeartbeat[StatusT](FluxwayBaseSchema):
 
     @model_validator(mode="after")
     def validate_failure_status(self):
-        is_error = self.status in (WorkerStatus.ERROR, DriverStatus.ERROR)
+        is_error = self.status in (WorkerStatus.ERROR, CoordinatorStatus.ERROR)
         if is_error != (self.failure is not None):
             raise ValueError("ERROR heartbeat status and failure must occur together.")
         return self
@@ -279,13 +283,13 @@ class WorkerHeartbeat(_FailureHeartbeat[WorkerStatus]):
     monitor_digest: Any = None
 
 
-class DriverHeartbeat(_FailureHeartbeat[DriverStatus]):
-    """Driver heartbeat data reported to Controller."""
+class CoordinatorHeartbeat(_FailureHeartbeat[CoordinatorStatus]):
+    """Coordinator heartbeat data reported to Controller."""
 
     spmd_id: str
     timestamp: float
-    status: DriverStatus = DriverStatus.HEALTHY
-    state: DriverState = DriverState.INITIALIZING
+    status: CoordinatorStatus = CoordinatorStatus.HEALTHY
+    state: CoordinatorState = CoordinatorState.INITIALIZING
     num_workers: int = 0
     healthy_num_workers: int = 0
     workers_ready: bool = False  # All workers have reported heartbeat
@@ -294,7 +298,7 @@ class DriverHeartbeat(_FailureHeartbeat[DriverStatus]):
 
 
 class FlowControlState(FluxwayBaseSchema):
-    """Driver flow-control state reported outside the heartbeat channel."""
+    """Coordinator flow-control state reported outside the heartbeat channel."""
 
     spmd_id: str
     timestamp: float
@@ -414,8 +418,8 @@ class AsyncStepConfig(FluxwayBaseSchema):
     )
 
 
-class DriverResourceSpec(FluxwayBaseSchema):
-    """Driver management resource configuration (system default)."""
+class CoordinatorResourceSpec(FluxwayBaseSchema):
+    """Coordinator management resource configuration (system default)."""
 
     num_cpus: float = 1.0
     memory_gb: float = 1.0

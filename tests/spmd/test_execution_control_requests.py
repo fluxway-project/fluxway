@@ -35,7 +35,7 @@ async def test_worker_forwards_generic_control_requests_without_source_introspec
     worker = object.__new__(worker_class)
     marker = object()
     forward = AsyncMock()
-    worker._driver_handle = SimpleNamespace(
+    worker._coordinator_handle = SimpleNamespace(
         forward_control_plane_request=SimpleNamespace(remote=forward)
     )
 

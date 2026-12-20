@@ -4,11 +4,11 @@ from typing import Any
 
 import pytest
 
-from fluxway.common.types import CheckpointCut, ControllerState, DriverState
-from fluxway.control_plane.components import (
+from fluxway.common.types import CheckpointCut, ControllerState, CoordinatorState
+from fluxway.common.runtime.components import (
     ControlPlaneComponent,
     ControlPlaneComponentRegistry,
-    DriverComponentRegistry,
+    CoordinatorComponentRegistry,
 )
 
 
@@ -32,7 +32,7 @@ class MockLinearizedSourceCoordinator:
             )
             self.builder_next_position += 1
 
-    async def on_state(self, state: ControllerState | DriverState) -> None:
+    async def on_state(self, state: ControllerState | CoordinatorState) -> None:
         pass
 
     def _rebase_unpublished(self, stream_cut: int) -> None:
@@ -94,8 +94,8 @@ def test_component_protocol_compliance():
     assert isinstance(coord, ControlPlaneComponent)
 
 
-def test_driver_component_registry_propagates_cut():
-    registry = DriverComponentRegistry()
+def test_coordinator_component_registry_propagates_cut():
+    registry = CoordinatorComponentRegistry()
     coord = MockLinearizedSourceCoordinator(component_id="reader:read")
     registry.register(coord)
 
@@ -116,7 +116,7 @@ def test_driver_component_registry_propagates_cut():
     assert saved_records[0]["position"] == 4
 
     # Restore in a fresh registry
-    new_registry = DriverComponentRegistry()
+    new_registry = CoordinatorComponentRegistry()
     restored_coord = MockLinearizedSourceCoordinator(component_id="reader:read")
     new_registry.register(restored_coord)
 
@@ -128,7 +128,7 @@ def test_driver_component_registry_propagates_cut():
 
 
 def test_rebase_causality_violation_raises():
-    registry = DriverComponentRegistry()
+    registry = CoordinatorComponentRegistry()
     coord = MockLinearizedSourceCoordinator(component_id="reader:read")
     registry.register(coord)
 
@@ -144,7 +144,7 @@ def test_rebase_causality_violation_raises():
 
 
 def test_rebase_queue_gap_raises():
-    registry = DriverComponentRegistry()
+    registry = CoordinatorComponentRegistry()
     coord = MockLinearizedSourceCoordinator(component_id="reader:read")
     registry.register(coord)
 

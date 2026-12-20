@@ -278,7 +278,7 @@ class BackpressureSaturationRule:
 
 
 class HeartbeatDegradedRule:
-    """Controller-level rule warning before a driver hits heartbeat timeout."""
+    """Controller-level rule warning before a coordinator hits heartbeat timeout."""
 
     rule_id = "heartbeat_degraded"
 
@@ -287,7 +287,7 @@ class HeartbeatDegradedRule:
         if limit_s <= 0.0:
             return []
         anomalies: list[AnomalyRecord] = []
-        for spmd_id, age_s in ctx.driver_heartbeat_ages_s.items():
+        for spmd_id, age_s in ctx.coordinator_heartbeat_ages_s.items():
             if age_s >= limit_s:
                 severity = (
                     AnomalySeverity.CRITICAL
@@ -301,7 +301,7 @@ class HeartbeatDegradedRule:
                         severity=severity,
                         spmd_id=spmd_id,
                         message=(
-                            f"Driver {spmd_id!r} heartbeat age {age_s:.1f}s approaching "
+                            f"Coordinator {spmd_id!r} heartbeat age {age_s:.1f}s approaching "
                             f"timeout {ctx.heartbeat_timeout_s:.1f}s."
                         ),
                         metric_value=age_s,
@@ -313,7 +313,7 @@ class HeartbeatDegradedRule:
         return anomalies
 
 
-def default_driver_rules() -> tuple[AnomalyRule, ...]:
+def default_coordinator_rules() -> tuple[AnomalyRule, ...]:
     return (
         WorkerStallRule(),
         StragglerRankRule(),
@@ -337,5 +337,5 @@ __all__ = [
     "StragglerRankRule",
     "WorkerStallRule",
     "default_controller_rules",
-    "default_driver_rules",
+    "default_coordinator_rules",
 ]

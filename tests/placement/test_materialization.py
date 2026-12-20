@@ -308,22 +308,24 @@ def test_worker_tensor_device_follows_materialized_gpu_resources() -> None:
     assert worker_tensor_device({"CPU": Decimal("1"), "GPU": Decimal("0.25")}) == "cuda"
 
 
-def test_default_runtime_uses_zero_resource_driver_actors() -> None:
+def test_default_runtime_uses_zero_resource_coordinator_actors() -> None:
     runtime = PlacementRuntimeConfig()
 
-    assert runtime.driver_resources == {}
-    assert ray_actor_options(runtime.driver_resources) == {
+    assert runtime.coordinator_resources == {}
+    assert ray_actor_options(runtime.coordinator_resources) == {
         "num_cpus": 0,
         "num_gpus": 0,
     }
 
 
-def test_driver_resources_are_reserved_in_the_rank_zero_bundle(monkeypatch) -> None:
+def test_coordinator_resources_are_reserved_in_the_rank_zero_bundle(
+    monkeypatch,
+) -> None:
     graph = placement_graph(
-        nodes={"driver": graph_node("driver", MultiAcceleratorSPMD, 1)}
+        nodes={"coordinator": graph_node("coordinator", MultiAcceleratorSPMD, 1)}
     )
     recipe = PlacementRecipe(
-        recipe_id="driver-resources",
+        recipe_id="coordinator-resources",
         constraints=(),
         objective=AFFINITY_FIRST,
     )
@@ -337,7 +339,7 @@ def test_driver_resources_are_reserved_in_the_rank_zero_bundle(monkeypatch) -> N
     )
     plan = PlacementPlanner(
         solve_timeout_s=10,
-        driver_resources={"CPU": Decimal("0.5")},
+        coordinator_resources={"CPU": Decimal("0.5")},
     ).resolve(placement_inventory(graph), recipe, snapshot)
     captured = {}
 
@@ -355,6 +357,6 @@ def test_driver_resources_are_reserved_in_the_rank_zero_bundle(monkeypatch) -> N
 
     assert captured["bundles"] == [{"CPU": 1.5}]
     assert captured["bundle_label_selector"] == [{"ray.io/node-id": "cpu"}]
-    group = manager.get_worker_group("driver")
-    assert group.driver_bundle_index == 0
-    assert group.driver_resources == {"CPU": Decimal("0.5")}
+    group = manager.get_worker_group("coordinator")
+    assert group.coordinator_bundle_index == 0
+    assert group.coordinator_resources == {"CPU": Decimal("0.5")}

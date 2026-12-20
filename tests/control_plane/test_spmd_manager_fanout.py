@@ -6,11 +6,11 @@ import pytest
 from fluxway.control_plane.spmd_manager.manager import SPMDHandle, SPMDManager
 
 
-def manager_with(*drivers):
+def manager_with(*coordinators):
     manager = SPMDManager()
-    for index, driver in enumerate(drivers):
-        handle = SPMDHandle(f"driver{index}")
-        handle.set_driver_handle(driver)
+    for index, coordinator in enumerate(coordinators):
+        handle = SPMDHandle(f"coordinator{index}")
+        handle.set_coordinator_handle(coordinator)
         manager.register_spmd(handle.spmd_id, handle)
     return manager
 
@@ -38,7 +38,7 @@ async def test_all_rpc_calls_are_enqueued_before_first_await():
             for rank in range(4)
         )
     )
-    operation = manager.enqueue_driver_calls("invoke", 17)
+    operation = manager.enqueue_coordinator_calls("invoke", 17)
     assert calls == [(rank, 17) for rank in range(4)]
     assert not operation.done()
     release.set()
@@ -48,7 +48,7 @@ async def test_all_rpc_calls_are_enqueued_before_first_await():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalid",
-    ["missing_driver", "missing_method", "noncallable_remote"],
+    ["missing_coordinator", "missing_method", "noncallable_remote"],
 )
 async def test_invalid_participant_prevents_partial_rpc_submission(invalid):
     calls = []
@@ -57,18 +57,20 @@ async def test_invalid_participant_prevents_partial_rpc_submission(invalid):
         calls.append(True)
         return asyncio.get_running_loop().create_future()
 
-    driver = SimpleNamespace(invoke=SimpleNamespace(remote=enqueue))
-    manager = manager_with(driver, driver)
-    handle = manager._spmd_handles["driver1"]
-    if invalid == "missing_driver":
-        handle.set_driver_handle(None)
+    coordinator = SimpleNamespace(invoke=SimpleNamespace(remote=enqueue))
+    manager = manager_with(coordinator, coordinator)
+    handle = manager._spmd_handles["coordinator1"]
+    if invalid == "missing_coordinator":
+        handle.set_coordinator_handle(None)
     elif invalid == "missing_method":
-        handle.set_driver_handle(SimpleNamespace())
+        handle.set_coordinator_handle(SimpleNamespace())
     else:
-        handle.set_driver_handle(SimpleNamespace(invoke=SimpleNamespace(remote=None)))
-    assert callable(getattr(manager, "enqueue_driver_calls", None))
+        handle.set_coordinator_handle(
+            SimpleNamespace(invoke=SimpleNamespace(remote=None))
+        )
+    assert callable(getattr(manager, "enqueue_coordinator_calls", None))
     with pytest.raises((RuntimeError, AttributeError, TypeError)):
-        manager.enqueue_driver_calls("invoke")
+        manager.enqueue_coordinator_calls("invoke")
     assert calls == []
 
 
@@ -91,7 +93,7 @@ async def test_remote_failure_is_raised_without_waiting_for_slow_peer():
     )
     try:
         with pytest.raises(RuntimeError, match="remote failed"):
-            await asyncio.wait_for(manager.enqueue_driver_calls("invoke"), 2)
+            await asyncio.wait_for(manager.enqueue_coordinator_calls("invoke"), 2)
         assert not slow_task.done()
     finally:
         release.set()
@@ -101,7 +103,7 @@ async def test_remote_failure_is_raised_without_waiting_for_slow_peer():
 @pytest.mark.asyncio
 async def test_empty_registry_is_rejected():
     with pytest.raises(RuntimeError, match="participants"):
-        SPMDManager().enqueue_driver_calls("invoke")
+        SPMDManager().enqueue_coordinator_calls("invoke")
 
 
 @pytest.mark.asyncio
@@ -124,7 +126,7 @@ async def test_submission_failure_remains_an_exception_and_observes_prior_calls(
         SimpleNamespace(invoke=SimpleNamespace(remote=fail_submission)),
     )
     with pytest.raises(RuntimeError, match="serialization failed"):
-        await manager.enqueue_driver_calls("invoke")
+        await manager.enqueue_coordinator_calls("invoke")
     assert not prior.done()
     release.set()
     await finished.wait()
@@ -133,7 +135,7 @@ async def test_submission_failure_remains_an_exception_and_observes_prior_calls(
     assert prior._log_traceback is False
 
 
-def test_topology_is_copied_before_driver_registration():
+def test_topology_is_copied_before_coordinator_registration():
     manager = SPMDManager()
     topology = {"reader": ["input"], "input": []}
     manager.establish_topology(topology)
@@ -146,7 +148,7 @@ def test_topology_replacement_after_registration_fails_before_mutation():
     manager = SPMDManager()
     manager.establish_topology({"reader": ["input"], "input": []})
     manager.register_spmd("reader", SPMDHandle("reader"))
-    with pytest.raises(RuntimeError, match="before Driver registration"):
+    with pytest.raises(RuntimeError, match="before Coordinator registration"):
         manager.establish_topology({"reader": []})
     assert manager.get_successors("reader") == ["input"]
     assert manager.get_predecessors("input") == ["reader"]

@@ -86,7 +86,7 @@ class LifecycleEventKind(StrEnum):
     SYSTEM_SIGNAL = "system_signal"
     HEARTBEAT_TIMEOUT = "heartbeat_timeout"
     WORKER_FAILURE = "worker_failure"
-    DRIVER_ERROR = "driver_error"
+    COORDINATOR_ERROR = "coordinator_error"
     CHECKPOINT_SAVED = "checkpoint_saved"
     CHECKPOINT_FAILED = "checkpoint_failed"
     CHECKPOINT_RESTORED = "checkpoint_restored"
@@ -383,7 +383,7 @@ class LifecycleEventRecord:
 
 @dataclass(frozen=True, slots=True)
 class SpmdTelemetrySummary:
-    """Compact bounded SPMD-level telemetry piggybacked on DriverHeartbeat."""
+    """Compact bounded SPMD-level telemetry piggybacked on CoordinatorHeartbeat."""
 
     spmd_id: str
     timestamp: float

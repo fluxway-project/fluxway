@@ -12,7 +12,7 @@ TRACE_ROOT_TRACK_NAME = "Fluxway MPMD"
 _ROLE_ORDER = {
     "Controller": 0,
     "SPMDs": 10,
-    "driver": 0,
+    "coordinator": 0,
 }
 
 _SUBSYSTEM_ORDER = {
@@ -61,8 +61,8 @@ class TraceTrackHierarchy:
             raise ValueError("trace track name must be non-empty.")
         if parts[0] == "controller":
             return cls._from_controller(parts, track_name)
-        if parts[0] == "driver":
-            return cls._from_driver(parts, track_name)
+        if parts[0] == "coordinator":
+            return cls._from_coordinator(parts, track_name)
         if parts[0] == "worker":
             return cls._from_worker(parts, track_name)
         raise ValueError(f"unknown Fluxway profiler track root: {track_name!r}")
@@ -79,13 +79,13 @@ class TraceTrackHierarchy:
         )
 
     @classmethod
-    def _from_driver(
+    def _from_coordinator(
         cls, parts: tuple[str, ...], track_name: str
     ) -> TraceTrackHierarchy:
-        if len(parts) < 4 or parts[2] != "driver":
-            raise ValueError(f"invalid driver profiler track: {track_name!r}")
+        if len(parts) < 4 or parts[2] != "coordinator":
+            raise ValueError(f"invalid coordinator profiler track: {track_name!r}")
         return cls(
-            groups=("SPMDs", parts[1], "driver"),
+            groups=("SPMDs", parts[1], "coordinator"),
             leaf_name="/".join(parts[3:]),
         )
 
