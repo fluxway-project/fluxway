@@ -32,7 +32,7 @@ from fluxway.common.types.checkpoint import (
     TopologySnapshot,
 )
 
-from .component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponentRegistry,
     CheckpointComponentRegistration,
     CheckpointComponent,

@@ -16,7 +16,7 @@ from fluxway.common.types import ControllerState
 from fluxway.common.types.checkpoint import CheckpointCommitPermit, CheckpointCut
 from fluxway.common.types.configs import SourceControlConfig
 from fluxway.control_plane.checkpoint_transaction import PreparedCheckpointTransaction
-from fluxway.control_plane.components import ComponentState
+from fluxway.common.runtime.components import ComponentState
 from fluxway.control_plane.logical_work_ledger import (
     LogicalWorkEpoch,
     LogicalWorkLedger,

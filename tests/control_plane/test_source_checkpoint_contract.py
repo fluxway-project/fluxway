@@ -14,7 +14,7 @@ from fluxway.common.ingestion import (
 from fluxway.common.types import CheckpointCut
 from fluxway.common.ingestion import SourceBindingIdentity
 from fluxway.common.types.configs import SourceControlConfig
-from fluxway.control_plane.components import ControlPlaneComponentRegistry
+from fluxway.common.runtime.components import ControlPlaneComponentRegistry
 from fluxway.control_plane.ingestion import (
     AssignmentPolicy,
     IngestionLayoutPlanningComponent,

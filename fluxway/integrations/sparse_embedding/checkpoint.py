@@ -54,7 +54,7 @@ from fluxway.common.types.checkpoint import (
     CleanupReservationRequest,
     RestoreTopologyMode,
 )
-from fluxway.control_plane.checkpointer.component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponentRegistration,
     CheckpointComponentBinding,
     CheckpointComponentLifecycle,

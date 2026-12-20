@@ -15,7 +15,7 @@ from fluxway.common.types.checkpoint import (
     WorkerSaveResult,
     CommitSaveSession,
 )
-from fluxway.control_plane.checkpointer.component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponent,
     CheckpointComponentFinalize,
     CheckpointComponentRegistration,
@@ -251,7 +251,7 @@ async def test_output_component_failure_keeps_step_invisible(tmp_path):
 
 @pytest.mark.asyncio
 async def test_controller_waits_for_all_spmds_before_publishing_step(tmp_path):
-    class _Driver:
+    class _Coordinator:
         def __init__(self):
             async def acknowledge():
                 return True
@@ -266,8 +266,8 @@ async def test_controller_waits_for_all_spmds_before_publishing_step(tmp_path):
         def get_all_spmd_ids(self):
             return ("model", "sparse")
 
-        def get_driver_handle(self, spmd_id):
-            return _Driver()
+        def get_coordinator_handle(self, spmd_id):
+            return _Coordinator()
 
     staging = tmp_path / "steps" / ".checkpoint.attempt"
     (staging / "model").mkdir(parents=True)

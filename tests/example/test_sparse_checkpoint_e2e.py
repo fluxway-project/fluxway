@@ -24,7 +24,7 @@ from fluxway.common.types.checkpoint import (
     TopologySnapshot,
 )
 from fluxway.common.types import DrainBoundary
-from fluxway.control_plane.checkpointer.component import CheckpointComponentRegistry
+from fluxway.common.types.checkpoint_component import CheckpointComponentRegistry
 from fluxway.control_plane.checkpointer.checkpoint import FluxwayCheckpointer
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
 from fluxway.common.types.checkpoint import CheckpointRetentionPolicy

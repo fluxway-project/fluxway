@@ -16,7 +16,7 @@ from fluxway.common.types.checkpoint import (
     StepReference,
     TopologySnapshot,
 )
-from fluxway.control_plane.checkpointer.component import CheckpointComponentRegistry
+from fluxway.common.types.checkpoint_component import CheckpointComponentRegistry
 from fluxway.control_plane.checkpointer.inline import StateCheckpointComponent
 from fluxway.control_plane.checkpointer.pickle_component import (
     WorkerLocalCheckpointComponent,

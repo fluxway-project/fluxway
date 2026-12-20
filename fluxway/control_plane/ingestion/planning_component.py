@@ -36,7 +36,7 @@ from fluxway.control_plane.checkpoint_transaction import (
     PreparedCheckpointTransaction,
     PreparedStateStore,
 )
-from fluxway.control_plane.components import ComponentState
+from fluxway.common.runtime.components import ComponentState
 from fluxway.control_plane.ingestion.adapter import (
     IngestionSourceAdapter,
     SourceScanBinding,

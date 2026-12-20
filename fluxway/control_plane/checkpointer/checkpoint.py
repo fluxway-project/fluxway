@@ -33,7 +33,7 @@ from fluxway.common.types.configs import (
     DEFAULT_SNAPSHOT_TIMEOUT_SECS,
     DEFAULT_INACTIVITY_TIMEOUT_SECS,
 )
-from fluxway.control_plane.checkpointer.component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponentRegistration,
     CheckpointComponentRegistry,
 )
@@ -322,7 +322,7 @@ class FluxwayCheckpointer:
                     permit,
                 ),
             )
-            # Controller & Drivers commit snapshot
+            # Controller & Coordinators commit snapshot
             await deadline.run_phase(
                 "publish_snapshot",
                 self._controller.publish_snapshot(

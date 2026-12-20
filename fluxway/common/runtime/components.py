@@ -1,4 +1,4 @@
-"""Shared registries for Controller-owned and Driver-owned modules."""
+"""Shared registries for Controller-owned and Coordinator-owned modules."""
 
 from __future__ import annotations
 
@@ -8,23 +8,25 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, cast, runtime_checkable
 
-from fluxway.common.types import CheckpointCut, ControllerState, DriverState
-from fluxway.common.ingestion.driver_control import DriverComponentCapabilities
+from fluxway.common.types import CheckpointCut, ControllerState, CoordinatorState
+from fluxway.common.ingestion.coordinator_control import (
+    CoordinatorComponentCapabilities,
+)
 from fluxway.common.core.metadata import metadata_digest
 
-type ComponentState = ControllerState | DriverState
+type ComponentState = ControllerState | CoordinatorState
 
 
-def driver_component_id(spmd_id: str, operator_name: str) -> str:
+def coordinator_component_id(spmd_id: str, operator_name: str) -> str:
     if not isinstance(spmd_id, str) or not spmd_id:
-        raise ValueError("driver component spmd_id must be non-empty")
+        raise ValueError("coordinator component spmd_id must be non-empty")
     if not isinstance(operator_name, str) or not operator_name:
-        raise ValueError("driver component operator_name must be non-empty")
+        raise ValueError("coordinator component operator_name must be non-empty")
     return f"{spmd_id}:{operator_name}"
 
 
 @dataclass(frozen=True, slots=True)
-class DriverComponentContext:
+class CoordinatorComponentContext:
     component_id: str
     spmd_id: str
     operator_name: str
@@ -34,27 +36,27 @@ class DriverComponentContext:
     world_size: int
     interleave_unit_size: int
     report_failure: Any
-    capabilities: DriverComponentCapabilities
+    capabilities: CoordinatorComponentCapabilities
 
 
 @runtime_checkable
 class ControlPlaneComponent(Protocol):
-    """Protocol for pluggable control-plane modules hosted by Controller or Driver.
+    """Protocol for pluggable control-plane modules hosted by Controller or Coordinator.
 
     Mechanism & Architecture:
     -------------------------
     1. Hosting & Registration:
        Components are registered in a `_ComponentRegistry` (specifically `ControlPlaneComponentRegistry`
-       for Controller-owned modules or `DriverComponentRegistry` for SPMD Driver-owned modules).
+       for Controller-owned modules or `CoordinatorComponentRegistry` for SPMD Coordinator-owned modules).
        Each component must define a unique `component_id`.
 
     2. Lifecycle State Broadcast:
-       Whenever the host Controller or Driver undergoes a state transition in its Finite State
+       Whenever the host Controller or Coordinator undergoes a state transition in its Finite State
        Machine (FSM), the host calls `registry.notify_state(state)`. The registry sequentially
        invokes `await component.on_state(state)` for each registered component.
        `ComponentState` represents the host FSM's current state:
        - `ControllerState` (e.g., INITIALIZING, PENDING, TOPOLOGY_REGISTERING, READY, RUNNING, COMPLETING, FAILING, COMPLETED, FAILED)
-       - `DriverState` (e.g., INITIALIZING, READY, RESTORING, RUNNING, BLOCKED, DRAINING, DRAINED, SNAPSHOTTING, ERROR, COMPLETED)
+       - `CoordinatorState` (e.g., INITIALIZING, READY, RESTORING, RUNNING, BLOCKED, DRAINING, DRAINED, SNAPSHOTTING, ERROR, COMPLETED)
 
     3. State Checkpointing & Recovery:
        During checkpointing or fault recovery operations, the host calls `registry.checkpoint_state(cut)`
@@ -69,7 +71,7 @@ class ControlPlaneComponent(Protocol):
     ...         self.step_count = 0
     ...
     ...     async def on_state(self, state: ComponentState) -> None:
-    ...         if state == DriverState.RUNNING:
+    ...         if state == CoordinatorState.RUNNING:
     ...             print(f"Component {self.component_id} activated on state: {state}")
     ...
     ...     def checkpoint_state(self, cut: CheckpointCut) -> dict[str, Any]:
@@ -86,8 +88,8 @@ class ControlPlaneComponent(Protocol):
 
         Args:
             state: The new state of the host. For Controller-hosted components, this is a
-                `ControllerState` (e.g. READY, RUNNING, COMPLETING). For Driver-hosted
-                components, this is a `DriverState` (e.g. READY, RUNNING, DRAINING).
+                `ControllerState` (e.g. READY, RUNNING, COMPLETING). For Coordinator-hosted
+                components, this is a `CoordinatorState` (e.g. READY, RUNNING, DRAINING).
         """
         ...
 
@@ -311,19 +313,19 @@ class ControlPlaneComponentRegistry(_ComponentRegistry):
     """Registry for global Controller-owned modules."""
 
 
-class DriverComponentRegistry(_ComponentRegistry):
-    """Registry for modules owned by one SPMD Driver."""
+class CoordinatorComponentRegistry(_ComponentRegistry):
+    """Registry for modules owned by one SPMD Coordinator."""
 
 
-def build_driver_component_registry(
+def build_coordinator_component_registry(
     config: Any,
     *,
     spmd_id: str,
     controller_handle: Any,
     report_failure: Any,
-    capabilities: DriverComponentCapabilities,
-) -> DriverComponentRegistry:
-    registry = DriverComponentRegistry()
+    capabilities: CoordinatorComponentCapabilities,
+) -> CoordinatorComponentRegistry:
+    registry = CoordinatorComponentRegistry()
     graph_view = config.require_graph_view()
     static_args = dict(config.static_args)
     for operator_name in graph_view.operator_ids:
@@ -337,8 +339,8 @@ def build_driver_component_registry(
                 f"source descriptor for {spmd_id}:{operator_name} must implement "
                 "build_component(context)"
             )
-        context = DriverComponentContext(
-            component_id=driver_component_id(spmd_id, operator_name),
+        context = CoordinatorComponentContext(
+            component_id=coordinator_component_id(spmd_id, operator_name),
             spmd_id=spmd_id,
             operator_name=operator_name,
             operator_spec=spec,

@@ -45,7 +45,7 @@ from fluxway.common.types.checkpoint import (
     CleanupReservationRequest,
     TopologyMismatchError,
 )
-from fluxway.control_plane.checkpointer.component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponentRegistration,
     CheckpointComponent,
     CheckpointComponentLifecycle,

@@ -12,9 +12,7 @@ from fluxway.profiler.wrappers import (
     TracingDataPlaneCallable,
     TracingLocalStepPlanExecutor,
     TracingUserCallableExecutor,
-    TracingWorkerMailbox,
 )
-from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 
 
 class ProfilerRuntimeFactory:
@@ -95,11 +93,6 @@ class ProfilerRuntimeFactory:
         if self._recorder is None:
             return executor
         return TracingUserCallableExecutor(executor, self._recorder)
-
-    def create_worker_mailbox(self, **kwargs: Any) -> WorkerMailbox:
-        if self._recorder is None:
-            return WorkerMailbox(**kwargs)
-        return TracingWorkerMailbox(self._recorder, **kwargs)
 
     def heartbeat_observer(self) -> HeartbeatProfilerObserver | None:
         if self._recorder is None:
