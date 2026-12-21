@@ -249,6 +249,7 @@ docker/*
 !docker/Dockerfile.jax
 !docker/Dockerfile.torch
 !docker/Dockerfile.recommendation
+!docker/constraints-cpu.txt
 !docker/docker-bake.hcl
 !docker/docker-bake.override.hcl.example
 !docker/scripts/
