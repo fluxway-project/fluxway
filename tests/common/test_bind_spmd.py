@@ -200,8 +200,6 @@ def test_bind_spmd_as_source():
         mesh_axis_shapes=(1,),
         max_rank_step_skew=1,
         is_source=True,
-        interleaved=True,
-        interleave_unit_size=1,
         step={"output_sharding": {"data": {"type": "static", "axis": ["worker"]}}},
     )
 
@@ -250,15 +248,13 @@ def test_bind_spmd_source_descriptor_is_validated_with_source_trait():
         mesh_axis_names=("worker",),
         mesh_axis_shapes=(2,),
         is_source=True,
-        interleaved=True,
-        interleave_unit_size=1,
+        step_cycle_active_rank_groups=((0,), (1,)),
         step={"source": Descriptor()},
     )
 
     spec = BoundCls.get_spmd_config().operator_specs["step"]
     assert spec.is_source is True
-    assert spec.is_interleaved is True
-    assert spec.interleave_unit_size == 1
+    assert spec.step_cycle_active_rank_groups == ((0,), (1,))
     assert isinstance(spec.source, Descriptor)
 
 
@@ -330,3 +326,68 @@ def test_apply_operator_configs_raises_on_missing_method():
             },
             ConfigurableSPMD,
         )
+
+
+@pytest.mark.parametrize("is_source", [False, True])
+def test_bind_spmd_preserves_operator_names_matching_source_options(is_source):
+    class Model:
+        def source(self): ...
+        def step_cycle_active_rank_groups(self): ...
+
+    bound = bind_spmd(
+        Model, is_source=is_source, source={}, step_cycle_active_rank_groups={}
+    )
+    assert set(bound.get_spmd_config().operator_specs) == {
+        "source",
+        "step_cycle_active_rank_groups",
+    }
+
+
+def test_bind_spmd_validates_step_cycle_active_rank_groups():
+    groups = ((0, 2), (1, 3))
+    bound = bind_spmd(
+        PlainBusinessClass,
+        is_source=True,
+        step_cycle_active_rank_groups=groups,
+        step={},
+    )
+    spec = bound.get_spmd_config().operator_specs["step"]
+    assert spec.step_cycle_active_rank_groups == groups
+    with pytest.raises(ValueError, match="is_source"):
+        bind_spmd(PlainBusinessClass, step_cycle_active_rank_groups=groups)
+    with pytest.raises(ValueError, match="equal group sizes"):
+        bind_spmd(
+            PlainBusinessClass,
+            is_source=True,
+            step_cycle_active_rank_groups=((0, 2), (1,)),
+            step={},
+        )
+    with pytest.raises(ValueError, match="duplicate ranks"):
+        bind_spmd(
+            PlainBusinessClass,
+            is_source=True,
+            step_cycle_active_rank_groups=((0, 2), (2, 3)),
+            step={},
+        )
+
+
+@pytest.mark.parametrize(
+    "options", [{"mesh_axis_names": ("dp",)}, {"mesh_axis_shapes": (8,)}]
+)
+def test_bind_spmd_rejects_partial_mesh(options):
+    with pytest.raises(ValueError, match="provided together"):
+        bind_spmd(PlainBusinessClass, **options)
+
+
+def test_step_cycle_active_rank_groups_preserve_eager_calls():
+    from fluxway.common.graph.context import operator_context
+
+    BoundCls = bind_spmd(
+        PlainBusinessClass,
+        is_source=True,
+        step_cycle_active_rank_groups=((0, 2), (1, 3)),
+        step={},
+    )
+    instance = BoundCls()
+    with operator_context(static_args={}, rank=0, world_size=4):
+        assert instance.step() == {"grad": 1.0}

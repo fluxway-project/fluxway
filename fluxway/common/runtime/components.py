@@ -347,7 +347,9 @@ def build_coordinator_component_registry(
             static_args=static_args,
             controller_handle=controller_handle,
             world_size=graph_view.world_size,
-            interleave_unit_size=spec.interleave_unit_size,
+            interleave_unit_size=graph_view.operator(
+                operator_name
+            ).execution_layout.unit_size,
             report_failure=report_failure,
             capabilities=capabilities,
         )

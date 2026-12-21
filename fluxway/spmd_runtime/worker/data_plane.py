@@ -613,8 +613,8 @@ def compile_send_plan(
         raise ValueError("sender_spmd_index must be non-negative.")
     group = source_operator.execution_layout.group_for_rank(rank)
     expected_unit = (
-        source_operator.spec.interleave_unit_size
-        if source_operator.spec.is_interleaved
+        source_operator.execution_layout.unit_size
+        if source_operator.execution_layout.is_interleaved
         else None
     )
     if interleave_unit_size != expected_unit:

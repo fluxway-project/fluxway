@@ -3,7 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import CheckpointCut, ControllerState
 from fluxway.common.runtime.components import (
     ControlPlaneComponentRegistry,
@@ -114,6 +116,7 @@ def test_coordinator_registry_uses_compiled_source_descriptor_and_canonical_id()
 
         def build_component(self, context):
             assert isinstance(context, CoordinatorComponentContext)
+            assert context.interleave_unit_size == 2
             component.component_id = context.component_id
             return component
 
@@ -123,13 +126,17 @@ def test_coordinator_registry_uses_compiled_source_descriptor_and_canonical_id()
         source=Descriptor(),
     )
     compute_spec = OperatorSpec(name="compute")
+    mesh = DeviceMesh(("worker",), (4,))
     compiled = {
-        "read": SimpleNamespace(spec=source_spec),
+        "read": SimpleNamespace(
+            spec=source_spec,
+            execution_layout=compile_execution_layout(mesh, groups=((0, 2), (1, 3))),
+        ),
         "compute": SimpleNamespace(spec=compute_spec),
     }
     view = SimpleNamespace(
         operator_ids=("read", "compute"),
-        world_size=8,
+        world_size=mesh.size,
         operator=lambda name: compiled[name],
     )
     config = SimpleNamespace(

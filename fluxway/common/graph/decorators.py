@@ -26,6 +26,10 @@ from fluxway.common.graph.context import (
     requires_worker_process as requires_worker_process,
 )
 
+from fluxway.common.graph.execution_layout import (
+    validate_step_cycle_active_rank_groups,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -811,16 +815,17 @@ def spmd(
 
 def spmd_source(
     *,
-    interleaved: bool = False,
-    interleave_unit_size: int = 1,
-    execution_groups: tuple[tuple[int, ...], ...] | None = None,
+    step_cycle_active_rank_groups: tuple[tuple[int, ...], ...] | None = None,
     source: Any | None = None,
     **kwargs: Unpack[SPMDDeclarationKwargs],
 ):
     """
     Configure a class as an SPMD source.
-    Operators defined within will automatically inherit source and interleaving traits.
+    Operators defined within will automatically inherit source traits and any
+    step-cycle active rank grouping.
     """
+    if step_cycle_active_rank_groups is not None:
+        validate_step_cycle_active_rank_groups(step_cycle_active_rank_groups)
     base_decorator = spmd(**kwargs)
 
     def decorator(cls):
@@ -832,9 +837,7 @@ def spmd_source(
             config.operator_specs = {
                 name: spec.updated(
                     is_source=True,
-                    is_interleaved=interleaved,
-                    interleave_unit_size=interleave_unit_size,
-                    execution_groups=execution_groups,
+                    step_cycle_active_rank_groups=step_cycle_active_rank_groups,
                     source=source,
                 )
                 for name, spec in config.operator_specs.items()

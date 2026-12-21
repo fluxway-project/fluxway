@@ -24,7 +24,10 @@ from fluxway.reader.grain_reader import GrainReader, StridedIndexSampler
 from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionLayoutResolver,
 )
-from fluxway.common.graph.execution_layout import compile_execution_layout
+from fluxway.common.graph.execution_layout import (
+    compile_execution_layout,
+    contiguous_step_cycle_groups,
+)
 from fluxway.common.tensor.mesh import DeviceMesh
 
 
@@ -80,23 +83,30 @@ def _drain(reader: GrainReader):
     return results
 
 
-@spmd_source(
-    mesh_axis_names=("worker",),
-    mesh_axis_shapes=(2,),
-    interleaved=True,
-    interleave_unit_size=2,
-)
-class _BatchedInterleavedReader(GrainReader):
-    def records_per_position(self) -> int:
-        return 3
+def _batched_reader_type(
+    world_size: int, groups: tuple[tuple[int, ...], ...]
+) -> type[GrainReader]:
+    @spmd_source(
+        mesh_axis_names=("worker",),
+        mesh_axis_shapes=(world_size,),
+        step_cycle_active_rank_groups=groups,
+    )
+    class BatchedInterleavedReader(GrainReader):
+        def records_per_position(self) -> int:
+            return 3
+
+    return BatchedInterleavedReader
 
 
 def _records_before_checkpoint(
     *, world_size: int, checkpoint_position: int
 ) -> set[int]:
+    reader_type = _batched_reader_type(
+        world_size, contiguous_step_cycle_groups(world_size, 2)
+    )
     records: set[int] = set()
     for rank in range(world_size):
-        reader = object.__new__(_BatchedInterleavedReader)
+        reader = object.__new__(reader_type)
         reader.rank = rank
         reader.world_size = world_size
         sampler = StridedIndexSampler(
@@ -156,7 +166,7 @@ class TestGrainReaderSharding:
         ds = MockDataSource(10)
         readers = [_make_reader(ds, rank=rank, world_size=2) for rank in range(2)]
         dispatcher = ExecutionLayoutResolver(
-            compile_execution_layout(DeviceMesh(("worker",), (2,)), unit_size=1)
+            compile_execution_layout(DeviceMesh(("worker",), (2,)), groups=((0,), (1,)))
         )
 
         actual = []
@@ -175,7 +185,9 @@ class TestGrainReaderSharding:
         ds = MockDataSource(12)
         readers = [_make_reader(ds, rank=rank, world_size=4) for rank in range(4)]
         dispatcher = ExecutionLayoutResolver(
-            compile_execution_layout(DeviceMesh(("worker",), (4,)), unit_size=2)
+            compile_execution_layout(
+                DeviceMesh(("worker",), (4,)), groups=((0, 1), (2, 3))
+            )
         )
 
         actual = []
@@ -200,7 +212,9 @@ class TestGrainReaderSharding:
             for rank in range(4)
         ]
         dispatcher = ExecutionLayoutResolver(
-            compile_execution_layout(DeviceMesh(("worker",), (4,)), unit_size=2)
+            compile_execution_layout(
+                DeviceMesh(("worker",), (4,)), groups=((0, 1), (2, 3))
+            )
         )
 
         # Step 0 (unit 0: ranks 0, 1) reads shard 0 and 1
@@ -299,3 +313,19 @@ class TestGrainReaderOutputType:
         assert batch is not None
         assert isinstance(batch, SimpleBatch)
         np.testing.assert_array_equal(batch.features, np.array([0]))
+
+
+def test_grain_checkpoint_counts_only_active_steps_in_permuted_groups():
+    groups = ((0, 2), (1, 3))
+
+    world_size = 4
+    reader = object.__new__(_batched_reader_type(world_size, groups))
+    reader.world_size = world_size
+    for rank in range(reader.world_size):
+        reader.rank = rank
+        for position in range(6):
+            steps = sum(rank in groups[i % len(groups)] for i in range(position))
+            assert (
+                reader._local_items_before(position)
+                == steps * reader.records_per_position()
+            )

@@ -2853,8 +2853,8 @@ class SPMDWorker:
             grouped_dependencies.setdefault(key, []).append(dependency)
 
         interleave_unit_size = (
-            source_operator.spec.interleave_unit_size
-            if source_operator.spec.is_interleaved
+            source_operator.execution_layout.unit_size
+            if source_operator.execution_layout.is_interleaved
             else None
         )
         effective_rank = (
@@ -2932,8 +2932,8 @@ class SPMDWorker:
                 f"op={op_name} source={self.spmd_id}:{self.rank} "
                 f"successor={route_context.spmd_id}."
             )
-        source_spec = route_context.dependencies[0].source_operator.spec
-        if source_spec.is_interleaved:
+        source_operator = route_context.dependencies[0].source_operator
+        if source_operator.execution_layout.is_interleaved:
             raise ValueError(
                 f"local_only successors do not support interleaved routing, op={op_name}."
             )
@@ -4039,7 +4039,7 @@ class SPMDWorker:
         result: Any,
     ) -> Any:
         operator = self.config.require_graph_view().operator(op_name)
-        if not operator.spec.is_source or not operator.spec.is_interleaved:
+        if not operator.spec.is_source or not operator.execution_layout.is_interleaved:
             return result
         if self._source_blocks_step(op_name, step):
             return ExecutionResult(status=ExecutionStatus.SOURCE_EXHAUSTED)

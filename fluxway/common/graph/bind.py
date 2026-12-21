@@ -91,13 +91,16 @@ def bind_spmd(
     cls: type,
     *,
     is_source: bool = False,
-    interleaved: bool = False,
-    interleave_unit_size: int = 1,
-    execution_groups: tuple[tuple[int, ...], ...] | None = None,
-    source: Any | None = None,
     **kwargs: Any,
 ) -> type:
     """Bind a plain Python class as an SPMD node using SSOT SPMDDeclarationKwargs."""
+    source_options = {
+        name: kwargs.pop(name)
+        for name in ("source", "step_cycle_active_rank_groups")
+        if name in kwargs and not isinstance(kwargs[name], Mapping)
+    }
+    if not is_source and source_options:
+        raise ValueError("Source execution options require is_source=True.")
     spmd_kwargs: dict[str, Any] = {}
     operator_configs: dict[str, Mapping[str, Any]] = {}
     for key, value in kwargs.items():
@@ -116,7 +119,7 @@ def bind_spmd(
         (cls,),
         {"__module__": cls.__module__, "__qualname__": cls.__qualname__},
     )
-    source_descriptor: Any | None = source
+    source_descriptor = source_options.get("source")
 
     for op_name, op_cfg in operator_configs.items():
         raw_func = _operator_function(cls, op_name)
@@ -141,9 +144,9 @@ def bind_spmd(
     typed_kwargs = cast(SPMDDeclarationKwargs, spmd_kwargs)
     if is_source:
         spmd_dec = spmd_source(
-            interleaved=interleaved,
-            interleave_unit_size=interleave_unit_size,
-            execution_groups=execution_groups,
+            step_cycle_active_rank_groups=source_options.get(
+                "step_cycle_active_rank_groups"
+            ),
             source=source_descriptor,
             **typed_kwargs,
         )

@@ -145,9 +145,13 @@ class SPMDDeclaration:
         )
         mesh_axis_names = kwargs.get("mesh_axis_names")
         mesh_axis_shapes = kwargs.get("mesh_axis_shapes")
+        if (mesh_axis_names is None) != (mesh_axis_shapes is None):
+            raise ValueError(
+                "mesh_axis_names and mesh_axis_shapes must be provided together."
+            )
         mesh = (
             DeviceMesh(axis_names=mesh_axis_names, device_shape=mesh_axis_shapes)
-            if mesh_axis_names and mesh_axis_shapes
+            if mesh_axis_names is not None
             else None
         )
         return cls(

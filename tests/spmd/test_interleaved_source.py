@@ -146,12 +146,20 @@ def _compile_interleaved_compiled_graph(
     source_sharding: ShardingSpec,
     target_sharding: ShardingSpec,
     interleave_unit_size: int,
+    step_cycle_active_rank_groups: tuple[tuple[int, ...], ...] | None = None,
 ):
+    groups = (
+        tuple(
+            tuple(range(start, start + interleave_unit_size))
+            for start in range(0, source_mesh.size, interleave_unit_size)
+        )
+        if step_cycle_active_rank_groups is None
+        else step_cycle_active_rank_groups
+    )
     loader = OperatorSpec(
         name="loader",
         is_source=True,
-        is_interleaved=True,
-        interleave_unit_size=interleave_unit_size,
+        step_cycle_active_rank_groups=groups,
         output_arguments={"data": ("t1",)},
         output_sharding={"t1": source_sharding},
     )
@@ -182,14 +190,14 @@ def test_controlled_interleaved_source_eof_is_explicit_execution_status():
         name="loader",
         is_source=True,
         source=_SourceDescriptor(),
-        is_interleaved=True,
+        step_cycle_active_rank_groups=((0,), (1,)),
     )
     graph = compile_graph(
         name="controlled-eof",
         spmds=(
             compiled_spmd_spec(
                 "loader",
-                DeviceMesh(device_shape=(1,), axis_names=("dp",)),
+                DeviceMesh(device_shape=(2,), axis_names=("dp",)),
                 {"loader": loader},
             ),
         ),
@@ -216,13 +224,17 @@ def test_controlled_interleaved_source_eof_is_explicit_execution_status():
 
 
 def test_uncontrolled_interleaved_source_eof_is_reported():
-    loader = OperatorSpec(name="loader", is_source=True, is_interleaved=True)
+    loader = OperatorSpec(
+        name="loader",
+        is_source=True,
+        step_cycle_active_rank_groups=((0,), (1,)),
+    )
     graph = compile_graph(
         name="uncontrolled-eof",
         spmds=(
             compiled_spmd_spec(
                 "loader",
-                DeviceMesh(device_shape=(1,), axis_names=("dp",)),
+                DeviceMesh(device_shape=(2,), axis_names=("dp",)),
                 {"loader": loader},
             ),
         ),
@@ -259,14 +271,14 @@ def test_source_exhaustion_is_stable_for_already_prefetched_steps():
         name="loader",
         is_source=True,
         source=_SourceDescriptor(),
-        is_interleaved=True,
+        step_cycle_active_rank_groups=((0,), (1,)),
     )
     graph = compile_graph(
         name="stable-controlled-eof",
         spmds=(
             compiled_spmd_spec(
                 "loader",
-                DeviceMesh(device_shape=(1,), axis_names=("dp",)),
+                DeviceMesh(device_shape=(2,), axis_names=("dp",)),
                 {"loader": loader},
             ),
         ),
@@ -483,7 +495,7 @@ def test_interleaved_dependency_uses_active_unit_size():
 def test_interleaved_source_requires_complete_units():
     with pytest.raises(
         ValueError,
-        match=("mesh size 3 must be divisible by interleave_unit_size 2"),
+        match=("mesh size 3 must be divisible by execution group size 2"),
     ):
         _compile_interleaved_compiled_graph(
             source_mesh=DeviceMesh(("data",), (3,)),
@@ -491,13 +503,14 @@ def test_interleaved_source_requires_complete_units():
             source_sharding=ShardingSpec.chunk(PartitionSpec("data")),
             target_sharding=ShardingSpec.chunk(PartitionSpec("data")),
             interleave_unit_size=2,
+            step_cycle_active_rank_groups=((0, 1),),
         )
 
 
 def test_interleaved_source_unit_contains_complete_trailing_mesh():
     with pytest.raises(
         ValueError,
-        match=("interleave_unit_size 1 must be divisible by trailing mesh size 2"),
+        match=("execution group size 1 must be divisible by trailing mesh size 2"),
     ):
         _compile_interleaved_compiled_graph(
             source_mesh=DeviceMesh(("data", "model"), (2, 2)),
@@ -510,7 +523,9 @@ def test_interleaved_source_unit_contains_complete_trailing_mesh():
 
 def test_interleaved_source_balances_complete_units_across_steps():
     dispatcher = ExecutionLayoutResolver(
-        compile_execution_layout(DeviceMesh(("worker",), (6,)), unit_size=2)
+        compile_execution_layout(
+            DeviceMesh(("worker",), (6,)), groups=((0, 1), (2, 3), (4, 5))
+        )
     )
 
     owners = [
@@ -541,7 +556,9 @@ async def test_inactive_interleaved_rank_does_not_send():
     worker._mailbox = WorkerMailbox()
     worker._op_manager = SimpleNamespace(
         get_dispatcher=lambda _name: ExecutionLayoutResolver(
-            compile_execution_layout(DeviceMesh(("worker",), (4,)), unit_size=2)
+            compile_execution_layout(
+                DeviceMesh(("worker",), (4,)), groups=((0, 1), (2, 3))
+            )
         )
     )
     worker._drain_cond = asyncio.Condition()

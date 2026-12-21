@@ -59,6 +59,8 @@ from fluxway.common.graph.execution_layout import (
     ExecutionGroup,
     ExecutionLayout,
     compile_execution_layout,
+    contiguous_step_cycle_groups,
+    strided_step_cycle_groups,
 )
 from fluxway.common.graph.ir import (
     CompiledDependency,
@@ -163,6 +165,7 @@ __all__ = [
     "compile_phase_schedule",
     "compute_lane_priority",
     "compute_operator_static_priority",
+    "contiguous_step_cycle_groups",
     "credit_topology_for_coordinator",
     "data_type",
     "diagnose_compiled_spmds",
@@ -179,5 +182,6 @@ __all__ = [
     "resolve_operator_execution_trait",
     "spmd",
     "spmd_source",
+    "strided_step_cycle_groups",
     "uses_lane_aware_phase_priority",
 ]

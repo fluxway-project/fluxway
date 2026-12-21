@@ -15,8 +15,7 @@ class InterleavedSourceValue:
     resource_profile=ResourceProfile(base={"CPU": 1}),
     mesh_axis_names=("worker",),
     mesh_axis_shapes=(2,),
-    interleaved=True,
-    interleave_unit_size=1,
+    step_cycle_active_rank_groups=((0,), (1,)),
 )
 class ImmediatelyExhaustedInterleavedSource:
     @operator(

@@ -96,6 +96,10 @@ from fluxway.common.graph.decorators import (
 )
 from fluxway.common.graph.bind import bind_spmd
 from fluxway.common.graph.compiler import compile_graph
+from fluxway.common.graph.execution_layout import (
+    contiguous_step_cycle_groups,
+    strided_step_cycle_groups,
+)
 from fluxway.common.graph.transfer import UnitRouting, WholeUnitRouting
 
 # Resource Registry & Execution Binding
@@ -226,6 +230,8 @@ __all__ = [
     "spmd",
     "spmd_source",
     "bind_spmd",
+    "contiguous_step_cycle_groups",
+    "strided_step_cycle_groups",
     "OperatorContext",
     "OperatorSpec",
     "get_current_context",

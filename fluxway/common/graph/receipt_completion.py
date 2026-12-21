@@ -39,7 +39,7 @@ def _same_step(edge: CompiledDependency, conditional: set[OperatorKey]) -> bool:
         ranks = tuple(range(mesh.size))
         if (
             op.key in conditional
-            or op.spec.is_interleaved
+            or op.execution_layout.is_interleaved
             or isinstance(op.spec.barrier_config, PeriodicInputBarrierConfig)
             or op.execution_layout.cycle != (ranks,)
             or tuple(mesh.flatten()) != ranks

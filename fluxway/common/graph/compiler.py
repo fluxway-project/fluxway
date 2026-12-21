@@ -927,10 +927,7 @@ def _compile_operators(
             },
             execution_layout=compile_execution_layout(
                 declarations[key.spmd_id].mesh,
-                unit_size=facts.spec.interleave_unit_size
-                if facts.spec.is_interleaved
-                else None,
-                groups=facts.spec.execution_groups,
+                groups=facts.spec.step_cycle_active_rank_groups,
             ),
         )
         for key, facts in operator_facts.items()

@@ -5,6 +5,8 @@ Standardized Reader implementation leveraging Google Grain.
 from typing import Any
 
 from fluxway.common.graph.decorators import operator, spmd
+from fluxway.common.graph.execution_layout import compile_execution_layout
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import SaveSession, RestoreSession
 from fluxway.common.core.logging import get_logger
 from fluxway.reader.base_reader import BaseReader
@@ -308,14 +310,9 @@ class GrainReader(BaseReader):
         spec = config.operator_specs.get("read")
         if spec is None:
             raise RuntimeError("GrainReader SPMD configuration has no read operator")
-        if not spec.is_interleaved:
-            local_positions = position
-        else:
-            unit_size = spec.interleave_unit_size
-            stride = self.world_size // unit_size
-            unit_index = self.rank // unit_size
-            if position <= unit_index:
-                local_positions = 0
-            else:
-                local_positions = (position - 1 - unit_index) // stride + 1
+        layout = compile_execution_layout(
+            DeviceMesh(("worker",), (self.world_size,)),
+            groups=spec.step_cycle_active_rank_groups,
+        )
+        local_positions = layout.active_steps_before(self.rank, position)
         return local_positions * self.records_per_position()
