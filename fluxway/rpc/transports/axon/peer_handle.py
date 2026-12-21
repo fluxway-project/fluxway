@@ -80,7 +80,7 @@ class AxonNativePeerHandle:
         self,
         frames: tuple[TransportFrameEnvelope, ...],
         payload_device_class_name: str,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         *,
         packed: PackedHeterogeneousBatch | None = None,
     ) -> Any:
@@ -104,7 +104,7 @@ class AxonNativePeerHandle:
         ) = encode_batch_for_axon_raw(
             frames,
             batch,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
         )
 
         self._request_id_counter += 1
@@ -112,7 +112,7 @@ class AxonNativePeerHandle:
         req_header.function_id = FLUXWAY_AXON_TRANSPORT_FRAMES_FN_ID
         req_header.session_id = _DEFAULT_AXON_SESSION_ID
         req_header.request_id = self._request_id_counter
-        req_header.workflow_id = sender_spmd_code
+        req_header.workflow_id = sender_spmd_index
         req_header.AddParam(meta_i32)
         req_header.AddParam(table_lengths_i32)
         req_header.AddParam(all_i32)
@@ -144,18 +144,18 @@ class AxonNativePeerHandle:
         step: int,
         names: list[str],
         values: list[Any],
-        sender_spmd_code: int,
+        sender_spmd_index: int,
     ) -> Any:
         return self._invoke_fn(
             op_name,
             step,
             names,
             values,
-            sender_spmd_code,
+            sender_spmd_index,
             worker_name=self._peer_worker_name,
             session_id=_DEFAULT_AXON_SESSION_ID,
             function=FLUXWAY_AXON_CONTROL_FN_ID,
-            workflow_id=sender_spmd_code,
+            workflow_id=sender_spmd_index,
         )
 
 

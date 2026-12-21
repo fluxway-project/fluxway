@@ -22,11 +22,12 @@ from fluxway import (
     rank,
     run_in_sandbox,
     spmd_source,
+    strided_step_cycle_groups,
     support,
     workers,
 )
 from fluxway.example.recommendation.source_adapter import RecommendationSourceDescriptor
-from fluxway.control_plane.checkpointer.directory import CheckpointDirectory
+from fluxway.control_plane.checkpointer.directory import ManagedCheckpointDir
 from fluxway.profiler import ProfilerDiagnostic, ProfilerLevel
 
 
@@ -111,7 +112,7 @@ def _build_ray_init_kwargs(args):
 
 
 def _clear_checkpoint_dir(checkpoint_dir: str | Path) -> None:
-    CheckpointDirectory.clear(checkpoint_dir)
+    ManagedCheckpointDir.clear(checkpoint_dir)
 
 
 def _jax_runtime_env(platform: str) -> dict[str, dict[str, str]]:
@@ -196,14 +197,8 @@ async def run_training(args):
 
     reader_type = spmd_source(
         resource_profile=cast(Any, RecommendationReader).get_resource_profile(),
-        mesh_axis_names=("worker",),
-        interleaved=True,
-        interleave_unit_size=args.dp,
-        execution_groups=tuple(
-            tuple(
-                lane * (args.reader_shards // args.dp) + slot for lane in range(args.dp)
-            )
-            for slot in range(args.reader_shards // args.dp)
+        step_cycle_active_rank_groups=strided_step_cycle_groups(
+            args.reader_shards, args.dp
         ),
         source=RecommendationSourceDescriptor(),
     )(type("TrainingReader", (RecommendationReader,), {"__module__": __name__}))
@@ -518,7 +513,7 @@ def main():
         "--profiler-clock-sync-rounds",
         type=int,
         default=8,
-        help="Clock sync ping-pong rounds per controller/driver/worker edge",
+        help="Clock sync ping-pong rounds per controller/coordinator/worker edge",
     )
     parser.add_argument(
         "--profiler-max-clock-uncertainty-us",

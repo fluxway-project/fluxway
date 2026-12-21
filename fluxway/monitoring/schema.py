@@ -84,9 +84,9 @@ class LifecycleEventKind(StrEnum):
 
     ACTOR_EXIT = "actor_exit"
     SYSTEM_SIGNAL = "system_signal"
-    HEARTBEAT_TIMEOUT = "heartbeat_timeout"
+    HEARTBEAT_TIMEOUT = "heartbeat_timeout_s"
     WORKER_FAILURE = "worker_failure"
-    DRIVER_ERROR = "driver_error"
+    COORDINATOR_ERROR = "coordinator_error"
     CHECKPOINT_SAVED = "checkpoint_saved"
     CHECKPOINT_FAILED = "checkpoint_failed"
     CHECKPOINT_RESTORED = "checkpoint_restored"
@@ -382,8 +382,8 @@ class LifecycleEventRecord:
 
 
 @dataclass(frozen=True, slots=True)
-class SpmdTelemetrySummary:
-    """Compact bounded SPMD-level telemetry piggybacked on DriverHeartbeat."""
+class SPMDTelemetrySummary:
+    """Compact bounded SPMD-level telemetry piggybacked on CoordinatorHeartbeat."""
 
     spmd_id: str
     timestamp: float
@@ -413,10 +413,10 @@ class SpmdTelemetrySummary:
 
 
 @dataclass(frozen=True, slots=True)
-class SpmdTelemetryDetail:
+class SPMDTelemetryDetail:
     """On-demand SPMD telemetry detail optionally including per-worker digests."""
 
-    summary: SpmdTelemetrySummary
+    summary: SPMDTelemetrySummary
     workers: dict[int, WorkerTelemetryDigest] = field(default_factory=dict)
 
 
@@ -428,7 +428,7 @@ class ClusterHealthSnapshot:
     controller_state: str
     healthy: bool
     spmd_statuses: dict[str, str] = field(default_factory=dict)
-    spmd_summaries: dict[str, SpmdTelemetrySummary] = field(default_factory=dict)
+    spmd_summaries: dict[str, SPMDTelemetrySummary] = field(default_factory=dict)
     step_progress: dict[str, dict[str, int]] = field(default_factory=dict)
     credit_margins: dict[str, int] = field(default_factory=dict)
     paused_spmds: tuple[str, ...] = ()
@@ -483,8 +483,8 @@ __all__ = [
     "PhaseTimingsDigest",
     "ProcessResourceStats",
     "RayClusterStateSnapshot",
-    "SpmdTelemetryDetail",
-    "SpmdTelemetrySummary",
+    "SPMDTelemetryDetail",
+    "SPMDTelemetrySummary",
     "TelemetryRecord",
     "TransportMetricsDigest",
     "WorkerTelemetryDigest",

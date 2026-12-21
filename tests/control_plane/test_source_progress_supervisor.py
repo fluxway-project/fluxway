@@ -6,7 +6,7 @@ from typing import Any, cast
 import pytest
 
 from fluxway.common.types import ControllerState
-from fluxway.control_plane.controller import ControllerActor
+from fluxway.control_plane.controller import ControlPlaneController
 from fluxway.control_plane.source_progress import (
     SourceProgressState,
     SourceProgressSupervisor,
@@ -19,7 +19,7 @@ def _supervisor_state(supervisor: SourceProgressSupervisor) -> SourceProgressSta
 
 @pytest.mark.asyncio
 async def test_controller_running_resume_reuses_one_generation() -> None:
-    controller_type = cast(Any, ControllerActor).__ray_metadata__.modified_class
+    controller_type = cast(Any, ControlPlaneController).__ray_metadata__.modified_class
     controller = object.__new__(controller_type)
     notifications: list[ControllerState] = []
 

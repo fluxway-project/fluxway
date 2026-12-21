@@ -597,7 +597,7 @@ def test_cartesian_mode_default_unchanged():
 
 
 def test_multi_replica_axes_dest_devices_fanout():
-    """Two replica mesh axes both fan out: dest_devices.shape == (N, 4).
+    """Two replica mesh axes both fan out: target_devices.shape == (N, 4).
 
     When the dst layout shards on a single mesh axis (``dp``) and leaves
     two further mesh axes (``rep1``, ``rep2``) replicated,
@@ -607,7 +607,7 @@ def test_multi_replica_axes_dest_devices_fanout():
 
     Locks the contract:
         - ``domain.replica.size == prod(replica mesh shape)``
-        - ``plan.dest_devices.shape == (N, replica_size)``
+        - ``plan.target_devices.shape == (N, replica_size)``
         - ``plan.sort_indices.shape[0] == N`` (NOT inflated)
         - ``plan.replication_factor == replica_size``
         - ``send_counts`` are accumulated on the (rep1=0, rep2=0)
@@ -631,16 +631,16 @@ def test_multi_replica_axes_dest_devices_fanout():
 
     plan = TransportPlanner.compute_plan(src_local_rank=0, domain=domain)
 
-    # dest_devices fans out to 4 replicas per primary entity.
-    assert tuple(plan.dest_devices.shape) == (8, 4)
+    # target_devices fans out to 4 replicas per primary entity.
+    assert tuple(plan.target_devices.shape) == (8, 4)
     assert plan.replication_factor == 4
 
     # sort_indices stays at primary count -- the replica fan-out lives in
-    # the second axis of dest_devices, not in sort_indices.
+    # the second axis of target_devices, not in sort_indices.
     assert int(plan.sort_indices.shape[0]) == 8
 
     # 8 dst ranks total (full mesh size). primary_dest_flat picks
-    # dest_devices[:, 0] which corresponds to (rep1=0, rep2=0); under
+    # target_devices[:, 0] which corresponds to (rep1=0, rep2=0); under
     # row-major device_ids, dst_rank = dp*4 + rep1*2 + rep2, so
     # entities 0..3 -> dp=0 -> rank 0, entities 4..7 -> dp=1 -> rank 4.
     assert plan.target_num_workers == 8

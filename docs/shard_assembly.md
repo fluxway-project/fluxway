@@ -10,7 +10,7 @@ live in `fluxway.spmd_runtime.worker.shard_primitives` for both `WorkerMailbox` 
 (`buffer_domain.py`, `shard_ops.py`, `sinks.py`, `coordinator.py`, `strategies.py`) handles
 cross-producer metadata validation, mutable staging buffers (`dlpack.py`/`dtype.py`
 zero-copy including `bfloat16`/`float8_*` and JAX backends), direct placement via
-`PlacementSink`, and step assembly. See
+`TargetBufferSink`, and step assembly. See
 [transfer planning](transfer_planning.md) for sender-side routing geometry and
 [data-plane runtime](dataplane_runtime.md) for transport carriers, mailbox admission,
 and payload lifetimes.
@@ -53,7 +53,7 @@ Assembly enforces three invariants for these workloads:
 ```mermaid
 flowchart TD
     Frame["Inbound transport frame"] --> Reserve{"Pre-receive hook?<br/>Axon RNDV / Ray RDT NIXL"}
-    Reserve -->|Canonical static ChunkPartition| PreSlice["TargetPlacementCoordinator.reserve_for_frame<br/>ContiguousSliceSink slice"]
+    Reserve -->|Canonical static ChunkPartition| PreSlice["TargetBufferAssembler.reserve_for_frame<br/>ContiguousSliceSink slice"]
     Reserve -->|Other transports or non-canonical| Buffer["Transport receive buffer"]
 
     PreSlice --> Ingress["WorkerMailbox.deposit_transport_frame"]
@@ -73,13 +73,13 @@ flowchart TD
 
 | Assembly path | Engine | Memory traffic and peak storage | Key guardrails |
 | --- | --- | --- | --- |
-| Static → Static canonical `ChunkPartition` (M:N) | `ContiguousSliceSink` + `TargetPlacementCoordinator` | Pre-reserved Axon RNDV / Ray RDT NIXL writes directly into target slices (`0` assembly copies); buffered multi-sender carriers copy once into the slice and release the shard immediately; unreserved single-sender transfers keep 0-copy `wrap_shard_for_operator` | Pure dim-0 `ChunkPartition`, `source_layout.replica_size == 1`, non-ragged, `LAYOUT_FLAG_NON_CANONICAL_PLACEMENT` unset, exact `valid_count` and `payload_shape` match on pre-reserve; `finalize()` verifies total placed rows equal target extent |
+| Static → Static canonical `ChunkPartition` (M:N) | `ContiguousSliceSink` + `TargetBufferAssembler` | Pre-reserved Axon RNDV / Ray RDT NIXL writes directly into target slices (`0` assembly copies); buffered multi-sender carriers copy once into the slice and release the shard immediately; unreserved single-sender transfers keep 0-copy `wrap_shard_for_operator` | Pure dim-0 `ChunkPartition`, `source_layout.replica_size == 1`, non-ragged, `LAYOUT_FLAG_NON_CANONICAL_PLACEMENT` unset, exact `valid_count` and `payload_shape` match on pre-reserve; `finalize()` verifies total placed rows equal target extent |
 | Dynamic → Static slot-addressed scatter | `IndexedScatterSink` | Single shared implementation for mailbox streaming ingest and direct `assemble_dynamic_to_static`; scatters each shard in place and releases it immediately without intermediate `cat(values)` | Pre-write validation of non-routing shape, index count, `receipt` entity count, and `dtype`; `PhysicalLayout.project_global_to_local` enforces `[0, dim_size)`; 1-byte/slot occupancy bitmap plus intra-shard check rejects duplicate destination slots |
 | To-Dynamic sparse aggregation with `origin_indices` sort | `assemble_to_dynamic` + `fused_sorted_gather_to_dynamic` | Eager multi-shard non-ragged sorting (`hybrid` / `torch`) computes inverse permutation `dst_pos` from 1-D `origin_indices` and writes each shard straight into its final sorted slots in one output buffer; static-shape backends (`jax`) use power-of-two capacity-bucketed `_jit_sort_fused` | Strictly-increasing `origin_indices` skips sorting; `consensus.global_shape` (including `None`) is preserved; inconsistent `routing_indices` across shards raise `ValueError` |
 
 ### Static-to-static direct placement (`ContiguousSliceSink`)
 
-`TargetPlacementCoordinator` implements `TargetPlacementProvider` and compiles per-transfer
+`TargetBufferAssembler` implements `TargetBufferReservationProvider` and compiles per-transfer
 placement specs once per `transfer_code`.
 
 - **Shared slice geometry**: `PhysicalLayout.resolve_contiguous_target_slice()` computes the
@@ -88,14 +88,14 @@ placement specs once per `transfer_code`.
   and returns a `ContiguousTargetSlice` describing `[local_start, local_end)`,
   `target_shape`, and `slice_shape`.
 - **Pre-receive zero-copy hooks**:
-  - **Axon RNDV**: `AxonDirectPlacementMemoryPolicy` decodes raw Cista header tables via
+  - **Axon RNDV**: `AxonDirectBufferMemoryPolicy` decodes raw Cista header tables via
     `decode_headers_from_axon_raw()` and reserves target slices via
     `reserve_for_frame(header, prefer_torch_tensor=False)`.
   - **Ray RDT NIXL**: `UnifiedExternalSegmentResolver` calls `_prepare_rdt_target_buffers`
     before `ray.get()`, binding writable `torch.Tensor` slices via `set_target_for_ref`
     and strongly pinning both the target list and `ReservedTargetSlice.storage_owner`
     until `ray.get()` finishes. Backends without target-buffer support (such as
-    `CUDA_IPC`) set `RayRdtSegmentSlice.supports_target_buffers = False` and bypass
+    `CUDA_IPC`) set `RayRdtSegmentSlice.supports_direct_target_buffers = False` and bypass
     `set_target_for_ref`.
 - **Zero-copy verification**: On mailbox ingest, `is_already_placed_in_slice()` checks
   pointer identity, shape, dtype, and contiguity in `O(1)`. Matching buffers incur zero
@@ -110,7 +110,7 @@ placement specs once per `transfer_code`.
 - **Runtime-bound static barriers and cross-mesh non-divisible `ChunkPartition`**: For
   non-periodic, multi-sender static transfers whose runtime `global_shape` is not fixed at
   compile time (e.g. `6 -> 2` with `global_shape=(112, ...)` where `ceil(112/6)=19` causes
-  rank 2 to span `[38, 57)` across the `56` boundary), `StepBarrier` binds the step's
+  rank 2 to span `[38, 57)` across the `56` boundary), `OperatorInputBarrier` binds the step's
   `expected_count` transactionally from the first validated frame (within
   `[1, source_participating_count]`) and enforces exact consensus across all subsequent
   frames. `OperatorManager.resolve_tensor_producers(..., global_shape=consensus.global_shape)`
@@ -171,7 +171,7 @@ with use_backend("numba_cpu"):
     sink = IndexedScatterSink(
         op_name="dense_step",
         transfer_code=1,
-        logical_tuuid=1,
+        logical_tensor_id=1,
         step=0,
         consumer_rank=0,
         target_layout=dst_layout,
@@ -207,7 +207,7 @@ with use_backend("numba_cpu"):
 - Periodic trigger operators skip both pre-receive reservation and inline sink
   commit to avoid virtual-step aliasing; reclamation of active sinks is tied to
   `WorkerMailbox.clear_step()` and `clear_all()`.
-- `PlacementSink` defines the unified sink interface (`from_spec`,
+- `TargetBufferSink` defines the unified sink interface (`from_spec`,
   `absorb_frame_entry`, `reserve_slice`, `should_offload_payload`,
   `should_fallback_on_non_tensor`, `release_reservation`, `matches_plan`, and
   `finalize_assembled`), so each concrete sink handles its own validation, absorption,
@@ -217,7 +217,7 @@ with use_backend("numba_cpu"):
   projection, intra-shard duplicate checks, and disjoint-slot writes outside its short
   occupancy-bitmap lock. `assemble_tensor_sync` raises `TypeError` immediately if given
   an incompatible sink instance.
-- Dynamic `StepBarrier` expected-count binding commits transactionally only
+- Dynamic `OperatorInputBarrier` expected-count binding commits transactionally only
   after offloaded sink ingest succeeds.
 - Local pointer-identity checks confirm receiver-side buffer reuse; they do not establish
   cluster RDMA throughput, GPU memory bandwidth, or multi-node zero-copy performance.

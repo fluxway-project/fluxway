@@ -15,7 +15,9 @@ from fluxway.placement import (
     ResourceProfile,
     SPMDWorkerGroup,
 )
-from fluxway.control_plane.scheduler.pg_manager import PGManager
+from fluxway.control_plane.scheduler.placement_group_manager import (
+    PlacementGroupManager,
+)
 from fluxway.placement.worker_group import ray_actor_options, worker_tensor_device
 
 from .test_planner import (
@@ -52,22 +54,23 @@ async def test_cancelled_materialization_releases_group(monkeypatch):
     pg = PendingPlacementGroup()
     removed = []
     monkeypatch.setattr(
-        "fluxway.control_plane.scheduler.pg_manager.placement_group", lambda **_: pg
+        "fluxway.control_plane.scheduler.placement_group_manager.placement_group",
+        lambda **_: pg,
     )
     monkeypatch.setattr(
-        "fluxway.control_plane.scheduler.pg_manager.remove_placement_group",
+        "fluxway.control_plane.scheduler.placement_group_manager.remove_placement_group",
         removed.append,
     )
-    manager = PGManager()
+    manager = PlacementGroupManager()
     creation = asyncio.create_task(
-        manager.create_job_pg(plan=plan, snapshot=snapshot, timeout_s=10)
+        manager.create_job_placement_group(plan=plan, snapshot=snapshot, timeout_s=10)
     )
     await asyncio.wait_for(entered.wait(), 1)
     creation.cancel()
     with pytest.raises(asyncio.CancelledError):
         await creation
     assert removed == [pg]
-    assert not manager.has_job_pg
+    assert not manager.has_job_placement_group
 
 
 def test_heterogeneous_nodes_preserve_resources_and_identity(monkeypatch):
@@ -104,9 +107,14 @@ def test_heterogeneous_nodes_preserve_resources_and_identity(monkeypatch):
         return FakePlacementGroup()
 
     monkeypatch.setattr(
-        "fluxway.control_plane.scheduler.pg_manager.placement_group", create
+        "fluxway.control_plane.scheduler.placement_group_manager.placement_group",
+        create,
     )
-    asyncio.run(PGManager().create_job_pg(plan=plan, snapshot=snapshot, timeout_s=1))
+    asyncio.run(
+        PlacementGroupManager().create_job_placement_group(
+            plan=plan, snapshot=snapshot, timeout_s=1
+        )
+    )
     for selector, resources in zip(
         captured["bundle_label_selector"], captured["bundles"], strict=True
     ):
@@ -143,11 +151,14 @@ def test_pg_manager_materializes_one_pinned_job_placement_group(monkeypatch) -> 
         return FakePlacementGroup()
 
     monkeypatch.setattr(
-        "fluxway.control_plane.scheduler.pg_manager.placement_group", create_pg
+        "fluxway.control_plane.scheduler.placement_group_manager.placement_group",
+        create_pg,
     )
-    manager = PGManager()
+    manager = PlacementGroupManager()
 
-    pg = asyncio.run(manager.create_job_pg(plan=plan, snapshot=snapshot, timeout_s=1))
+    pg = asyncio.run(
+        manager.create_job_placement_group(plan=plan, snapshot=snapshot, timeout_s=1)
+    )
 
     assert pg.id == "fake-placement-group"
     assert captured["strategy"] == "STRICT_SPREAD"
@@ -194,17 +205,19 @@ def test_pg_manager_raises_typed_timeout_and_releases_pg(monkeypatch) -> None:
 
     pg = NeverReadyPlacementGroup()
     monkeypatch.setattr(
-        "fluxway.control_plane.scheduler.pg_manager.placement_group",
+        "fluxway.control_plane.scheduler.placement_group_manager.placement_group",
         lambda **_: pg,
     )
     monkeypatch.setattr(
-        "fluxway.control_plane.scheduler.pg_manager.remove_placement_group",
+        "fluxway.control_plane.scheduler.placement_group_manager.remove_placement_group",
         removed.append,
     )
 
     with pytest.raises(PlacementGroupTimeoutError, match="timed out"):
         asyncio.run(
-            PGManager().create_job_pg(plan=plan, snapshot=snapshot, timeout_s=0.001)
+            PlacementGroupManager().create_job_placement_group(
+                plan=plan, snapshot=snapshot, timeout_s=0.001
+            )
         )
 
     assert removed == [pg]
@@ -222,7 +235,11 @@ def test_pg_manager_rejects_resolved_node_absent_from_snapshot() -> None:
     with pytest.raises(
         PlacementMaterializationError, match="absent from the Ray snapshot"
     ):
-        asyncio.run(PGManager().create_job_pg(plan=plan, snapshot=absent, timeout_s=1))
+        asyncio.run(
+            PlacementGroupManager().create_job_placement_group(
+                plan=plan, snapshot=absent, timeout_s=1
+            )
+        )
 
 
 def test_pg_manager_preserves_multiple_accelerator_resources(monkeypatch) -> None:
@@ -269,10 +286,15 @@ def test_pg_manager_preserves_multiple_accelerator_resources(monkeypatch) -> Non
         return FakePlacementGroup()
 
     monkeypatch.setattr(
-        "fluxway.control_plane.scheduler.pg_manager.placement_group", create_pg
+        "fluxway.control_plane.scheduler.placement_group_manager.placement_group",
+        create_pg,
     )
 
-    asyncio.run(PGManager().create_job_pg(plan=plan, snapshot=snapshot, timeout_s=1))
+    asyncio.run(
+        PlacementGroupManager().create_job_placement_group(
+            plan=plan, snapshot=snapshot, timeout_s=1
+        )
+    )
 
     assert captured["bundles"] == [
         {
@@ -308,22 +330,24 @@ def test_worker_tensor_device_follows_materialized_gpu_resources() -> None:
     assert worker_tensor_device({"CPU": Decimal("1"), "GPU": Decimal("0.25")}) == "cuda"
 
 
-def test_default_runtime_uses_zero_resource_driver_actors() -> None:
+def test_default_runtime_uses_zero_resource_coordinator_actors() -> None:
     runtime = PlacementRuntimeConfig()
 
-    assert runtime.driver_resources == {}
-    assert ray_actor_options(runtime.driver_resources) == {
+    assert runtime.coordinator_resources == {}
+    assert ray_actor_options(runtime.coordinator_resources) == {
         "num_cpus": 0,
         "num_gpus": 0,
     }
 
 
-def test_driver_resources_are_reserved_in_the_rank_zero_bundle(monkeypatch) -> None:
+def test_coordinator_resources_are_reserved_in_the_rank_zero_bundle(
+    monkeypatch,
+) -> None:
     graph = placement_graph(
-        nodes={"driver": graph_node("driver", MultiAcceleratorSPMD, 1)}
+        nodes={"coordinator": graph_node("coordinator", MultiAcceleratorSPMD, 1)}
     )
     recipe = PlacementRecipe(
-        recipe_id="driver-resources",
+        recipe_id="coordinator-resources",
         constraints=(),
         objective=AFFINITY_FIRST,
     )
@@ -337,7 +361,7 @@ def test_driver_resources_are_reserved_in_the_rank_zero_bundle(monkeypatch) -> N
     )
     plan = PlacementPlanner(
         solve_timeout_s=10,
-        driver_resources={"CPU": Decimal("0.5")},
+        coordinator_resources={"CPU": Decimal("0.5")},
     ).resolve(placement_inventory(graph), recipe, snapshot)
     captured = {}
 
@@ -347,14 +371,17 @@ def test_driver_resources_are_reserved_in_the_rank_zero_bundle(monkeypatch) -> N
         return FakePlacementGroup()
 
     monkeypatch.setattr(
-        "fluxway.control_plane.scheduler.pg_manager.placement_group", create_pg
+        "fluxway.control_plane.scheduler.placement_group_manager.placement_group",
+        create_pg,
     )
-    manager = PGManager()
+    manager = PlacementGroupManager()
 
-    asyncio.run(manager.create_job_pg(plan=plan, snapshot=snapshot, timeout_s=1))
+    asyncio.run(
+        manager.create_job_placement_group(plan=plan, snapshot=snapshot, timeout_s=1)
+    )
 
     assert captured["bundles"] == [{"CPU": 1.5}]
     assert captured["bundle_label_selector"] == [{"ray.io/node-id": "cpu"}]
-    group = manager.get_worker_group("driver")
-    assert group.driver_bundle_index == 0
-    assert group.driver_resources == {"CPU": Decimal("0.5")}
+    group = manager.get_worker_group("coordinator")
+    assert group.coordinator_bundle_index == 0
+    assert group.coordinator_resources == {"CPU": Decimal("0.5")}

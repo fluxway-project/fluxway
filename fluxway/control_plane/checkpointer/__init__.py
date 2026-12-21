@@ -1,7 +1,7 @@
 from fluxway.common.types.checkpoint import (
     CheckpointObjectCleanedUpError,
     CheckpointObjectKey,
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     CheckpointObjectSpec,
     CheckpointComponentCapability,
     CheckpointComponentPublication,
@@ -27,18 +27,18 @@ from fluxway.common.types.checkpoint import (
     CheckpointAssembly,
     CheckpointIdReference,
     SaveCheckpointRequest,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     StepReference,
     TopologySnapshot,
 )
 
-from .component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponentRegistry,
     CheckpointComponentRegistration,
     CheckpointComponent,
     CheckpointComponentBinding,
     CheckpointComponentLifecycle,
-    CheckpointComponentFinalize,
+    CheckpointComponentQuiesce,
     CheckpointObjectCleanup,
     CheckpointObjectLifecycle,
     CheckpointComponentRestore,
@@ -47,12 +47,12 @@ from .component import (
 from .checkpoint import FluxwayCheckpointer
 from .directory import (
     CHECKPOINT_ROOT_MARKER,
-    CheckpointDirectory,
+    ManagedCheckpointDir,
     CheckpointDirectoryOwnershipError,
 )
-from .inline import StateCheckpointComponent
+from .inline import InlineCheckpointComponent
 from .orbax_component import OrbaxCheckpointComponent
-from .pickle_component import WorkerLocalCheckpointComponent
+from .pickle_component import CloudpickleCheckpointComponent
 from .repository import CheckpointRepository
 from .retention import CheckpointRetentionCoordinator
 from .safetensors_component import SafeTensorsCheckpointComponent
@@ -60,7 +60,7 @@ from .safetensors_component import SafeTensorsCheckpointComponent
 __all__ = [
     "CheckpointObjectKey",
     "CheckpointObjectCleanedUpError",
-    "CheckpointObjectRef",
+    "CheckpointArtifactRef",
     "CheckpointRetentionCoordinator",
     "CheckpointObjectSpec",
     "CheckpointComponentPublication",
@@ -73,7 +73,7 @@ __all__ = [
     "CheckpointComponent",
     "CheckpointComponentBinding",
     "CheckpointComponentLifecycle",
-    "CheckpointComponentFinalize",
+    "CheckpointComponentQuiesce",
     "CheckpointObjectCleanup",
     "CheckpointObjectLifecycle",
     "CheckpointCommitPermit",
@@ -88,15 +88,15 @@ __all__ = [
     "CommitSaveSession",
     "RestoreSession",
     "CheckpointCut",
-    "CheckpointDirectory",
+    "ManagedCheckpointDir",
     "CheckpointDirectoryOwnershipError",
     "CheckpointRepository",
     "FluxwayCheckpointer",
-    "StateCheckpointComponent",
+    "InlineCheckpointComponent",
     "NameReference",
     "OrbaxCheckpointComponent",
     "PartitionRecord",
-    "WorkerLocalCheckpointComponent",
+    "CloudpickleCheckpointComponent",
     "RestoreRequest",
     "RestoreTopologyMode",
     "CheckpointHold",
@@ -106,7 +106,7 @@ __all__ = [
     "CheckpointAssembly",
     "CheckpointIdReference",
     "SaveCheckpointRequest",
-    "SpmdCheckpoint",
+    "SPMDCheckpoint",
     "StepReference",
     "TopologySnapshot",
 ]

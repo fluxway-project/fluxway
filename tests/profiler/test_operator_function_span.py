@@ -9,7 +9,9 @@ from fluxway.profiler.recorder import TraceRecorder
 from fluxway.profiler.user_api import activate_user_profiler
 from fluxway.resources import ResourceProfile
 from fluxway.common.graph.spec import OperatorSpec
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import ExecutionDispatcher
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
+    ExecutionLayoutResolver,
+)
 from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
@@ -26,7 +28,7 @@ def _bare_manager(name: str, fn, *, coroutine_function: bool) -> OperatorManager
     }
     manager._operator_is_coroutine_function = {name: coroutine_function}
     manager._dispatchers = {
-        name: ExecutionDispatcher(
+        name: ExecutionLayoutResolver(
             compile_execution_layout(DeviceMesh(("worker",), (1,)))
         )
     }

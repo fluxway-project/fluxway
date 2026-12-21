@@ -5,18 +5,18 @@ from collections import defaultdict
 
 from fluxway.common.graph import CompiledGraph, GraphExecutionMode
 from fluxway.common.types import AsyncStepConfig, FlowControlState, Graph
-from fluxway.spmd_runtime.driver.credit import (
+from fluxway.common.graph.credit import (
     CreditEdge,
     CreditWindow,
     build_credit_edges,
-    credit_topology_for_driver,
+    credit_topology_for_coordinator,
 )
 
 
-class _StepBarrier:
+class _GlobalStrictSyncStepGate:
     """One last-op acknowledgement per SPMD, one first-op window per step.
 
-    Driver completion counts already cover all ranks. Local phase gates order
+    Coordinator completion counts already cover all ranks. Local phase gates order
     every operator, so only the endpoints participate in the rendezvous.
     """
 
@@ -67,7 +67,7 @@ class FlowControlManager:
         resolved_config = config or AsyncStepConfig()
         if compiled.execution_mode is GraphExecutionMode.STRICT_SYNC:
             limits = {
-                view.spmd_id: resolved_config.node_max_steps.get(
+                view.spmd_id: resolved_config.spmd_max_steps.get(
                     view.spmd_id, resolved_config.max_steps
                 )
                 for view in compiled.spmds
@@ -79,7 +79,7 @@ class FlowControlManager:
                     f"step-barrier deadlock, got {limits!r}."
                 )
         self._barrier = (
-            _StepBarrier(compiled)
+            _GlobalStrictSyncStepGate(compiled)
             if compiled.execution_mode is GraphExecutionMode.STRICT_SYNC
             else None
         )
@@ -105,16 +105,16 @@ class FlowControlManager:
     def credit_edges(self) -> tuple[CreditEdge, ...]:
         return self._credit_edges
 
-    def topology_for_driver(
+    def topology_for_coordinator(
         self, spmd_id: str
     ) -> tuple[tuple[CreditEdge, ...], tuple[CreditEdge, ...]]:
-        return credit_topology_for_driver(spmd_id, self._credit_edges)
+        return credit_topology_for_coordinator(spmd_id, self._credit_edges)
 
-    def initial_windows_for_driver(self, spmd_id: str) -> tuple[CreditWindow, ...]:
+    def initial_windows_for_coordinator(self, spmd_id: str) -> tuple[CreditWindow, ...]:
         with self._lock:
             if self._barrier is not None:
                 return self._barrier.windows(spmd_id, self._epoch)
-            return self._windows_for_driver_locked(spmd_id)
+            return self._windows_for_coordinator_locked(spmd_id)
 
     def observe_op_completed(
         self, spmd_id: str, op_name: str, completed_count: int
@@ -143,7 +143,7 @@ class FlowControlManager:
                 changed_source_spmds.add(edge.source_spmd_id)
 
             windows = {
-                source_spmd_id: self._windows_for_driver_locked(source_spmd_id)
+                source_spmd_id: self._windows_for_coordinator_locked(source_spmd_id)
                 for source_spmd_id in sorted(changed_source_spmds)
             }
             return windows
@@ -157,7 +157,7 @@ class FlowControlManager:
         with self._lock:
             self._states_by_spmd_id[state.spmd_id] = state
 
-    def state_for_driver(self, spmd_id: str) -> FlowControlState | None:
+    def state_for_coordinator(self, spmd_id: str) -> FlowControlState | None:
         with self._lock:
             return self._states_by_spmd_id.get(spmd_id)
 
@@ -184,7 +184,7 @@ class FlowControlManager:
                 margins[edge.edge_id] = max(0, allowed - upstream_step)
             return margins
 
-    def _windows_for_driver_locked(self, spmd_id: str) -> tuple[CreditWindow, ...]:
+    def _windows_for_coordinator_locked(self, spmd_id: str) -> tuple[CreditWindow, ...]:
         allowed_by_op: dict[str, int] = {}
         for edge in self._credit_edges:
             if edge.source_spmd_id != spmd_id:

@@ -44,7 +44,7 @@ def _allocate_axon_default_buffer(
     )
 
 
-class AxonDirectPlacementMemoryPolicy:
+class AxonDirectBufferMemoryPolicy:
     """Header-aware Axon RNDV memory_policy enabling 0-copy RDMA direct placement."""
 
     __slots__ = ("_worker_ctx", "_placement_provider")
@@ -52,7 +52,7 @@ class AxonDirectPlacementMemoryPolicy:
     def __init__(self, worker_ctx: WorkerTransportContext) -> None:
         if worker_ctx.placement_provider is None:
             raise ValueError(
-                "AxonDirectPlacementMemoryPolicy requires worker_ctx.placement_provider."
+                "AxonDirectBufferMemoryPolicy requires worker_ctx.placement_provider."
             )
         self._worker_ctx = worker_ctx
         self._placement_provider = worker_ctx.placement_provider
@@ -158,6 +158,6 @@ class AxonDirectPlacementMemoryPolicy:
 
 
 __all__ = [
-    "AxonDirectPlacementMemoryPolicy",
+    "AxonDirectBufferMemoryPolicy",
     "_allocate_axon_default_buffer",
 ]

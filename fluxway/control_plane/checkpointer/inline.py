@@ -11,7 +11,7 @@ from fluxway.common.core import metadata as msgpack_codec
 from fluxway.common.types.checkpoint import (
     CheckpointComponentPublication,
     CheckpointObjectRecord,
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CheckpointComponentSpec,
     CheckpointCommitPermit,
@@ -26,11 +26,11 @@ from fluxway.common.types.checkpoint import (
     RestoreTopologyMode,
     TopologyMismatchError,
 )
-from fluxway.control_plane.checkpointer.component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponentRegistration,
     CheckpointComponent,
     CheckpointComponentLifecycle,
-    CheckpointComponentFinalize,
+    CheckpointComponentQuiesce,
     CheckpointComponentRestore,
     CheckpointComponentSave,
 )
@@ -61,10 +61,10 @@ def _async_callable(
     return invoke
 
 
-class StateCheckpointComponent(
+class InlineCheckpointComponent(
     CheckpointComponent,
     CheckpointComponentLifecycle,
-    CheckpointComponentFinalize,
+    CheckpointComponentQuiesce,
     CheckpointComponentSave,
     CheckpointComponentRestore,
 ):
@@ -104,7 +104,7 @@ class StateCheckpointComponent(
                 "partition_selector is only valid with logical partition remap"
             )
         self._partition_selector = partition_selector
-        self._runtime: CheckpointRuntime | None = None
+        self._runtime: CheckpointRuntimeContext | None = None
 
     @property
     def descriptor(self) -> CheckpointComponentSpec:
@@ -119,13 +119,13 @@ class StateCheckpointComponent(
             restore=self,
         )
 
-    async def finalize_save(self, session: SaveSession) -> None:
+    async def quiesce_for_save(self, session: SaveSession) -> None:
         self._require_permit(session, session.commit_permit)
         self._require_worker_runtime(session)
         if self._finalize_state is not None:
             await self._finalize_state(session.instance, session)
 
-    async def open(self, runtime: CheckpointRuntime) -> None:
+    async def open(self, runtime: CheckpointRuntimeContext) -> None:
         if self._runtime is not None:
             raise RuntimeError(
                 f"inline component {self.descriptor.component_id!r} is open"
@@ -263,7 +263,7 @@ class StateCheckpointComponent(
 
     def _require_worker_runtime(
         self, context: SaveSession | RestoreSession
-    ) -> CheckpointRuntime:
+    ) -> CheckpointRuntimeContext:
         runtime = self._runtime
         if runtime is None:
             raise RuntimeError(

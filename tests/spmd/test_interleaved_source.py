@@ -13,13 +13,15 @@ from fluxway.common.graph import (
     TensorTransfer,
     compile_graph,
 )
-from fluxway.common.ingestion.driver_control import IngestionLayoutActivationRequest
+from fluxway.common.ingestion.coordinator_control import (
+    IngestionLayoutActivationRequest,
+)
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.common.types import DrainBoundary, SPMDConfig
 from fluxway.common.ingestion import (
-    CompiledSegment,
+    CompiledWorkSpan,
     IngestionLayoutActivation,
     WorkerLayoutDescriptor,
     ingestion_worker_id,
@@ -31,10 +33,10 @@ from fluxway.spmd_runtime.worker.data_plane import (
     compile_send_plan,
 )
 from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionResult,
     ExecutionStatus,
-    ExecutionDispatcher,
+    ExecutionLayoutResolver,
 )
 from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
@@ -109,7 +111,7 @@ async def test_worker_activates_layout_on_matching_source_operator_only():
             layout_digest="layout",
             worker_id=worker_id,
             segments=(
-                CompiledSegment(
+                CompiledWorkSpan(
                     0,
                     "assignment",
                     worker_id,
@@ -144,12 +146,20 @@ def _compile_interleaved_compiled_graph(
     source_sharding: ShardingSpec,
     target_sharding: ShardingSpec,
     interleave_unit_size: int,
+    step_cycle_active_rank_groups: tuple[tuple[int, ...], ...] | None = None,
 ):
+    groups = (
+        tuple(
+            tuple(range(start, start + interleave_unit_size))
+            for start in range(0, source_mesh.size, interleave_unit_size)
+        )
+        if step_cycle_active_rank_groups is None
+        else step_cycle_active_rank_groups
+    )
     loader = OperatorSpec(
         name="loader",
         is_source=True,
-        is_interleaved=True,
-        interleave_unit_size=interleave_unit_size,
+        step_cycle_active_rank_groups=groups,
         output_arguments={"data": ("t1",)},
         output_sharding={"t1": source_sharding},
     )
@@ -180,14 +190,14 @@ def test_controlled_interleaved_source_eof_is_explicit_execution_status():
         name="loader",
         is_source=True,
         source=_SourceDescriptor(),
-        is_interleaved=True,
+        step_cycle_active_rank_groups=((0,), (1,)),
     )
     graph = compile_graph(
         name="controlled-eof",
         spmds=(
             compiled_spmd_spec(
                 "loader",
-                DeviceMesh(device_shape=(1,), axis_names=("dp",)),
+                DeviceMesh(device_shape=(2,), axis_names=("dp",)),
                 {"loader": loader},
             ),
         ),
@@ -202,7 +212,7 @@ def test_controlled_interleaved_source_eof_is_explicit_execution_status():
         graph_view=graph.spmd("loader"),
     )
     worker._drain_boundary = DrainBoundary()
-    worker._driver_handle = SimpleNamespace(
+    worker._coordinator_handle = SimpleNamespace(
         report_boundary_event=SimpleNamespace(remote=Mock())
     )
     worker._pending_terminal_observation = None
@@ -214,13 +224,17 @@ def test_controlled_interleaved_source_eof_is_explicit_execution_status():
 
 
 def test_uncontrolled_interleaved_source_eof_is_reported():
-    loader = OperatorSpec(name="loader", is_source=True, is_interleaved=True)
+    loader = OperatorSpec(
+        name="loader",
+        is_source=True,
+        step_cycle_active_rank_groups=((0,), (1,)),
+    )
     graph = compile_graph(
         name="uncontrolled-eof",
         spmds=(
             compiled_spmd_spec(
                 "loader",
-                DeviceMesh(device_shape=(1,), axis_names=("dp",)),
+                DeviceMesh(device_shape=(2,), axis_names=("dp",)),
                 {"loader": loader},
             ),
         ),
@@ -257,14 +271,14 @@ def test_source_exhaustion_is_stable_for_already_prefetched_steps():
         name="loader",
         is_source=True,
         source=_SourceDescriptor(),
-        is_interleaved=True,
+        step_cycle_active_rank_groups=((0,), (1,)),
     )
     graph = compile_graph(
         name="stable-controlled-eof",
         spmds=(
             compiled_spmd_spec(
                 "loader",
-                DeviceMesh(device_shape=(1,), axis_names=("dp",)),
+                DeviceMesh(device_shape=(2,), axis_names=("dp",)),
                 {"loader": loader},
             ),
         ),
@@ -305,7 +319,7 @@ async def test_source_exhaustion_does_not_advance_the_data_watermark():
     worker._local_input_origins = {}
     worker._barriers_declared = {("loader", 3): True}
     worker._drain_boundary = DrainBoundary()
-    worker._driver_handle = SimpleNamespace(
+    worker._coordinator_handle = SimpleNamespace(
         report_boundary_event=SimpleNamespace(remote=Mock())
     )
     worker._pending_terminal_observation = None
@@ -377,7 +391,7 @@ def _build_interleaved_frames(
                 effective_rank=rank % interleave_unit_size,
             ),
         ),
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         interleave_unit_size=interleave_unit_size,
     )
     build_step_frame_groups(
@@ -481,7 +495,7 @@ def test_interleaved_dependency_uses_active_unit_size():
 def test_interleaved_source_requires_complete_units():
     with pytest.raises(
         ValueError,
-        match=("mesh size 3 must be divisible by interleave_unit_size 2"),
+        match=("mesh size 3 must be divisible by execution group size 2"),
     ):
         _compile_interleaved_compiled_graph(
             source_mesh=DeviceMesh(("data",), (3,)),
@@ -489,13 +503,14 @@ def test_interleaved_source_requires_complete_units():
             source_sharding=ShardingSpec.chunk(PartitionSpec("data")),
             target_sharding=ShardingSpec.chunk(PartitionSpec("data")),
             interleave_unit_size=2,
+            step_cycle_active_rank_groups=((0, 1),),
         )
 
 
 def test_interleaved_source_unit_contains_complete_trailing_mesh():
     with pytest.raises(
         ValueError,
-        match=("interleave_unit_size 1 must be divisible by trailing mesh size 2"),
+        match=("execution group size 1 must be divisible by trailing mesh size 2"),
     ):
         _compile_interleaved_compiled_graph(
             source_mesh=DeviceMesh(("data", "model"), (2, 2)),
@@ -507,8 +522,10 @@ def test_interleaved_source_unit_contains_complete_trailing_mesh():
 
 
 def test_interleaved_source_balances_complete_units_across_steps():
-    dispatcher = ExecutionDispatcher(
-        compile_execution_layout(DeviceMesh(("worker",), (6,)), unit_size=2)
+    dispatcher = ExecutionLayoutResolver(
+        compile_execution_layout(
+            DeviceMesh(("worker",), (6,)), groups=((0, 1), (2, 3), (4, 5))
+        )
     )
 
     owners = [
@@ -538,8 +555,10 @@ async def test_inactive_interleaved_rank_does_not_send():
     worker._completed_step_count = {"loader": 0}
     worker._mailbox = WorkerMailbox()
     worker._op_manager = SimpleNamespace(
-        get_dispatcher=lambda _name: ExecutionDispatcher(
-            compile_execution_layout(DeviceMesh(("worker",), (4,)), unit_size=2)
+        get_dispatcher=lambda _name: ExecutionLayoutResolver(
+            compile_execution_layout(
+                DeviceMesh(("worker",), (4,)), groups=((0, 1), (2, 3))
+            )
         )
     )
     worker._drain_cond = asyncio.Condition()

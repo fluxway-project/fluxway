@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING
 
 from fluxway.common.graph.ir import SPMDGraphView
 from fluxway.spmd_runtime.worker.local_plan import (
-    LocalNodeSpec,
+    LocalStepStageSpec,
     LocalStepContext,
-    LocalStepNodeKind,
+    LocalStepStageKind,
     LocalStepPlan,
 )
 
@@ -17,11 +17,11 @@ if TYPE_CHECKING:
     from fluxway.spmd_runtime.worker.worker import SPMDWorker
 
 _STAGES = (
-    LocalStepNodeKind.WAIT,
-    LocalStepNodeKind.CALL,
-    LocalStepNodeKind.SEND,
-    LocalStepNodeKind.AWAIT_SEND,
-    LocalStepNodeKind.BARRIER,
+    LocalStepStageKind.WAIT,
+    LocalStepStageKind.CALL,
+    LocalStepStageKind.SEND,
+    LocalStepStageKind.AWAIT_SEND,
+    LocalStepStageKind.BARRIER,
 )
 _NAMES = tuple(stage.name for stage in _STAGES)
 
@@ -43,31 +43,33 @@ def compile_operator_plans(view: SPMDGraphView) -> dict[str, LocalStepPlan]:
     return plans
 
 
-class OperatorLocalNodeRegistry:
+class OperatorLocalStageRegistry:
     """Reuse worker method bindings. Each execution owns its immutable step context."""
 
     def __init__(self, worker: SPMDWorker) -> None:
         self._call = worker._local_plan_call_user
-        self._await_send = LocalNodeSpec(
-            LocalStepNodeKind.AWAIT_SEND.name, fn=worker._local_plan_await_send
+        self._await_send = LocalStepStageSpec(
+            LocalStepStageKind.AWAIT_SEND.name, fn=worker._local_plan_await_send
         )
         self._stages = {
-            LocalStepNodeKind.WAIT: worker._local_plan_wait_inputs,
-            LocalStepNodeKind.SEND: worker._local_plan_send_output,
-            LocalStepNodeKind.BARRIER: worker._local_plan_commit,
+            LocalStepStageKind.WAIT: worker._local_plan_wait_inputs,
+            LocalStepStageKind.SEND: worker._local_plan_send_output,
+            LocalStepStageKind.BARRIER: worker._local_plan_commit,
         }
 
     def spec_for(
         self,
-        kind: LocalStepNodeKind,
+        kind: LocalStepStageKind,
         callable_id: str,
         step_context: LocalStepContext,
-    ) -> LocalNodeSpec:
-        if kind is LocalStepNodeKind.AWAIT_SEND:
+    ) -> LocalStepStageSpec:
+        if kind is LocalStepStageKind.AWAIT_SEND:
             return self._await_send
         name, step = step_context.op_name, step_context.step
-        if kind is LocalStepNodeKind.CALL:
-            return LocalNodeSpec(
+        if kind is LocalStepStageKind.CALL:
+            return LocalStepStageSpec(
                 callable_id, user_runner=lambda args: self._call(name, step, args[0])
             )
-        return LocalNodeSpec(callable_id, fn=partial(self._stages[kind], name, step))
+        return LocalStepStageSpec(
+            callable_id, fn=partial(self._stages[kind], name, step)
+        )

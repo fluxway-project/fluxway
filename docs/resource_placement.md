@@ -79,7 +79,7 @@ TrainerSPMD = fw.bind_spmd(
     mesh_axis_shapes=(2,),
     train={},
 )
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node("readers", ReaderSPMD)
 builder.add_node("trainers", TrainerSPMD)
 builder.add_func_edge("readers", "ready", "trainers", "train")
@@ -183,7 +183,7 @@ sequenceDiagram
     participant C as Controller scheduler
     participant P as Planner thread
     participant R as Ray cluster
-    participant D as SPMD drivers
+    participant D as SPMD coordinators
     participant W as Workers
     C->>R: Read cluster nodes and available resources
     R-->>C: ClusterSnapshot
@@ -205,30 +205,30 @@ sequenceDiagram
 
 ---
 
-## Hardware Quotas vs. Live In-Worker Objects (`ResourceRegistry`)
+## Hardware Quotas vs. Live In-Worker Objects (`SharedObjectRegistry`)
 
 - **Cluster hardware quotas** (CPU, GPU, memory, custom accelerators) belong in `ResourceProfile`.
-- **Live runtime objects** (routing tables, device meshes, open buffers) belong in `ResourceRegistry` and are referenced by lightweight `ResourceHandle` IDs rather than serialized into a placement policy.
+- **Live runtime objects** (routing tables, device meshes, open buffers) belong in `SharedObjectRegistry` and are referenced by lightweight `SharedObjectHandle` IDs rather than serialized into a placement policy.
 
 <!-- test:placement-resource-registry -->
 ```python
 from io import BytesIO
 
 from fluxway import (
-    ResourceHandle,
-    ResourceRegistry,
-    bind_resource_registry,
-    get_active_resource_registry,
+    SharedObjectHandle,
+    SharedObjectRegistry,
+    bind_shared_object_registry,
+    get_active_shared_object_registry,
 )
 
-registry = ResourceRegistry()
-handle = ResourceHandle(namespace="buffers", resource_id="batch")
+registry = SharedObjectRegistry()
+handle = SharedObjectHandle(namespace="buffers", resource_id="batch")
 buffer = BytesIO(b"input")
 registry.register(handle.namespace, handle.resource_id, buffer)
 
 try:
-    with bind_resource_registry(registry):
-        active = get_active_resource_registry()
+    with bind_shared_object_registry(registry):
+        active = get_active_shared_object_registry()
         resource = active.resolve(handle.namespace, handle.resource_id)
         assert resource.read() == b"input"
 finally:
@@ -239,6 +239,6 @@ assert buffer.closed
 assert not registry.contains(handle.namespace, handle.resource_id)
 ```
 
-- Exiting `bind_resource_registry(registry)` restores the previous context; integrations unable to use `with` must pair `token = set_active_resource_registry(registry)` with `reset_active_resource_registry(token)`.
+- Exiting `bind_shared_object_registry(registry)` restores the previous context; integrations unable to use `with` must pair `token = set_active_shared_object_registry(registry)` with `reset_active_shared_object_registry(token)`.
 - Duplicate registration, missing handles, or lookups with no active registry raise immediately.
 - `unregister()` and `clear()` remove references without closing underlying objects; owners must close them explicitly, including during [operator shutdown](worker_process_operators.md).

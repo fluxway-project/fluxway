@@ -3,17 +3,23 @@ from typing import Any, cast
 
 import pytest
 
-from fluxway.common.graph.execution_layout import compile_execution_layout
+from fluxway.common.graph.execution_layout import (
+    compile_execution_layout,
+    contiguous_step_cycle_groups,
+    strided_step_cycle_groups,
+)
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.tensor.sharding import P, ShardingSpec
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import ExecutionDispatcher
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
+    ExecutionLayoutResolver,
+)
 
 
 def test_permuted_groups_share_context_routing_and_activity():
     groups = ((7, 0), (5, 2), (1, 6), (3, 4))
     mesh = DeviceMesh(("worker",), (8,))
-    layout = compile_execution_layout(mesh, unit_size=2, groups=groups)
-    dispatcher = ExecutionDispatcher(layout)
+    layout = compile_execution_layout(mesh, groups=groups)
+    dispatcher = ExecutionLayoutResolver(layout)
     source = dispatcher.get_effective_source_layout(
         mesh, ShardingSpec.chunk(P("worker"))
     )
@@ -40,15 +46,12 @@ def test_permuted_groups_share_context_routing_and_activity():
 )
 def test_invalid_group_coverage_is_rejected(groups):
     with pytest.raises(ValueError):
-        compile_execution_layout(
-            DeviceMesh(("worker",), (4,)), unit_size=2, groups=groups
-        )
+        compile_execution_layout(DeviceMesh(("worker",), (4,)), groups=groups)
 
 
 def test_trailing_mesh_coordinates_are_logical():
     layout = compile_execution_layout(
         DeviceMesh(("data", "model"), (4, 2)),
-        unit_size=4,
         groups=((6, 7, 0, 1), (2, 3, 4, 5)),
     )
     assert layout.logical_mesh.shape == (2, 2)
@@ -58,10 +61,18 @@ def test_trailing_mesh_coordinates_are_logical():
 
 def test_standard_execution_uses_the_same_layout_contract():
     layout = compile_execution_layout(DeviceMesh(("worker",), (4,)))
-    dispatcher = ExecutionDispatcher(layout)
+    dispatcher = ExecutionLayoutResolver(layout)
     assert layout.cycle == ((0, 1, 2, 3),)
     for physical in range(4):
         assert dispatcher.should_execute(physical, 4, 19)
         assert dispatcher.get_logical_context(physical, 4, 19).logical_rank == physical
     with pytest.raises(ValueError, match="world size"):
         dispatcher.should_execute(0, 8, 0)
+
+
+def test_step_cycle_group_helpers():
+    assert contiguous_step_cycle_groups(4, 2) == ((0, 1), (2, 3))
+    assert strided_step_cycle_groups(4, 2) == ((0, 2), (1, 3))
+    assert strided_step_cycle_groups(6, 2) == ((0, 3), (1, 4), (2, 5))
+    with pytest.raises(ValueError, match="divisible"):
+        strided_step_cycle_groups(5, 2)

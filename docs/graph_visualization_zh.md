@@ -55,7 +55,7 @@ ArithmeticSPMD = fw.bind_spmd(
     consume={"input_sharding": {"values": replicated}},
     finish={},
 )
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node("source", ArithmeticSPMD)
 builder.add_node("target", ArithmeticSPMD)
 builder.add_func_edge(
@@ -167,7 +167,7 @@ Model Explorer 可能折叠只含一个算子的命名空间；需要显示每�
 | `graph_id`、`graph_generation`、`spmd_id`、`op_id`、`function_id` | 标识编译后的计算图及可调用对象 |
 | `input_signature_id`、`output_signature_id`、`dependency_code` | 标识端口和依赖 |
 | `async_mode`、`async_depth`、`async_commit`、`async_max_staleness` | 描述并发限制 |
-| `state_access`、`state_resources` | 描述状态串行化规则 |
+| `state_access`、`state_lock_domains` | 描述状态串行化规则 |
 | `schedule_kind`、`schedule_base_priority`、`schedule_phase`、`schedule_lane` | 描述调度选择 |
 | `schedule_phase_order`、`schedule_phase_dependencies`、`schedule_phase_priorities` | 描述阶段关系 |
 | `schedule_lane_order`、`schedule_lane_priorities` | 描述通道顺序和优先级 |

@@ -25,7 +25,7 @@ from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 from fluxway.spmd_runtime.worker.operator_manager import OperatorManager
 from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.rpc import TransportFrameEnvelope
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_EXPECTED_COUNT,
     ENTRY_ROUTE_CODE,
     FRAME_FLAGS,
@@ -87,7 +87,7 @@ def _compiled_ordering_plan() -> tuple[CompiledSendPlan, CompiledDependency]:
                 effective_rank=1,
             ),
         ),
-        sender_spmd_code=4,
+        sender_spmd_index=4,
         interleave_unit_size=None,
     )
     return send_plan, dependency
@@ -163,7 +163,7 @@ async def test_ordering_arrivals_participate_in_the_existing_step_barrier():
 
 
 def test_operator_manager_compiles_ordering_route_from_compiled_graph():
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("pipeline", _OrderingSPMD)
     builder.add_func_edge("pipeline", "before", "pipeline", "after", local_only=True)
     graph = builder.build("ordering-manager")
@@ -212,7 +212,7 @@ async def test_worker_receives_ordering_frames_through_existing_batch_rpc_abi():
     def frame(sender_rank: int) -> TransportFrameEnvelope:
         builder = TransportFrameBuilder(
             step=7,
-            sender_spmd_code=4,
+            sender_spmd_index=4,
             sender_rank=sender_rank,
             sender_world_size=3,
             flags=FrameFlag.ORDERING_COMPLETION,

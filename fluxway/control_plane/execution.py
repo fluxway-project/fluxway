@@ -17,8 +17,8 @@ from fluxway.placement import (
     PlacementRecipe,
     PlacementRuntimeConfig,
 )
-from fluxway.common.runtime.async_utils import consume_task_exception
-from fluxway.control_plane.controller import ControllerActor
+from fluxway.common.runtime.periodic_loop import consume_task_exception
+from fluxway.control_plane.controller import ControlPlaneController
 
 if TYPE_CHECKING:
     from fluxway.monitoring.config import MonitorConfig
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
         ClusterHealthSnapshot,
         LifecycleEventRecord,
         RayClusterStateSnapshot,
-        SpmdTelemetryDetail,
+        SPMDTelemetryDetail,
     )
     from fluxway.profiler.analysis import ParsedTrace, TraceAnalysisReport
     from fluxway.profiler.config import ProfilerConfig
@@ -115,7 +115,7 @@ class GraphExecution:
         spmd_id: str | None = None,
         *,
         include_workers: bool = False,
-    ) -> dict[str, SpmdTelemetryDetail] | SpmdTelemetryDetail:
+    ) -> dict[str, SPMDTelemetryDetail] | SPMDTelemetryDetail:
         """Query SPMD telemetry, optionally including per-rank WorkerTelemetryDigest."""
         return await self._controller.get_spmd_telemetry.remote(
             spmd_id, include_workers=include_workers
@@ -162,7 +162,7 @@ class GraphExecution:
         )
 
     async def start_profiler_recording(self, *, clear_buffer: bool = False) -> int:
-        """Enable profiler recording across controller, drivers, and workers."""
+        """Enable profiler recording across controller, coordinators, and workers."""
         return int(
             await self._controller.set_profiler_recording.remote(
                 True, clear_buffer=clear_buffer
@@ -170,7 +170,7 @@ class GraphExecution:
         )
 
     async def stop_profiler_recording(self) -> int:
-        """Pause profiler recording across controller, drivers, and workers."""
+        """Pause profiler recording across controller, coordinators, and workers."""
         return int(
             await self._controller.set_profiler_recording.remote(
                 False, clear_buffer=False
@@ -340,7 +340,7 @@ async def start(
         )
 
     controller = (
-        cast(Any, ControllerActor)
+        cast(Any, ControlPlaneController)
         .options(runtime_env=runtime_env)
         .remote(
             graph=graph,

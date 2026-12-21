@@ -103,7 +103,7 @@ enqueues concurrently. A target batch is a physical carrier, not a separate
 ordering unit. Calling `CoherenceSequencer.commit_payload()` once per target
 would introduce an extra ordering boundary.
 
-`_ChildDeliveryReceipts` owns all terminal directory receipt transitions. One
+`_ChildDeliveryAcks` owns all terminal directory receipt transitions. One
 failed enqueue cancels unfinished siblings and completes the registered receipts
 as failed in reverse order; the original exception propagates. No target retry
 or timeout substitutes for successful acceptance.
@@ -150,7 +150,7 @@ A carrier returns `ReceiverIngressCompletion` only after receiver ingress and
 release of its producer-side retention are proven. For CPU/Ray, awaiting the
 receiver's frame admission and mailbox deposit supplies that carrier completion.
 The publication runtime validates its type and both proof flags, then records
-`ReceiverAcceptanceReceipt` values using the declared batch identities:
+`ReceiverAcceptanceAck` values using the declared batch identities:
 
 ```text
 (publication_id, instance, child_slot, context_index, target_rank, batch_seq)
@@ -168,7 +168,7 @@ import numpy as np
 from fluxway.common.coherence import CoherenceInstance, CoherenceSubject
 from fluxway.common.coherence.payload_lifetime import (
     PayloadLifetime,
-    ReceiverAcceptanceReceipt,
+    ReceiverAcceptanceAck,
     ReferencePayloadRecycler,
     payload_handle,
 )
@@ -184,7 +184,7 @@ lifetime = PayloadLifetime(
 lifetime.retain_local_lease()
 for child_slot in (0, 1):
     lifetime.accept(
-        ReceiverAcceptanceReceipt(
+        ReceiverAcceptanceAck(
             publication_id=1,
             instance=instance,
             child_slot=child_slot,
@@ -217,7 +217,7 @@ The worker runtime maintains an explicit `OperatorMailbox` abstraction for each 
    - Upon completion of the operator step, slots are reclaimed immediately via `clear_step_sync()` or `clear_step()`.
 2. **Delegated Worker Mailbox (`DelegatedWorkerMailbox`)**:
    - For inter-rank, inter-process, or remote transports, requests are delegated to the shared `WorkerMailbox`.
-   - Coordinates global `StepBarrier` barriers and dependency condition adjudication (`CompiledDependencyCondition`).
+   - Coordinates global `OperatorInputBarrier` barriers and dependency condition adjudication (`CompiledDependencyCondition`).
 
 ```mermaid
 flowchart TD
@@ -237,8 +237,8 @@ flowchart TD
 
     subgraph Distributed["Distributed Delegated Path"]
         DistPath --> IngressQueue["Async ingress queue & frame admission"]
-        IngressQueue --> StepBarrier["StepBarrier synchronization & dependency checks"]
-        StepBarrier --> DistAssemble["Assemble inputs & dispatch execution"]
+        IngressQueue --> OperatorInputBarrier["OperatorInputBarrier synchronization & dependency checks"]
+        OperatorInputBarrier --> DistAssemble["Assemble inputs & dispatch execution"]
     end
 ```
 
@@ -355,7 +355,7 @@ An invalidated tensor cannot be read or exported.
 Same-process aliasing, same-node Ray delivery and cross-node transport require
 separate measurements. Reader/Input node affinity does not by itself guarantee
 shared-memory transfer. Below `data_plane_ray_object_store_threshold_bytes` (or
-when set to `0`), `RayActorDataPlane` passes payloads inline in Ray actor RPCs,
+when set to `0`), `RayPlasmaDataPlane` passes payloads inline in Ray actor RPCs,
 which may use private memory even for readonly NumPy arrays; payloads at or
 above the threshold use the Ray Plasma Object Store path described below.
 Aliasing the received array during assembly does not prove copy-free delivery.
@@ -426,13 +426,13 @@ failure channel. Input release and payload retirement remain tracked
 asynchronous operations; scheduling them does not prove they have finished.
 See [coherence protocol](coherence_protocol.md) and [architecture](ARCHITECTURE.md).
 
-## `RayActorDataPlane` Plasma Object Store path for large tensors
+## `RayPlasmaDataPlane` Plasma Object Store path for large tensors
 
 When Ray is initialized and a sender SPMD's
 `data_plane_ray_object_store_threshold_bytes` (configurable via `@spmd`,
-`@spmd_source`, `bind_spmd`, `Builder.add_node`, `Builder.add_reader`, or
-`RayActorDataPlane(..., object_store_threshold_bytes=...)`; default `1 MiB` /
-`1_048_576` bytes on `SPMDConfig`) is positive, `RayActorDataPlane` spills
+`@spmd_source`, `bind_spmd`, `GraphBuilder.add_node`, `GraphBuilder.add_reader`, or
+`RayPlasmaDataPlane(..., object_store_threshold_bytes=...)`; default `1 MiB` /
+`1_048_576` bytes on `SPMDConfig`) is positive, `RayPlasmaDataPlane` spills
 arrays whose host byte size meets or exceeds the threshold into the Ray Plasma
 Object Store via `RayObjectRefSegment`. Set the threshold to `0` to disable this
 path.
@@ -450,7 +450,7 @@ path.
 - **Device selection** keeps CPU inputs on the host during transport planning
   even when a worker computes on CUDA across `HybridBackend`, `TorchBackend`,
   and `JaxBackend` (`host_scope()`) for all host-capable carriers
-  (`RayActorDataPlane`, `LocalWorkerDataPlane`, `RayRdtDataPlane` with non-`CUDA_IPC`
+  (`RayPlasmaDataPlane`, `LocalWorkerDataPlane`, `RayRdtDataPlane` with non-`CUDA_IPC`
   backends such as `NIXL`, and `AxonDataPlane` targeting CPU peers). `AxonDataPlane`
   targeting CUDA peers and `RayRdtDataPlane` using `CUDA_IPC` retain device staging.
   When Ray RDT NIXL writes a `numpy` host payload directly into a pre-reserved CUDA
@@ -501,12 +501,12 @@ When sending CUDA `torch.Tensor` payloads over `AxonDataPlane`:
 
 `fluxway.rpc` separates transport interfaces, shared helpers, carrier plugins, and
 control-plane wiring so new backends can be added without modifying the controller,
-drivers, or batching executor:
+coordinators, or batching executor:
 
 ```mermaid
 flowchart TD
     L3["Control-plane two-phase endpoint exchange<br/>export_data_plane_endpoints -> PeerEndpointDescriptor -> register_endpoint_topology"]
-    L0["Transport Interfaces (fluxway/rpc/contracts.py)<br/>TransportConfig, PeerEndpointDescriptor, DataPlaneCallable,<br/>DataPlaneServerEndpoint, DataPlaneTransportPlugin, TargetPlacementProvider"]
+    L0["Transport Interfaces (fluxway/rpc/contracts.py)<br/>TransportConfig, PeerEndpointDescriptor, DataPlaneSender,<br/>DataPlaneServerEndpoint, DataPlaneTransportPlugin, TargetBufferReservationProvider"]
     L1["Shared Primitives & Registry (fluxway/rpc/primitives.py, registry.py)<br/>DeviceFenceProvider, await_future_pinned, DataPlaneRegistry (lazy plugins)"]
     L2["Built-in Transport Plugins (fluxway/rpc/transports/)<br/>local.py | axon/ (config, codec, runtime, memory_policy, peer_handle, endpoint, dataplane)<br/>ray/ (resolver, base, plasma, lazy rdt/: config, codec, dataplane, bridge)"]
 
@@ -517,7 +517,7 @@ flowchart TD
 ```
 
 - **Two-phase endpoint exchange and worker-local connection**: During topology
-  registration, the controller invokes `export_data_plane_endpoints` on each driver
+  registration, the controller invokes `export_data_plane_endpoints` on each coordinator
   (calling `SPMDWorker.export_data_plane_endpoint` to collect serializable
   `PeerEndpointDescriptor` records), then delivers peer descriptors through
   `register_endpoint_topology` so each sender worker connects peer links locally via
@@ -528,21 +528,20 @@ flowchart TD
 - **Standalone `AxonDataPlane` primary path (`fluxway/rpc/transports/axon/`)**:
   Decomposed into cohesive modules (`config.py`, `codec.py`, `memory_policy.py`,
   `runtime.py`, `peer_handle.py`, `endpoint.py`, `dataplane.py`). `config.py` owns
-  `AxonTransportConfig`, `AxonCompletionMode`, and `RetentionStrategy`; `codec.py`
+  `AxonTransportConfig`, `AxonCompletionMode`, and `AxonBulkRetentionStrategy`; `codec.py`
   owns both the heterogeneous host-inline/bulk slot-map batch packer and zero-pickle
   Cista flat-vector wire serialization. `AxonServerEndpoint` offloads
   blocking runtime/CUDA bootstrap off the event loop, deduplicates concurrent
-  UCX peer handshakes per `peer_name` (eliminating global lock serialization),
+  UCX peer handshakes per `peer_name`,
   and registers `FLUXWAY_AXON_TRANSPORT_FRAMES_FN_ID` and
   `FLUXWAY_AXON_CONTROL_FN_ID`. `AxonNativePeerHandle` drives `invoke_raw`
   using zero-pickle Cista `RpcRequestHeader` tables paired with a homogeneous
   `UcxBufferVec`, always stripping local `producer_events` before wire send.
   `AxonDataPlane` declares `clock_mode="axon"` and resolves its HLC bridge via
-  `fluxway.profiler.clock.resolve_clock_bridge` (zero upward import from
-  transport to profiler). On the receiver, `AxonDirectPlacementMemoryPolicy`
+  `fluxway.profiler.clock.resolve_clock_bridge`. On the receiver, `AxonDirectBufferMemoryPolicy`
   enables RNDV direct placement via `WorkerTransportContext.placement_provider`
-  with strict shape/dtype validation and transactional batch reservation rollback
-  (no silent fallback), and `SPMDWorker._shutdown()` stops `AxonRuntime` only
+  with strict shape/dtype validation and transactional batch reservation rollback,
+  and `SPMDWorker._shutdown()` stops `AxonRuntime` only
   after draining tasks, `CudaStreamLeaseReleaser`, and tensor invalidation.
 - **Unified external segment resolution (`fluxway/rpc/transports/ray/resolver.py`)**:
   `AxonServerEndpoint` and `LocalWorkerDataPlane` deliver envelopes straight to
@@ -561,7 +560,7 @@ flowchart TD
   `codec.py`, `dataplane.py`, and `bridge.py`, registered lazily through
   `DataPlaneRegistry.register_lazy_plugin` so unused jobs pay zero RDT import or
   runtime overhead. `RayRdtDataPlane` shares `RayRpcDataPlane`
-  (`fluxway/rpc/transports/ray/base.py`) with `RayActorDataPlane`, packs all
+  (`fluxway/rpc/transports/ray/base.py`) with `RayPlasmaDataPlane`, packs all
   qualifying tensors in a coalesced frame batch into one
   `ray.put(..., _tensor_transport=...)` referenced by `RayRdtSegmentSlice`,
   requires one-sided backends (such as `nixl` or `cuda_ipc`), fails fast on
@@ -570,11 +569,24 @@ flowchart TD
   connection. NIXL initializes its Ray transport agent, and CUDA IPC requires
   a Ray-assigned CUDA device. Unavailable backends fail topology registration.
   Select `transport_type="ray"` to use Ray Actor RPC with the Plasma object
-  store. For NIXL, the RDT plugin supports
+  store. `RayRdtConfig.min_bytes` applies per host segment of known size;
+  GPU tensors always use RDT. Fetch mutual exclusion is governed per backend by
+  `RdtBackendCapabilities.fetch_executor` (`fluxway/rpc/transports/ray/rdt/config.py`):
+  `NIXL` binds a process-wide `ExclusiveThreadExecutor` (`NIXL_FETCH_EXECUTOR`,
+  backed by a dedicated single worker thread so fan-in never starves the event loop's
+  default thread pool) shared by `UnifiedExternalSegmentResolver` and
+  `RdtIngressAdapter` to serialize target binding and batched `ray.get` on the
+  shared NIXL agent, while stateless backends (`CUDA_IPC` and thread-safe custom
+  backends) remain fully parallel; zero-copy decoding and native Plasma awaits
+  always run outside the exclusive executor (note that this guards concurrent receives;
+  Ray's internal `ray.put` and `_ray_system` release paths remain outside the receive
+  executor to avoid head-of-line blocking).
+  For NIXL, the RDT plugin supports
   `set_target_for_ref` direct placement with strong pinning governed by the
   `RdtBackendCapabilities` registry in `fluxway/rpc/transports/ray/rdt/config.py`
   (exposing stream-binding and memory-pool hooks offloaded off the event loop, with
-  automatic `TargetPlacementProvider.release_reservations` rollback on receive failure),
+  automatic `TargetBufferReservationProvider.release_reservations` rollback on receive failure
+  or cancellation),
   and confirms producer release via `ProducerRetentionGuard` on a dedicated bounded
   executor whenever the RPC has already been submitted (preserving RDMA memory safety
   even on post-submit cancellation without masking the caller's exception).

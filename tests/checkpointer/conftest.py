@@ -2,13 +2,13 @@ import asyncio
 
 import pytest_asyncio
 
-from fluxway.common.runtime.io_lane import IOLane
+from fluxway.common.runtime.async_io_loop import AsyncIOThreadLoop
 from fluxway.control_plane.checkpointer.checkpoint import FluxwayCheckpointer
 
 
 @pytest_asyncio.fixture
 async def io_lane():
-    lane = IOLane("test-checkpoint-repository", capacity=1)
+    lane = AsyncIOThreadLoop("test-checkpoint-repository", capacity=1)
     try:
         yield lane
     finally:

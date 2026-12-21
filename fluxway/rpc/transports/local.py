@@ -8,7 +8,7 @@ from typing import Any
 
 from fluxway.common.runtime.transport import validate_non_negative_int
 from fluxway.rpc.contracts import (
-    DataPlaneCallable,
+    DataPlaneSender,
     DataPlaneServerEndpoint,
     DataPlaneTransportPlugin,
     PeerEndpointDescriptor,
@@ -55,7 +55,7 @@ class LocalWorkerServerEndpoint(DataPlaneServerEndpoint):
         return None
 
 
-class LocalWorkerDataPlane(DataPlaneCallable):
+class LocalWorkerDataPlane(DataPlaneSender):
     preserve_host_payloads = True
 
     __slots__ = (
@@ -69,7 +69,7 @@ class LocalWorkerDataPlane(DataPlaneCallable):
     def from_config(
         cls,
         handle: Any,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         *,
         object_store_threshold_bytes: int | None = None,
         transport_config: TransportConfig | None = None,
@@ -82,12 +82,12 @@ class LocalWorkerDataPlane(DataPlaneCallable):
                 f"LocalWorkerDataPlane.from_config requires LocalTransportConfig, "
                 f"got {type(transport_config).__name__}."
             )
-        return cls(handle, sender_spmd_code=sender_spmd_code)
+        return cls(handle, sender_spmd_index=sender_spmd_index)
 
-    def __init__(self, handle: Any, sender_spmd_code: int):
+    def __init__(self, handle: Any, sender_spmd_index: int):
         self._handle = handle
         self._sender_spmd_code = validate_non_negative_int(
-            sender_spmd_code, field_name="sender_spmd_code"
+            sender_spmd_index, field_name="sender_spmd_index"
         )
         if getattr(handle, "receive_transport_frames", None) is None:
             raise TypeError(
@@ -164,13 +164,13 @@ class LocalTransportPlugin(DataPlaneTransportPlugin):
         local_endpoint: DataPlaneServerEndpoint | None,
         peer: PeerEndpointDescriptor,
         *,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         config: TransportConfig,
     ) -> LocalWorkerDataPlane:
         del local_endpoint, config
         return LocalWorkerDataPlane(
             peer.control_handle,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
         )
 
 

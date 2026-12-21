@@ -7,7 +7,7 @@ Two modes:
                        also fires if total is not a multiple of n.
 
 Used by both the transport layer (TransportReceiver) and the SPMD mailbox
-(StepBarrier) so that the "count arrivals, then fire" logic is implemented
+(OperatorInputBarrier) so that the "count arrivals, then fire" logic is implemented
 exactly once.
 """
 

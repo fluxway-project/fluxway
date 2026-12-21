@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     PayloadRole,
     TensorEntryKind,
     TransportFrameBuilder,
@@ -33,7 +33,7 @@ async def deposit_tensor_frame(
 ) -> int:
     builder = TransportFrameBuilder(
         step=step,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=sender_rank,
         sender_world_size=sender_world_size,
     )

@@ -8,13 +8,11 @@ from fluxway.profiler.diagnostics import HeartbeatProfilerObserver
 from fluxway.profiler.record import ProfilerSnapshot, RecordingChange, TraceArena
 from fluxway.profiler.recorder import TraceRecorder
 from fluxway.profiler.wrappers import (
-    TracingDataPlaneBackendExecutor,
-    TracingDataPlaneCallable,
+    TracingDataPlaneExecutor,
+    TracingDataPlaneSender,
     TracingLocalStepPlanExecutor,
     TracingUserCallableExecutor,
-    TracingWorkerMailbox,
 )
-from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
 
 
 class ProfilerRuntimeFactory:
@@ -84,7 +82,7 @@ class ProfilerRuntimeFactory:
     def data_plane_backend_executor(self, executor: Any) -> Any:
         if self._recorder is None:
             return executor
-        return TracingDataPlaneBackendExecutor(executor, self._recorder)
+        return TracingDataPlaneExecutor(executor, self._recorder)
 
     def local_step_plan_executor(self, executor: Any) -> Any:
         if self._recorder is None:
@@ -95,11 +93,6 @@ class ProfilerRuntimeFactory:
         if self._recorder is None:
             return executor
         return TracingUserCallableExecutor(executor, self._recorder)
-
-    def create_worker_mailbox(self, **kwargs: Any) -> WorkerMailbox:
-        if self._recorder is None:
-            return WorkerMailbox(**kwargs)
-        return TracingWorkerMailbox(self._recorder, **kwargs)
 
     def heartbeat_observer(self) -> HeartbeatProfilerObserver | None:
         if self._recorder is None:
@@ -120,7 +113,7 @@ class ProfilerRuntimeFactory:
         if self._recorder is None:
             return handlers
         return {
-            rank: TracingDataPlaneCallable(
+            rank: TracingDataPlaneSender(
                 handler,
                 self._recorder,
                 remote_spmd_id=spmd_id,

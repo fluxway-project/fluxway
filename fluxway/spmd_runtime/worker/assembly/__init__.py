@@ -16,7 +16,7 @@ from fluxway.spmd_runtime.worker.assembly.buffer_domain import (
 from fluxway.spmd_runtime.worker.assembly.coordinator import (
     FrameIngestOutcome,
     MailboxPlacementHook,
-    TargetPlacementCoordinator,
+    TargetBufferAssembler,
 )
 from fluxway.spmd_runtime.worker.assembly.shard_ops import (
     AssemblyMetadataConsensus,
@@ -32,7 +32,7 @@ from fluxway.spmd_runtime.worker.assembly.shard_ops import (
     merge_nested_splits,
     normalize_and_cat_shards,
     normalize_global_shape,
-    routing_entity_count,
+    shard_routing_entity_count,
     slice_leading_valid,
     unwrap_payload,
     validate_assembly_metadata,
@@ -41,7 +41,7 @@ from fluxway.spmd_runtime.worker.assembly.shard_ops import (
 from fluxway.spmd_runtime.worker.assembly.sinks import (
     ContiguousSliceSink,
     IndexedScatterSink,
-    PlacementSink,
+    TargetBufferSink,
 )
 from fluxway.spmd_runtime.worker.assembly.strategies import (
     AssemblyRouteResolver,
@@ -63,8 +63,8 @@ __all__ = [
     "FrameIngestOutcome",
     "IndexedScatterSink",
     "MailboxPlacementHook",
-    "PlacementSink",
-    "TargetPlacementCoordinator",
+    "TargetBufferSink",
+    "TargetBufferAssembler",
     "TransportShardBase",
     "allocate_mutable_buffer",
     "as_torch_view_zero_copy",
@@ -93,7 +93,7 @@ __all__ = [
     "normalize_backend_family",
     "normalize_device_str",
     "normalize_global_shape",
-    "routing_entity_count",
+    "shard_routing_entity_count",
     "slice_leading_valid",
     "unwrap_payload",
     "validate_assembly_metadata",

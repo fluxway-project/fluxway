@@ -18,7 +18,7 @@ from fluxway.common.ingestion import (
 from fluxway.common.types import CheckpointCommitPermit, CheckpointCut
 from fluxway.common.types.configs import SourceControlConfig
 from fluxway.control_plane.controller import (
-    ControllerActor,
+    ControlPlaneController,
     _ensure_source_scan_binding,
 )
 from fluxway.control_plane.ingestion import (
@@ -134,7 +134,9 @@ def test_runtime_scan_budget_is_derived_from_one_config_owner() -> None:
 async def test_controller_first_activation_uses_scan_result_capabilities(
     restore_position,
 ) -> None:
-    modified_controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
+    modified_controller = cast(
+        Any, ControlPlaneController
+    ).__ray_metadata__.modified_class
     topology = ReaderTopologyDescriptor(
         2, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 2),)),)
     )
@@ -255,7 +257,7 @@ async def test_controller_first_activation_uses_scan_result_capabilities(
         _require_ingestion_planner=lambda: planner,
         _require_source_control=lambda: runtime,
         _source_window_activation_lock=asyncio.Lock(),
-        dispatch_driver_component=dispatch,
+        dispatch_coordinator_component=dispatch,
     )
     try:
         await modified_controller.activate_source_scan_layout_from_descriptor(
@@ -273,7 +275,9 @@ async def test_controller_first_activation_uses_scan_result_capabilities(
 
 @pytest.mark.asyncio
 async def test_controller_reuses_binding_identity_across_activation(monkeypatch):
-    modified_controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
+    modified_controller = cast(
+        Any, ControlPlaneController
+    ).__ray_metadata__.modified_class
     topology = ReaderTopologyDescriptor(
         1, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 1),)),)
     )
@@ -339,7 +343,7 @@ async def test_controller_reuses_binding_identity_across_activation(monkeypatch)
         _require_ingestion_planner=lambda: planner,
         _require_source_control=lambda: runtime,
         _source_window_activation_lock=asyncio.Lock(),
-        dispatch_driver_component=dispatch,
+        dispatch_coordinator_component=dispatch,
     )
     try:
         await modified_controller.activate_source_scan_layout_from_descriptor(
@@ -355,7 +359,9 @@ async def test_controller_reuses_binding_identity_across_activation(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_controller_retries_empty_initial_source_without_fabricating_cursor():
-    modified_controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
+    modified_controller = cast(
+        Any, ControlPlaneController
+    ).__ray_metadata__.modified_class
     topology = ReaderTopologyDescriptor(
         1, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 1),)),)
     )
@@ -425,7 +431,7 @@ async def test_controller_retries_empty_initial_source_without_fabricating_curso
         _require_ingestion_planner=lambda: planner,
         _require_source_control=lambda: runtime,
         _source_window_activation_lock=asyncio.Lock(),
-        dispatch_driver_component=dispatch,
+        dispatch_coordinator_component=dispatch,
     )
     try:
         await modified_controller.activate_source_scan_layout_from_descriptor(

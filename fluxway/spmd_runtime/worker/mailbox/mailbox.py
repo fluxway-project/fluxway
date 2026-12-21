@@ -2,10 +2,10 @@
 Mailbox module for dual-stream convergence.
 
 Data plane: tensor shards from upstream workers, indexed by (op_type, name, step).
-Control plane: state scalars from Driver.
+Control plane: state scalars from Coordinator.
 
 Completion tracking is event-driven, not polled:
-  - Each (op_type, step) has a StepBarrier composed of ArrivalBarriers.
+  - Each (op_type, step) has a OperatorInputBarrier composed of ArrivalBarriers.
   - When all expected shards and states arrive, the barrier fires automatically.
   - Worker registers an on_ready callback.
 
@@ -25,7 +25,7 @@ from fluxway.common.tensor.index_descriptor import ExplicitIndex
 from fluxway.common.tensor.ragged import ragged_level_count
 from fluxway.common.runtime import ArrivalBarrier
 from fluxway.spmd_runtime.worker.receipt import ReceiptSource
-from fluxway.common.graph.policy import BarrierConfig
+from fluxway.common.graph.policy import InputBarrierConfig
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.spmd_runtime.worker.shard_primitives import (
     TransportShardBase,
@@ -33,7 +33,7 @@ from fluxway.spmd_runtime.worker.shard_primitives import (
     slice_leading_valid,
     unwrap_payload,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     DependencyDecision,
     DependencyDecisionMismatchError,
     ENTRY_AUX,
@@ -223,11 +223,11 @@ class TransportShardView(TransportShardBase):
 
 
 # ---------------------------------------------------------------------------
-# StepBarrier — one per (op_type, step)
+# OperatorInputBarrier — one per (op_type, step)
 # ---------------------------------------------------------------------------
 
 
-class StepBarrier:
+class OperatorInputBarrier:
     """
     Fires when all declared tensor names have received their expected shard
     counts AND all declared state names have been received.
@@ -303,7 +303,7 @@ class StepBarrier:
         )
         if set(dependency_codes) != set(expected_transfers):
             raise ValueError(
-                f"StepBarrier {op_name}:{step} transfer dependency keys must "
+                f"OperatorInputBarrier {op_name}:{step} transfer dependency keys must "
                 "exactly match expected transfer codes."
             )
         grouped: dict[int, list[int]] = {}
@@ -325,7 +325,7 @@ class StepBarrier:
         )
         if overlapping_dependencies:
             raise ValueError(
-                f"StepBarrier {op_name}:{step} dependencies cannot be both tensor "
+                f"OperatorInputBarrier {op_name}:{step} dependencies cannot be both tensor "
                 f"and ordering dependencies: {sorted(overlapping_dependencies)}."
             )
         self._dependency_decision_barriers: dict[int, _DependencyDecisionBarrier] = {
@@ -372,14 +372,14 @@ class StepBarrier:
             if logger.isEnabledFor(logging.DEBUG):
                 step_to_log = current_step if current_step is not None else self._step
                 logger.debug(
-                    f"[StepBarrier {self._op_name}:{step_to_log}] TRANSFER ARRIVED: "
+                    f"[OperatorInputBarrier {self._op_name}:{step_to_log}] TRANSFER ARRIVED: "
                     f"transfer_code={transfer_code}, count={barrier.count}/{barrier.target}, "
                     f"fired={fired}"
                 )
             return self._check(current_step=current_step)
         else:
             logger.warning(
-                f"[StepBarrier] UNEXPECTED TRANSFER: transfer_code={transfer_code}, "
+                f"[OperatorInputBarrier] UNEXPECTED TRANSFER: transfer_code={transfer_code}, "
                 f"expected={list(self._transfer_barriers)}"
             )
         return False
@@ -392,12 +392,12 @@ class StepBarrier:
             if logger.isEnabledFor(logging.DEBUG):
                 step_to_log = current_step if current_step is not None else self._step
                 logger.debug(
-                    f"[StepBarrier {self._op_name}:{step_to_log}] STATE ARRIVED: name={name}, count={barrier.count}/{barrier.target}, fired={fired}"
+                    f"[OperatorInputBarrier {self._op_name}:{step_to_log}] STATE ARRIVED: name={name}, count={barrier.count}/{barrier.target}, fired={fired}"
                 )
             return self._check(current_step=current_step)
         else:
             logger.warning(
-                f"[StepBarrier {self._op_name}:{self._step}] UNEXPECTED STATE: name={name}, expected={list(self._control_arg_barriers.keys())}"
+                f"[OperatorInputBarrier {self._op_name}:{self._step}] UNEXPECTED STATE: name={name}, expected={list(self._control_arg_barriers.keys())}"
             )
         return False
 
@@ -407,7 +407,7 @@ class StepBarrier:
         barrier = self._ordering_barriers.get(dependency_code)
         if barrier is None:
             raise ValueError(
-                f"[StepBarrier {self._op_name}:{self._step}] Unexpected ordering "
+                f"[OperatorInputBarrier {self._op_name}:{self._step}] Unexpected ordering "
                 f"dependency code={dependency_code}; "
                 f"expected={list(self._ordering_barriers)}."
             )
@@ -418,7 +418,7 @@ class StepBarrier:
         barrier = self._ordering_barriers.get(dependency_code)
         if barrier is None:
             raise ValueError(
-                f"[StepBarrier {self._op_name}:{self._step}] Unexpected ordering "
+                f"[OperatorInputBarrier {self._op_name}:{self._step}] Unexpected ordering "
                 f"dependency code={dependency_code}."
             )
         return barrier.target
@@ -432,7 +432,7 @@ class StepBarrier:
     ) -> bool:
         if dependency_code not in self._dependency_codes:
             raise ValueError(
-                f"[StepBarrier {self._op_name}:{self._step}] Unexpected dependency "
+                f"[OperatorInputBarrier {self._op_name}:{self._step}] Unexpected dependency "
                 "decision "
                 f"dependency code={dependency_code}."
             )
@@ -440,7 +440,7 @@ class StepBarrier:
         if barrier is None:
             if decision is not DependencyDecision.SKIP:
                 raise ValueError(
-                    f"[StepBarrier {self._op_name}:{self._step}] Unconditional "
+                    f"[OperatorInputBarrier {self._op_name}:{self._step}] Unconditional "
                     f"dependency code={dependency_code} can only receive propagated "
                     "SKIP decision."
                 )
@@ -448,7 +448,7 @@ class StepBarrier:
             self._dependency_decision_barriers[dependency_code] = barrier
         if barrier.expected_count != expected_count:
             raise ValueError(
-                f"[StepBarrier {self._op_name}:{self._step}] Dependency decision expected "
+                f"[OperatorInputBarrier {self._op_name}:{self._step}] Dependency decision expected "
                 f"count mismatch for dependency_code={dependency_code}: "
                 f"frame={expected_count} declared={barrier.expected_count}."
             )
@@ -469,7 +469,7 @@ class StepBarrier:
         barrier = self._transfer_barriers.get(transfer_code)
         if barrier is None:
             raise ValueError(
-                f"[StepBarrier {self._op_name}:{self._step}] Unexpected "
+                f"[OperatorInputBarrier {self._op_name}:{self._step}] Unexpected "
                 f"transfer_code={transfer_code}; "
                 f"expected={list(self._transfer_barriers)}."
             )
@@ -590,7 +590,9 @@ class StepBarrier:
         if dependencies_ok and states_ok:
             if logger.isEnabledFor(logging.DEBUG):
                 step_to_log = current_step if current_step is not None else self._step
-                logger.debug(f"[StepBarrier {self._op_name}:{step_to_log}] FIRED.")
+                logger.debug(
+                    f"[OperatorInputBarrier {self._op_name}:{step_to_log}] FIRED."
+                )
             self._last_completion_skipped = skipped
             if self._periodic:
                 self._combined.set()
@@ -615,7 +617,7 @@ class StepBarrier:
                 if not arrival_is_done(b)
             ]
             logger.debug(
-                f"[StepBarrier {self._op_name}:{step_to_log}] NOT READY: "
+                f"[OperatorInputBarrier {self._op_name}:{step_to_log}] NOT READY: "
                 f"waiting_transfers={waiting_transfers}, waiting_states={waiting_states}"
             )
         return False
@@ -713,7 +715,7 @@ class WorkerMailbox:
         {op_type → {name → {step → {rank → (data, meta)}}}}
 
     Completion tracking:
-        One StepBarrier per (op_type, step), registered via declare_step().
+        One OperatorInputBarrier per (op_type, step), registered via declare_step().
         When a step becomes ready, the on_ready callback registered via
         set_ready_callback() is called immediately — no external polling.
 
@@ -723,8 +725,8 @@ class WorkerMailbox:
         self._states: dict[str, dict[int, MailboxStepState]] = {}
         self.receipt_sources: dict[int, ReceiptSource] = {}
 
-        # Completion barriers: {op_name: {step: StepBarrier}}
-        self._barriers: dict[str, dict[int, StepBarrier]] = {}
+        # Completion barriers: {op_name: {step: OperatorInputBarrier}}
+        self._barriers: dict[str, dict[int, OperatorInputBarrier]] = {}
 
         # Called with (op_name, step) when a step barrier fires
         self._on_ready: Callable[[str, int], None] | None = None
@@ -732,7 +734,7 @@ class WorkerMailbox:
         # Periodic mode state: {op_name: current_virtual_step}
         self._periodic_steps: dict[str, int] = {}
         # Mapping from periodic op to its perpetual barrier
-        self._periodic_barriers: dict[str, StepBarrier] = {}
+        self._periodic_barriers: dict[str, OperatorInputBarrier] = {}
         self._periodic_skipped_steps: dict[str, set[int]] = {}
 
         # Expected counts for satisfying staleness: {op_name: {transfer_code: expected_count}}
@@ -785,7 +787,9 @@ class WorkerMailbox:
         """
         self._on_ready = callback
 
-    def _step_completed(self, op_name: str, step: int, barrier: StepBarrier) -> None:
+    def _step_completed(
+        self, op_name: str, step: int, barrier: OperatorInputBarrier
+    ) -> None:
         if op_name in self._periodic_barriers:
             if barrier.last_completion_skipped:
                 self._periodic_skipped_steps.setdefault(op_name, set()).add(step)
@@ -799,7 +803,7 @@ class WorkerMailbox:
         step: int,
         expected_transfers: dict[int, int],
         expected_states: list[str],
-        barrier_config: BarrierConfig | None = None,
+        barrier_config: InputBarrierConfig | None = None,
         expected_orderings: dict[int, int] | None = None,
         transfer_dependencies: dict[int, int] | None = None,
         expected_dependency_decisions: dict[int, int] | None = None,
@@ -818,10 +822,12 @@ class WorkerMailbox:
             expected_states: list of required state names
             barrier_config: Configuration for the step barrier
         """
-        from fluxway.common.graph.policy import BarrierType
+        from fluxway.common.graph.policy import InputBarrierType
 
         is_periodic = (
-            barrier_config.type == BarrierType.PERIODIC if barrier_config else False
+            barrier_config.type == InputBarrierType.PERIODIC
+            if barrier_config
+            else False
         )
 
         ordering_counts = {} if expected_orderings is None else expected_orderings
@@ -839,14 +845,14 @@ class WorkerMailbox:
 
         if is_periodic:
             if op_name not in self._periodic_barriers:
-                from fluxway.common.graph.policy import PeriodicBarrierConfig
+                from fluxway.common.graph.policy import PeriodicInputBarrierConfig
 
-                if not isinstance(barrier_config, PeriodicBarrierConfig):
+                if not isinstance(barrier_config, PeriodicInputBarrierConfig):
                     raise TypeError(
-                        f"Periodic operator {op_name!r} requires PeriodicBarrierConfig, "
+                        f"Periodic operator {op_name!r} requires PeriodicInputBarrierConfig, "
                         f"got {type(barrier_config).__name__}."
                     )
-                self._periodic_barriers[op_name] = StepBarrier(
+                self._periodic_barriers[op_name] = OperatorInputBarrier(
                     op_name,
                     -1,
                     expected_transfers,
@@ -868,7 +874,7 @@ class WorkerMailbox:
                 f"Progress: {old_b.transfer_progress}"
             )
 
-        barrier = StepBarrier(
+        barrier = OperatorInputBarrier(
             op_name,
             step,
             expected_transfers,
@@ -930,7 +936,7 @@ class WorkerMailbox:
 
     def _resolve_step_and_barrier(
         self, op_name: str, step: int
-    ) -> tuple[int, StepBarrier | None, bool]:
+    ) -> tuple[int, OperatorInputBarrier | None, bool]:
         if op_name in self._periodic_barriers:
             return self._periodic_steps[op_name], self._periodic_barriers[op_name], True
         return step, self._barriers.get(op_name, {}).get(step), False
@@ -1477,7 +1483,7 @@ class WorkerMailbox:
         *,
         op_name: str,
         actual_step: int,
-        barrier: StepBarrier,
+        barrier: OperatorInputBarrier,
         is_periodic: bool,
         sender_id: str,
         rank: int,
@@ -1822,7 +1828,7 @@ class WorkerMailbox:
                 result[transfer_code] = dict(slotted)
             return result
 
-    def _get_barrier(self, op_name: str, step: int) -> StepBarrier | None:
+    def _get_barrier(self, op_name: str, step: int) -> OperatorInputBarrier | None:
         """Internal helper to get barrier."""
         if op_name in self._periodic_barriers:
             return self._periodic_barriers[op_name]

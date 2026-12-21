@@ -21,11 +21,11 @@ from urllib.parse import quote, unquote, urlparse
 from fluxway.common.core import metadata as msgpack_codec
 
 from fluxway.common.types.checkpoint import (
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     CheckpointObjectSpec,
     CheckpointComponentPublication,
     CheckpointObjectRecord,
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CheckpointComponentSpec,
     CheckpointCommitPermit,
@@ -45,11 +45,11 @@ from fluxway.common.types.checkpoint import (
     CleanupReservationRequest,
     TopologyMismatchError,
 )
-from fluxway.control_plane.checkpointer.component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponentRegistration,
     CheckpointComponent,
     CheckpointComponentLifecycle,
-    CheckpointComponentFinalize,
+    CheckpointComponentQuiesce,
     CheckpointObjectCleanup,
     CheckpointObjectLifecycle,
     CheckpointComponentRestore,
@@ -76,7 +76,7 @@ def _as_async(function: Callable[..., Any], name: str) -> Callable[..., Awaitabl
 class FilesystemCheckpointComponent(
     CheckpointComponent,
     CheckpointComponentLifecycle,
-    CheckpointComponentFinalize,
+    CheckpointComponentQuiesce,
     CheckpointComponentSave,
     CheckpointComponentRestore,
     CheckpointObjectLifecycle,
@@ -113,7 +113,7 @@ class FilesystemCheckpointComponent(
             if finalize_state is not None
             else None
         )
-        self._runtime: CheckpointRuntime | None = None
+        self._runtime: CheckpointRuntimeContext | None = None
         self._root: Path | None = None
 
     @property
@@ -131,13 +131,13 @@ class FilesystemCheckpointComponent(
             object_cleanup=self,
         )
 
-    async def finalize_save(self, session: SaveSession) -> None:
+    async def quiesce_for_save(self, session: SaveSession) -> None:
         self._require_permit(session, session.commit_permit)
         self._require_worker(session)
         if self._finalize_state is not None:
             await self._finalize_state(session.instance, session)
 
-    async def open(self, runtime: CheckpointRuntime) -> None:
+    async def open(self, runtime: CheckpointRuntimeContext) -> None:
         if self._runtime is not None:
             raise RuntimeError(
                 f"checkpoint component {self.descriptor.component_id!r} is open"
@@ -172,7 +172,7 @@ class FilesystemCheckpointComponent(
         state = await self._save_state(session.instance, session)
         metadata = await self._write_state(state, staging, session)
         validate_checkpoint_value(metadata, "filesystem_component.metadata")
-        checkpoint_object = CheckpointObjectRef(
+        checkpoint_object = CheckpointArtifactRef(
             component_id=self.descriptor.component_id,
             checkpoint_object_id="state",
             version_id=session.checkpoint_id,
@@ -303,15 +303,15 @@ class FilesystemCheckpointComponent(
 
     async def hold_checkpoint_object(
         self,
-        checkpoint_object: CheckpointObjectRef,
+        checkpoint_object: CheckpointArtifactRef,
         lease_holder_id: str,
-        ttl_seconds: float,
+        ttl_s: float,
         request_id: str,
     ) -> CheckpointHold:
         self._require_control()
         if checkpoint_object.component_id != self.descriptor.component_id:
             raise ValueError("checkpoint_object belongs to another component")
-        if not lease_holder_id or not request_id or ttl_seconds <= 0:
+        if not lease_holder_id or not request_id or ttl_s <= 0:
             raise ValueError(
                 "lease requires lease holder, request ID, and positive TTL"
             )
@@ -336,7 +336,7 @@ class FilesystemCheckpointComponent(
             raw = {
                 "lease_id": lease_id,
                 "lease_holder_id": lease_holder_id,
-                "expires_at": time.time() + ttl_seconds,
+                "expires_at": time.time() + ttl_s,
                 "generation": 0,
                 "request_id": request_id,
             }
@@ -345,10 +345,10 @@ class FilesystemCheckpointComponent(
             return self._lease_from_payload(checkpoint_object, raw)
 
     async def renew_checkpoint_hold(
-        self, lease: CheckpointHold, ttl_seconds: float
+        self, lease: CheckpointHold, ttl_s: float
     ) -> CheckpointHold:
         self._require_control()
-        if ttl_seconds <= 0:
+        if ttl_s <= 0:
             raise ValueError("lease renewal TTL must be positive")
         with self._lifecycle_lock():
             state = self._read_lifecycle(lease.checkpoint_object)
@@ -357,7 +357,7 @@ class FilesystemCheckpointComponent(
             if raw is None or raw["generation"] != lease.generation:
                 raise LeaseConflictError("lease generation CAS conflict")
             raw["generation"] += 1
-            raw["expires_at"] = time.time() + ttl_seconds
+            raw["expires_at"] = time.time() + ttl_s
             self._write_lifecycle(lease.checkpoint_object, state)
             return self._lease_from_payload(lease.checkpoint_object, raw)
 
@@ -383,7 +383,7 @@ class FilesystemCheckpointComponent(
         with self._lifecycle_lock():
             generation: int | None = None
             grouped: dict[
-                str | bytes, list[tuple[CheckpointObjectRef, dict[str, Any]]]
+                str | bytes, list[tuple[CheckpointArtifactRef, dict[str, Any]]]
             ] = {}
             for checkpoint_object in request.ordered_candidates:
                 if checkpoint_object.component_id != self.descriptor.component_id:
@@ -395,10 +395,10 @@ class FilesystemCheckpointComponent(
                 )
 
             claimed_versions: list[
-                list[tuple[CheckpointObjectRef, dict[str, Any]]]
+                list[tuple[CheckpointArtifactRef, dict[str, Any]]]
             ] = []
             available_versions: list[
-                list[tuple[CheckpointObjectRef, dict[str, Any]]]
+                list[tuple[CheckpointArtifactRef, dict[str, Any]]]
             ] = []
             for version_id, version in grouped.items():
                 if version_id in request.protected_versions:
@@ -454,7 +454,7 @@ class FilesystemCheckpointComponent(
             if generation is None:
                 generation = request.permit.coordinator_generation
             selected_versions = available_versions[:needed]
-            written: list[tuple[CheckpointObjectRef, dict[str, Any]]] = []
+            written: list[tuple[CheckpointArtifactRef, dict[str, Any]]] = []
             try:
                 for version in selected_versions:
                     for checkpoint_object, state in version:
@@ -600,7 +600,7 @@ class FilesystemCheckpointComponent(
 
     def _require_worker(
         self, context: SaveSession | RestoreSession
-    ) -> CheckpointRuntime:
+    ) -> CheckpointRuntimeContext:
         runtime = self._require_runtime()
         if runtime.role is not CheckpointRuntimeRole.WORKER:
             raise RuntimeError("checkpoint state operation requires worker runtime")
@@ -615,7 +615,7 @@ class FilesystemCheckpointComponent(
                 "checkpoint commit_save permit does not match context"
             )
 
-    def _require_control(self) -> CheckpointRuntime:
+    def _require_control(self) -> CheckpointRuntimeContext:
         runtime = self._require_runtime()
         if runtime.role is not CheckpointRuntimeRole.CONTROL:
             raise RuntimeError(
@@ -623,7 +623,7 @@ class FilesystemCheckpointComponent(
             )
         return runtime
 
-    def _require_runtime(self) -> CheckpointRuntime:
+    def _require_runtime(self) -> CheckpointRuntimeContext:
         if self._runtime is None or self._root is None:
             raise RuntimeError(
                 f"checkpoint component {self.descriptor.component_id!r} is not open"
@@ -691,7 +691,7 @@ class FilesystemCheckpointComponent(
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
-    def _lifecycle_path(self, checkpoint_object: CheckpointObjectRef) -> Path:
+    def _lifecycle_path(self, checkpoint_object: CheckpointArtifactRef) -> Path:
         identity = b"\x00".join(
             (
                 (
@@ -710,7 +710,9 @@ class FilesystemCheckpointComponent(
             / f"{digest}.msgpack"
         )
 
-    def _read_lifecycle(self, checkpoint_object: CheckpointObjectRef) -> dict[str, Any]:
+    def _read_lifecycle(
+        self, checkpoint_object: CheckpointArtifactRef
+    ) -> dict[str, Any]:
         path = self._lifecycle_path(checkpoint_object)
         if not path.exists():
             return {
@@ -733,7 +735,7 @@ class FilesystemCheckpointComponent(
         return payload
 
     def _write_lifecycle(
-        self, checkpoint_object: CheckpointObjectRef, state: dict[str, Any]
+        self, checkpoint_object: CheckpointArtifactRef, state: dict[str, Any]
     ) -> None:
         path = self._lifecycle_path(checkpoint_object)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -761,7 +763,7 @@ class FilesystemCheckpointComponent(
 
     @staticmethod
     def _lease_from_payload(
-        checkpoint_object: CheckpointObjectRef, payload: Mapping[str, Any]
+        checkpoint_object: CheckpointArtifactRef, payload: Mapping[str, Any]
     ) -> CheckpointHold:
         return CheckpointHold(
             lease_id=payload["lease_id"],
@@ -805,7 +807,7 @@ class FilesystemCheckpointComponent(
             raise ValueError(f"filesystem component cannot access URI: {uri!r}")
         return Path(unquote(parsed.path))
 
-    async def _open_resources(self, runtime: CheckpointRuntime) -> None:
+    async def _open_resources(self, runtime: CheckpointRuntimeContext) -> None:
         return None
 
     @abstractmethod

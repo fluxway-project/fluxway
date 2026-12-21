@@ -78,7 +78,7 @@ class _Worker:
     spmd_id: str
     rank: int
     profile: ResourceProfile
-    driver_resources: Mapping[str, Decimal]
+    coordinator_resources: Mapping[str, Decimal]
 
 
 @dataclass(frozen=True)
@@ -87,7 +87,7 @@ class _PlacementUnit:
     worker_indices: tuple[int, ...]
     spmd_id: str
     profile: ResourceProfile
-    driver_resources: Mapping[str, Decimal]
+    coordinator_resources: Mapping[str, Decimal]
 
     @property
     def size(self) -> int:
@@ -119,7 +119,7 @@ class _ResourceUnits:
         for worker in workers:
             collect(worker.profile.base)
             collect(worker.profile.ray_component_limits)
-            collect(worker.driver_resources)
+            collect(worker.coordinator_resources)
             if worker.profile.scale is not None:
                 collect(worker.profile.scale.step)
         quanta = {

@@ -2,13 +2,15 @@
 
 from fluxway.common.tensor.backend import (
     HybridBackend,
-    JAXViewWrapper,
+    JaxViewWrapper,
     JaxBackend,
     TensorBackend,
+    TensorBackendRegistration,
+    TensorBackendRegistry,
     TorchBackend,
+    configure_worker_backend,
     get_backend,
     set_backend,
-    set_hybrid_device,
     use_backend,
 )
 from fluxway.common.tensor.cuda_lease import (
@@ -44,7 +46,7 @@ from fluxway.common.tensor.dtype import (
     PayloadDType,
     is_gpu_device_type,
 )
-from fluxway.common.tensor.execution import compile, shield
+from fluxway.common.tensor.jit import jit_compile
 from fluxway.common.tensor.index_descriptor import (
     ContinuousIndex,
     ExplicitIndex,
@@ -105,7 +107,7 @@ __all__ = [
     "IndexPattern",
     "IndexedChunkPartition",
     "IndexedModuloPartition",
-    "JAXViewWrapper",
+    "JaxViewWrapper",
     "JaxBackend",
     "P",
     "PartitionSpec",
@@ -118,11 +120,14 @@ __all__ = [
     "ShardingSpec",
     "SymmetryReceipt",
     "TensorBackend",
+    "TensorBackendRegistration",
+    "TensorBackendRegistry",
     "TorchBackend",
     "TransportTensor",
     "TransportTensorProtocol",
     "as_native_zerocopy",
-    "compile",
+    "jit_compile",
+    "configure_worker_backend",
     "decode_ndarray_bytes",
     "dlpack_device",
     "dlpack_tensor_shape",
@@ -144,8 +149,6 @@ __all__ = [
     "require_dlpack_tensor",
     "resolve_cuda_stream_pointer",
     "set_backend",
-    "set_hybrid_device",
-    "shield",
     "strip_dlpack_ndarray_subclass",
     "torch_cpu_tensor_to_numpy_zerocopy",
     "torch_cuda_stream",

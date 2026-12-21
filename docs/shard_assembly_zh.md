@@ -8,7 +8,7 @@
 供 `WorkerMailbox` 与 `assembly/shard_ops.py` 共用；`fluxway.spmd_runtime.worker.assembly` 包
 （`buffer_domain.py`、`shard_ops.py`、`sinks.py`、`coordinator.py`、`strategies.py`）负责
 跨生产者元数据共识校验、基于 `dlpack.py`/`dtype.py` 的可变暂存缓冲（支持 `bfloat16`/`float8_*` 零拷贝与 JAX 后端）、
-`PlacementSink` 直接落地以及步进装配。
+`TargetBufferSink` 直接落地以及步进装配。
 发送端路由几何见[传输计划](transfer_planning_zh.md)，
 传输载体、邮箱准入与载荷生命周期见[数据面运行时](dataplane_runtime_zh.md)。
 
@@ -41,7 +41,7 @@
 ```mermaid
 flowchart TD
     Frame["入站传输帧"] --> Reserve{"支持预接收预留?<br/>Axon RNDV / Ray RDT NIXL"}
-    Reserve -->|规范静态 ChunkPartition| PreSlice["TargetPlacementCoordinator.reserve_for_frame<br/>预留 ContiguousSliceSink 目标切片"]
+    Reserve -->|规范静态 ChunkPartition| PreSlice["TargetBufferAssembler.reserve_for_frame<br/>预留 ContiguousSliceSink 目标切片"]
     Reserve -->|其他载体或非规范帧| Buffer["传输默认接收缓冲"]
 
     PreSlice --> Ingress["WorkerMailbox.deposit_transport_frame"]
@@ -61,23 +61,23 @@ flowchart TD
 
 | 装配路径 | 执行组件 | 搬运与峰值内存特征 | 关键约束 |
 | --- | --- | --- | --- |
-| 静态 → 静态规范 `ChunkPartition`（M:N） | `ContiguousSliceSink` + `TargetPlacementCoordinator` | Axon RNDV / Ray RDT NIXL 预留目标切片后直接落盘（`0` 次装配拷贝）；多发送方缓存载体到包即直拷入目标切片并立即释放分片；无预留的单发送方保持 0-copy `wrap_shard_for_operator` | 仅限纯 dim-0 `ChunkPartition`、`source_layout.replica_size == 1`、非不规则张量、未置位 `LAYOUT_FLAG_NON_CANONICAL_PLACEMENT`；预留要求 `valid_count` 与 `payload_shape` 精确匹配切片；`finalize()` 校验写入总行数严格等于目标分片长度 |
+| 静态 → 静态规范 `ChunkPartition`（M:N） | `ContiguousSliceSink` + `TargetBufferAssembler` | Axon RNDV / Ray RDT NIXL 预留目标切片后直接落盘（`0` 次装配拷贝）；多发送方缓存载体到包即直拷入目标切片并立即释放分片；无预留的单发送方保持 0-copy `wrap_shard_for_operator` | 仅限纯 dim-0 `ChunkPartition`、`source_layout.replica_size == 1`、非不规则张量、未置位 `LAYOUT_FLAG_NON_CANONICAL_PLACEMENT`；预留要求 `valid_count` 与 `payload_shape` 精确匹配切片；`finalize()` 校验写入总行数严格等于目标分片长度 |
 | 动态 → 静态槽位寻址散射 | `IndexedScatterSink` | 邮箱流式入队与同步 `assemble_dynamic_to_static` 共用唯一实现；逐片原地散射并立即释放分片，消除中间全量 `cat(values)` | 写前校验非路由维度、索引长度、`receipt` 实体数与 `dtype`；`PhysicalLayout.project_global_to_local` 强制校验全局域 `[0, dim_size)`；1 字节/槽位占用位图与分片内查重拒绝重复目标槽位 |
 | 转动态稀疏聚合（按 `origin_indices` 排序） | `assemble_to_dynamic` + `fused_sorted_gather_to_dynamic` | 非静态图后端（`hybrid` / `torch`）的多分片规则排序由 1-D `origin_indices` 计算逆置换 `dst_pos`，一次性分配输出缓冲并逐片直写最终排序槽位；静态图后端（`jax`）沿用 2 的幂次容量分桶 `_jit_sort_fused` | 严格递增的 `origin_indices` 跳过排序；原样保留 `consensus.global_shape`（含 `None`）；跨分片 `routing_indices` 存在与否不一致时抛 `ValueError` |
 
 ### 静态到静态直接落地（`ContiguousSliceSink`）
 
-`TargetPlacementCoordinator` 实现 `TargetPlacementProvider`，按 `transfer_code` 编译并缓存落地规约：
+`TargetBufferAssembler` 实现 `TargetBufferReservationProvider`，按 `transfer_code` 编译并缓存落地规约：
 
 - **统一切片几何计算**：`PhysicalLayout.resolve_contiguous_target_slice()` 基于 `chunk_bounds` 计算纯 dim-0
   `ChunkPartition` 源/目标布局的交集 `[max(s_start, d_start), min(s_end, d_end))`（要求 `source_layout.replica_size == 1`），
   返回包含 `[local_start, local_end)`、`target_shape` 与 `slice_shape` 的 `ContiguousTargetSlice`。
 - **预接收零拷贝钩子**：
-  - **Axon RNDV**：`AxonDirectPlacementMemoryPolicy` 通过 `decode_headers_from_axon_raw()` 解码原始 Cista 帧头表，
+  - **Axon RNDV**：`AxonDirectBufferMemoryPolicy` 通过 `decode_headers_from_axon_raw()` 解码原始 Cista 帧头表，
     调用 `reserve_for_frame(header, prefer_torch_tensor=False)` 直接向 RDMA RNDV 提供目标切片缓冲。
   - **Ray RDT NIXL**：`UnifiedExternalSegmentResolver` 在 `ray.get()` 之前调用 `_prepare_rdt_target_buffers`，
     通过 `set_target_for_ref` 绑定可写 `torch.Tensor` 切片，并强引用固定目标列表与 `ReservedTargetSlice.storage_owner`
-    直至 `ray.get()` 完成；不支持目标缓冲的后端（如 `CUDA_IPC`）置 `RayRdtSegmentSlice.supports_target_buffers = False`，
+    直至 `ray.get()` 完成；不支持目标缓冲的后端（如 `CUDA_IPC`）置 `RayRdtSegmentSlice.supports_direct_target_buffers = False`，
     跳过 `set_target_for_ref`。
 - **零拷贝握手**：入箱时 `is_already_placed_in_slice()` 以 `O(1)` 校验指针、形状、dtype 与连续性；命中则零拷贝完成，
   否则经 `copy_into_slice()` 写入目标切片并立即释放入站分片引用。
@@ -87,7 +87,7 @@ flowchart TD
   转交通用静态装配。
 - **静态跨网格非整除 `ChunkPartition` 与运行时屏障绑定**：对于编译期未固定 `global_shape` 的非周期多发送方静态边
   （例如 `6 -> 2` 且 `global_shape=(112, ...)`，`ceil(112/6)=19` 使 rank 2 跨越 `56` 边界覆盖 `[38, 57)`），
-  `StepBarrier` 在首帧校验通过后事务性地将本步 `expected_count` 绑定到 `[1, source_participating_count]` 内，
+  `OperatorInputBarrier` 在首帧校验通过后事务性地将本步 `expected_count` 绑定到 `[1, source_participating_count]` 内，
   并要求后续所有帧严格一致；`OperatorManager.resolve_tensor_producers(..., global_shape=consensus.global_shape)`
   为 `ContiguousSliceSink.finalize()` 与缓存路径 `assemble_static_to_static()` 精确解析交集生产者。
 - **显式 `origin_indices` 非规范不等长静态分片**：在分区静态目标（`shard_size > 1`）上，传入显式 `origin_indices`
@@ -132,7 +132,7 @@ with use_backend("numba_cpu"):
     sink = IndexedScatterSink(
         op_name="dense_step",
         transfer_code=1,
-        logical_tuuid=1,
+        logical_tensor_id=1,
         step=0,
         consumer_rank=0,
         target_layout=dst_layout,
@@ -165,6 +165,6 @@ with use_backend("numba_cpu"):
 - 预接收预留要求 `valid_count == target_slice.length` 且 `payload_shape == target_slice.slice_shape`，
   防止容量分桶填充帧越界覆盖相邻切片。
 - 周期性触发算子同时跳过预接收预留与内联写入器提交，避免虚拟步号冲突；活跃写入器由 `WorkerMailbox.clear_step()` 与 `clear_all()` 回收。
-- `PlacementSink` 定义了统一的写入器接口（`from_spec`、`absorb_frame_entry`、`reserve_slice`、`should_offload_payload`、`should_fallback_on_non_tensor`、`release_reservation`、`matches_plan` 与 `finalize_assembled`），由各具体子类各自负责校验、入槽与最终拼装；可变暂存缓冲分配工具（`allocate_mutable_buffer`、`normalize_backend_family`）放在 `fluxway.common.tensor.backend.base` 中，供装配层与 Axon RNDV 内存策略共用；`IndexedScatterSink` 只在占用位图标记的极短区间加锁，坐标投影、片内查重与互斥槽位写入并行执行；`assemble_tensor_sync` 遇到不匹配的写入器实例时直接抛出 `TypeError`。
-- 动态 `StepBarrier` 的预期计数绑定仅在卸载入槽成功后事务性提交。
+- `TargetBufferSink` 定义了统一的写入器接口（`from_spec`、`absorb_frame_entry`、`reserve_slice`、`should_offload_payload`、`should_fallback_on_non_tensor`、`release_reservation`、`matches_plan` 与 `finalize_assembled`），由各具体子类各自负责校验、入槽与最终拼装；可变暂存缓冲分配工具（`allocate_mutable_buffer`、`normalize_backend_family`）放在 `fluxway.common.tensor.backend.base` 中，供装配层与 Axon RNDV 内存策略共用；`IndexedScatterSink` 只在占用位图标记的极短区间加锁，坐标投影、片内查重与互斥槽位写入并行执行；`assemble_tensor_sync` 遇到不匹配的写入器实例时直接抛出 `TypeError`。
+- 动态 `OperatorInputBarrier` 的预期计数绑定仅在卸载入槽成功后事务性提交。
 - 本地指针一致性校验仅确认接收端缓冲复用，不代表已测得跨节点 RDMA 吞吐、显存带宽或集群零拷贝性能。

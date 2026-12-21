@@ -11,7 +11,7 @@ from fluxway.common.types import ExecutionWaitState, WorkerHeartbeat
 from fluxway.monitoring.anomalies import (
     AnomalyEngine,
     default_controller_rules,
-    default_driver_rules,
+    default_coordinator_rules,
 )
 from fluxway.monitoring.collectors.process import collect_process_resources
 from fluxway.monitoring.config import AnomalyThresholds
@@ -27,7 +27,7 @@ from fluxway.monitoring.schema import (
 )
 
 
-def test_driver_anomaly_rules_and_cooldown_deduplication() -> None:
+def test_coordinator_anomaly_rules_and_cooldown_deduplication() -> None:
     thresholds = AnomalyThresholds(
         worker_stall_s=10.0,
         straggler_ratio=2.0,
@@ -111,7 +111,7 @@ def test_driver_anomaly_rules_and_cooldown_deduplication() -> None:
             raise RuntimeError("webhook down")
 
     engine = AnomalyEngine(
-        default_driver_rules(), overflow_policy=OverflowPolicy.DROP_OLDEST
+        default_coordinator_rules(), overflow_policy=OverflowPolicy.DROP_OLDEST
     )
     engine.register_hook(_RecorderHook())
     engine.register_hook(_BrokenHook())
@@ -165,7 +165,7 @@ def test_controller_heartbeat_degraded_rule() -> None:
         now=200.0,
         thresholds=AnomalyThresholds(heartbeat_degraded_ratio=0.5),
         heartbeat_timeout_s=60.0,
-        driver_heartbeat_ages_s={"spmd_a": 40.0, "spmd_b": 5.0},
+        coordinator_heartbeat_ages_s={"spmd_a": 40.0, "spmd_b": 5.0},
     )
     active, emitted = engine.evaluate(ctx)
     assert len(active) == 1
@@ -211,8 +211,8 @@ def test_worker_runtime_level_accumulator_tiers_and_transport_observer() -> None
     from fluxway.monitoring.runtimes.worker import WorkerMonitorRuntime
     from fluxway.monitoring.schema import MonitorLevel
     from fluxway.rpc.contracts import TransportFrameEnvelope
-    from fluxway.rpc.transports.ray.plasma import RayActorDataPlane, RayPlasmaCodec
-    from fluxway.transport.manifest import (
+    from fluxway.rpc.transports.ray.plasma import RayPlasmaDataPlane, RayPlasmaCodec
+    from fluxway.transport.frame import (
         FrameFlag,
         PayloadRole,
         TensorEntryKind,
@@ -250,11 +250,11 @@ def test_worker_runtime_level_accumulator_tiers_and_transport_observer() -> None
     assert det_rt.hot_path_accumulator is not None
     assert det_rt.detailed_accumulator is not None
 
-    # Layer-0 TransportMetricsObserver attached to RayActorDataPlane / RayPlasmaCodec
+    # Layer-0 TransportMetricsObserver attached to RayPlasmaDataPlane / RayPlasmaCodec
     codec = RayPlasmaCodec(object_store_threshold_bytes=0)
-    dp = RayActorDataPlane(
+    dp = RayPlasmaDataPlane(
         handle=object(),
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         object_store_threshold_bytes=0,
     )
     dp.set_metrics_observer(det_rt.detailed_accumulator)
@@ -263,7 +263,7 @@ def test_worker_runtime_level_accumulator_tiers_and_transport_observer() -> None
     arr = np.ones((4, 4), dtype=np.float32)
     builder = TransportFrameBuilder(
         step=0,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=0,
         sender_world_size=1,
         flags=FrameFlag.TENSOR_TRANSFER,
@@ -342,7 +342,7 @@ def test_async_anomaly_hook_without_loop_is_not_silently_swallowed() -> None:
         now=200.0,
         thresholds=AnomalyThresholds(heartbeat_degraded_ratio=0.5),
         heartbeat_timeout_s=60.0,
-        driver_heartbeat_ages_s={"spmd_a": 40.0},
+        coordinator_heartbeat_ages_s={"spmd_a": 40.0},
     )
     engine_drop = AnomalyEngine(
         default_controller_rules(), overflow_policy=OverflowPolicy.DROP_OLDEST

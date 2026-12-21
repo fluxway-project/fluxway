@@ -6,24 +6,28 @@ import functools
 import inspect
 import logging
 from collections.abc import Callable, Mapping
-from typing import Annotated, Any, TypeVar, Union, cast, get_type_hints
+from typing import Annotated, Any, TypeVar, Union, Unpack, cast, get_type_hints
 
 from fluxway.common.core.tree import _is_fluxway_data_type, tree_flatten_type
-from fluxway.common.graph.config import SPMDConfig
-from fluxway.common.runtime.transport import (
-    DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
-    DEFAULT_TRANSPORT_TYPE,
-    validate_ray_object_store_threshold_bytes,
+from fluxway.common.graph.config import (
+    SPMDConfig,
+    SPMDDeclaration,
+    SPMDDeclarationKwargs,
 )
-from fluxway.common.runtime.worker_env import WorkerEnvMode, coerce_worker_env_mode
 from fluxway.common.graph.context import (
     _STATIC_CONTEXT_ATTR_NAMES,
     _inject_context_properties,
     _is_worker_process_required,
     get_current_context,
+    get_current_functional_graph,
     get_eager_operator_observer,
+    is_reader_class,
     operator_initialization_arguments,
     requires_worker_process as requires_worker_process,
+)
+
+from fluxway.common.graph.execution_layout import (
+    validate_step_cycle_active_rank_groups,
 )
 
 logger = logging.getLogger(__name__)
@@ -531,8 +535,8 @@ def _create_operator_wrapper(
     from fluxway.common.graph.policy import (
         ArgumentType,
         AsyncPolicy,
-        StandardBarrierConfig,
-        PeriodicBarrierConfig,
+        StandardInputBarrierConfig,
+        PeriodicInputBarrierConfig,
     )
     from fluxway.common.graph.spec import OperatorExecutionTrait, OperatorSpec
 
@@ -655,9 +659,9 @@ def _create_operator_wrapper(
             barrier_config
             if barrier_config
             else (
-                PeriodicBarrierConfig(n=periodic_barrier)
+                PeriodicInputBarrierConfig(n=periodic_barrier)
                 if periodic_barrier is not None
-                else StandardBarrierConfig()
+                else StandardInputBarrierConfig()
             )
         ),
     )
@@ -708,128 +712,63 @@ def data_type():
 
 
 def spmd(
-    resource_profile: Any | None = None,
-    runtime_env: dict[str, Any] | None = None,
-    driver_runtime_env: dict[str, Any] | None = None,
-    mesh_axis_names: tuple[str, ...] | None = None,
-    mesh_axis_shapes: tuple[int, ...] | None = None,
-    checkpoint_components: tuple[Any, ...] = (),
-    heartbeat_interval_s: float = 5.0,
-    execution_progress_warning_s: float = 90.0,
-    heartbeat_timeout_s: float = 90.0,
-    max_rank_step_skew: int = 0,
-    worker_env_mode: WorkerEnvMode | str = WorkerEnvMode.FLUXWAY_ONLY,
-    transport_type: str = DEFAULT_TRANSPORT_TYPE,
-    transport_options: dict[str, Any] | None = None,
-    data_plane_ray_object_store_threshold_bytes: int = DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
+    **kwargs: Unpack[SPMDDeclarationKwargs],
 ):
     """
     Configure a class for SPMD distributed execution.
 
-    Args:
+    Keyword options are defined once by ``SPMDDeclarationKwargs`` (SSOT):
         resource_profile: Per-worker Fluxway actor resources plus optional Ray
                           component soft limits.
-        runtime_env: Ray runtime_env dict for Driver/Worker actors.
-                     Example: {"env_vars": {"JAX_PLATFORMS": "gpu"}}
-        driver_runtime_env: Dedicated Ray runtime_env for the SPMDDriver actor.
-                            When None, the framework applies a safe default that
-                            hides GPUs from the driver process.  Override this
-                            only if you intentionally want the driver to see
-                            specific resources (rare).
+        runtime_env: Ray runtime_env dict for SPMDWorker actors.
+        coordinator_runtime_env: Dedicated Ray runtime_env for the SPMDCoordinator
+                                 actor. When None, worker runtime_env is not
+                                 inherited and Ray's default actor env is used.
         mesh_axis_names: Axis names for the execution mesh.
         mesh_axis_shapes: Shape of the execution mesh.
         max_rank_step_skew: Maximum completed-step difference between ranks in
                             this SPMD. Zero enforces lockstep.
-        worker_env_mode: Process environment variable injection mode for workers
-                         (WorkerEnvMode or "fluxway_only" / "torch_compat" / "none").
+        worker_env_mode: Process environment variable injection mode for workers.
+        tensor_backend: Worker tensor backend registered in TensorBackendRegistry.
+        transport_type: Data plane transport plugin name.
+        transport_options: Transport-specific options passed to DataPlaneRegistry.
         data_plane_ray_object_store_threshold_bytes: Minimum host payload byte size
             to spill to the Ray Plasma Object Store (0 disables spilling).
+        checkpoint_components: Tuple of CheckpointComponentRegistration instances.
+        heartbeat_interval_s / execution_progress_warning_s / heartbeat_timeout_s.
     """
-    from fluxway.resources import ResourceProfile
-    from fluxway.common.tensor.mesh import DeviceMesh
-
     T = TypeVar("T")
-
-    if resource_profile is not None and not isinstance(
-        resource_profile, ResourceProfile
-    ):
-        raise TypeError("resource_profile must be a ResourceProfile")
-
-    if not isinstance(checkpoint_components, tuple):
-        raise TypeError("checkpoint_components must be a tuple")
-    from fluxway.control_plane.checkpointer.component import (
-        CheckpointComponentRegistration,
-    )
-
-    invalid_components = [
-        component
-        for component in checkpoint_components
-        if not isinstance(component, CheckpointComponentRegistration)
-    ]
-    if invalid_components:
-        raise TypeError(
-            "checkpoint_components must contain CheckpointComponentRegistration instances"
-        )
-    component_ids = [
-        component.descriptor.component_id for component in checkpoint_components
-    ]
-    if len(component_ids) != len(set(component_ids)):
-        raise ValueError("checkpoint_components must have unique component IDs")
-
-    resolved_worker_env_mode = coerce_worker_env_mode(worker_env_mode)
-    if not isinstance(transport_type, str) or not transport_type.strip():
-        raise ValueError(
-            f"transport_type must be a non-empty str, got {transport_type!r}."
-        )
-    normalized_transport_type = transport_type.strip().lower()
-    if transport_options is not None and not isinstance(transport_options, Mapping):
-        raise TypeError(
-            f"transport_options must be a mapping or None, got {type(transport_options).__name__}."
-        )
-    resolved_transport_options = (
-        dict(transport_options) if transport_options is not None else {}
-    )
-    resolved_ray_threshold = validate_ray_object_store_threshold_bytes(
-        data_plane_ray_object_store_threshold_bytes
-    )
-    mesh = None
-    if mesh_axis_names and mesh_axis_shapes:
-        mesh = DeviceMesh(axis_names=mesh_axis_names, device_shape=mesh_axis_shapes)
+    declaration = SPMDDeclaration.from_kwargs(kwargs)
 
     def decorator(cls: type[T]) -> type[T]:
         cls_any: Any = cls
-        cls_any._resource_profile = resource_profile
-        cls_any._mesh = mesh
-        cls_any._runtime_env = runtime_env
-        cls_any._driver_runtime_env = driver_runtime_env
-        cls_any._worker_env_mode = resolved_worker_env_mode
-        cls_any._transport_type = normalized_transport_type
-        cls_any._transport_options = resolved_transport_options
-        cls_any._data_plane_ray_object_store_threshold_bytes = resolved_ray_threshold
-        cls_any._max_rank_step_skew = max_rank_step_skew
-        cls_any._checkpoint_components = checkpoint_components
+        cls_any._spmd_declaration = declaration
 
-        cls_any.get_resource_profile = classmethod(lambda c: c._resource_profile)
-        cls_any.get_mesh = classmethod(lambda c: c._mesh)
-        cls_any.get_runtime_env = classmethod(lambda c: c._runtime_env)
-        cls_any.get_driver_runtime_env = classmethod(lambda c: c._driver_runtime_env)
-        cls_any.get_num_workers = classmethod(lambda c: c._mesh.size if c._mesh else 1)
+        cls_any.get_resource_profile = classmethod(
+            lambda c: c._spmd_declaration.resource_profile
+        )
+        cls_any.get_mesh = classmethod(lambda c: c._spmd_declaration.mesh)
+        cls_any.get_runtime_env = classmethod(lambda c: c._spmd_declaration.runtime_env)
+        cls_any.get_coordinator_runtime_env = classmethod(
+            lambda c: c._spmd_declaration.coordinator_runtime_env
+        )
+        cls_any.get_num_workers = classmethod(
+            lambda c: c._spmd_declaration.mesh.size if c._spmd_declaration.mesh else 1
+        )
         cls_any.is_fluxway_spmd = classmethod(lambda c: True)
         _inject_context_properties(cls)
 
         original_new = cls.__new__
 
-        def __new__(cls_obj, *args, **kwargs):
-            from fluxway.control_plane.graph.functional import FunctionalGraph
-
-            current_graph = FunctionalGraph.current()
+        def __new__(cls_obj, *args, **kwargs_init):
+            current_graph = get_current_functional_graph()
             if current_graph is not None:
-                name = kwargs.pop("name", cls_obj.__name__)
-                return current_graph.node(name, cls_obj, *args, **kwargs)
+                name = kwargs_init.pop("name", cls_obj.__name__)
+                return current_graph.node(name, cls_obj, *args, **kwargs_init)
 
             if original_new is object.__new__:
                 return original_new(cls_obj)
-            return original_new(cls_obj, *args, **kwargs)
+            return original_new(cls_obj, *args, **kwargs_init)
 
         cast(Any, cls).__new__ = __new__
 
@@ -839,11 +778,6 @@ def spmd(
                 OperatorSpec,
             )
 
-            # Pass 1: walk the full MRO to collect operator metadata from _OperatorWrapper.
-            # A subclass may override a method with a plain function, losing the wrapper.
-            # We scan from the bottom of MRO up so that the most-derived _OperatorWrapper
-            # (if any) wins, but we never discard metadata just because the attr was already
-            # seen as a plain function in a more-derived class.
             wrapper_specs: dict[str, tuple[str, OperatorSpec, type]] = {}
             for klass in reversed(c.__mro__):
                 for attr_name, attr in klass.__dict__.items():
@@ -857,12 +791,7 @@ def spmd(
                         )
                     wrapper_specs[attr_name] = (spec.name, spec, klass)
 
-            # Pass 2: for each discovered operator, resolve the attr_name that the final
-            # class actually exposes (may be a plain override — that is fine, the framework
-            # only needs to know the correct attr_name for dispatch and the metadata).
-            from fluxway.reader.base_reader import BaseReader
-
-            is_reader = issubclass(c, BaseReader)
+            is_reader = is_reader_class(c)
             operator_specs = {}
             for attr_name, (op_name, spec, owner_cls) in wrapper_specs.items():
                 actual_fn = getattr(c, attr_name)
@@ -876,21 +805,7 @@ def spmd(
                     updates["is_source"] = True
                 operator_specs[op_name] = spec.updated(**updates)
 
-            return SPMDConfig(
-                mesh=c._mesh,
-                operator_specs=operator_specs,
-                max_rank_step_skew=c._max_rank_step_skew,
-                runtime_env=c._runtime_env,
-                driver_runtime_env=c._driver_runtime_env,
-                worker_env_mode=c._worker_env_mode,
-                transport_type=c._transport_type,
-                transport_options=dict(c._transport_options),
-                data_plane_ray_object_store_threshold_bytes=c._data_plane_ray_object_store_threshold_bytes,
-                checkpoint_components=c._checkpoint_components,
-                heartbeat_interval_s=heartbeat_interval_s,
-                execution_progress_warning_s=execution_progress_warning_s,
-                heartbeat_timeout_s=heartbeat_timeout_s,
-            )
+            return c._spmd_declaration.to_spmd_config(operator_specs=operator_specs)
 
         cls_any.get_spmd_config = classmethod(get_spmd_config)
         return cls
@@ -899,45 +814,19 @@ def spmd(
 
 
 def spmd_source(
-    resource_profile: Any | None = None,
-    mesh_axis_names: tuple[str, ...] | None = None,
-    mesh_axis_shapes: tuple[int, ...] | None = None,
-    interleaved: bool = False,
-    interleave_unit_size: int = 1,
-    execution_groups: tuple[tuple[int, ...], ...] | None = None,
+    *,
+    step_cycle_active_rank_groups: tuple[tuple[int, ...], ...] | None = None,
     source: Any | None = None,
-    runtime_env: dict[str, Any] | None = None,
-    driver_runtime_env: dict[str, Any] | None = None,
-    checkpoint_components: tuple[Any, ...] = (),
-    heartbeat_interval_s: float = 5.0,
-    execution_progress_warning_s: float = 90.0,
-    heartbeat_timeout_s: float = 90.0,
-    max_rank_step_skew: int = 0,
-    worker_env_mode: WorkerEnvMode | str = WorkerEnvMode.FLUXWAY_ONLY,
-    transport_type: str = DEFAULT_TRANSPORT_TYPE,
-    transport_options: dict[str, Any] | None = None,
-    data_plane_ray_object_store_threshold_bytes: int = DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
+    **kwargs: Unpack[SPMDDeclarationKwargs],
 ):
     """
     Configure a class as an SPMD source.
-    Operators defined within will automatically inherit source and interleaving traits.
+    Operators defined within will automatically inherit source traits and any
+    step-cycle active rank grouping.
     """
-    base_decorator = spmd(
-        resource_profile=resource_profile,
-        mesh_axis_names=mesh_axis_names,
-        mesh_axis_shapes=mesh_axis_shapes,
-        max_rank_step_skew=max_rank_step_skew,
-        runtime_env=runtime_env,
-        driver_runtime_env=driver_runtime_env,
-        worker_env_mode=worker_env_mode,
-        transport_type=transport_type,
-        transport_options=transport_options,
-        data_plane_ray_object_store_threshold_bytes=data_plane_ray_object_store_threshold_bytes,
-        checkpoint_components=checkpoint_components,
-        heartbeat_interval_s=heartbeat_interval_s,
-        execution_progress_warning_s=execution_progress_warning_s,
-        heartbeat_timeout_s=heartbeat_timeout_s,
-    )
+    if step_cycle_active_rank_groups is not None:
+        validate_step_cycle_active_rank_groups(step_cycle_active_rank_groups)
+    base_decorator = spmd(**kwargs)
 
     def decorator(cls):
         cls = base_decorator(cls)
@@ -948,9 +837,7 @@ def spmd_source(
             config.operator_specs = {
                 name: spec.updated(
                     is_source=True,
-                    is_interleaved=interleaved,
-                    interleave_unit_size=interleave_unit_size,
-                    execution_groups=execution_groups,
+                    step_cycle_active_rank_groups=step_cycle_active_rank_groups,
                     source=source,
                 )
                 for name, spec in config.operator_specs.items()

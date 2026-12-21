@@ -19,7 +19,7 @@ from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.profiler import ProfilerRuntimeFactory
 from fluxway.spmd_runtime.worker.assembly import compile_assemble_plan
 from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionResult,
     ExecutionStatus,
 )
@@ -27,7 +27,7 @@ from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
     OperatorManager,
 )
 from fluxway.spmd_runtime.worker.worker import SPMDWorker
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     CoherenceAction,
     PayloadRole,
     TensorEntryKind,
@@ -55,7 +55,7 @@ class FakeOpManager:
             spec=TensorTransfer(OperatorPort("output"), OperatorPort("input")),
             transfer_code=52,
             dependency_code=1,
-            logical_tuuid=52,
+            logical_tensor_id=52,
             source_sharding=_TEST_SHARDING,
             target_sharding=_TEST_SHARDING,
         )
@@ -63,7 +63,7 @@ class FakeOpManager:
             dependency=SimpleNamespace(code=1),
             transfer=transfer,
             logical_tensor=CompiledLogicalTensor(
-                logical_tuuid=52,
+                logical_tensor_id=52,
                 producer=OperatorKey("Input", "emit"),
                 producer_port="output",
                 producer_sharding=_TEST_SHARDING,
@@ -109,7 +109,7 @@ async def _mailbox_with_kinds(kinds):
     for rank, tensor_kind in enumerate(kinds):
         builder = TransportFrameBuilder(
             step=2,
-            sender_spmd_code=0,
+            sender_spmd_index=0,
             sender_rank=rank,
             sender_world_size=len(kinds),
         )
@@ -196,7 +196,7 @@ def _receive_worker(mailbox):
     worker._spmd_id_by_code = {0: "Input"}
     worker._graph_view = cast(
         SPMDGraphView,
-        SimpleNamespace(transfer=lambda code: SimpleNamespace(logical_tuuid=code)),
+        SimpleNamespace(transfer=lambda code: SimpleNamespace(logical_tensor_id=code)),
     )
     worker._fence_state = ExecutionFenceState.OPEN
     worker._barriers_declared = {}
@@ -296,7 +296,7 @@ async def test_receive_routing_miss_bus_rd_creates_non_returning_grants():
     for rank in range(2):
         builder = TransportFrameBuilder(
             step=2,
-            sender_spmd_code=0,
+            sender_spmd_index=0,
             sender_rank=rank,
             sender_world_size=2,
         )
@@ -307,7 +307,7 @@ async def test_receive_routing_miss_bus_rd_creates_non_returning_grants():
             expected_count=2,
             global_shape=(768,),
             coherence_epoch=2,
-            coherence_action=CoherenceAction.BUS_RD,
+            coherence_action=CoherenceAction.READ_REQUEST,
         )
         builder.add_payload(
             entry_index,
@@ -343,7 +343,7 @@ async def test_receive_mixed_tensor_and_routing_miss_bus_rd_preserves_lease_sema
     ):
         builder = TransportFrameBuilder(
             step=2,
-            sender_spmd_code=0,
+            sender_spmd_index=0,
             sender_rank=rank,
             sender_world_size=2,
         )
@@ -354,7 +354,7 @@ async def test_receive_mixed_tensor_and_routing_miss_bus_rd_preserves_lease_sema
             expected_count=2,
             global_shape=(768,),
             coherence_epoch=2,
-            coherence_action=CoherenceAction.BUS_RD,
+            coherence_action=CoherenceAction.READ_REQUEST,
         )
         builder.add_payload(
             entry_index,
@@ -390,7 +390,7 @@ async def test_routing_miss_resolves_extended_dtypes_across_backends(
     for rank in range(2):
         builder = TransportFrameBuilder(
             step=2,
-            sender_spmd_code=0,
+            sender_spmd_index=0,
             sender_rank=rank,
             sender_world_size=2,
         )

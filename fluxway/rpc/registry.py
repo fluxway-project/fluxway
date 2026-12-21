@@ -9,7 +9,7 @@ import threading
 from typing import Any, ClassVar
 
 from fluxway.rpc.contracts import (
-    DataPlaneCallable,
+    DataPlaneSender,
     DataPlaneServerEndpoint,
     DataPlaneTransportPlugin,
     PeerEndpointDescriptor,
@@ -30,12 +30,12 @@ class _LazyTransportEntry:
 class DataPlaneRegistry:
     """Unified OCP registry supporting TransportPlugins, declarative lazy plugins, and create()."""
 
-    _registry: ClassVar[dict[str, type[DataPlaneCallable]]] = {}
+    _registry: ClassVar[dict[str, type[DataPlaneSender]]] = {}
     _plugins: ClassVar[dict[str, DataPlaneTransportPlugin]] = {}
     _lazy_loaders: ClassVar[dict[str, _LazyTransportEntry]] = {}
 
     @classmethod
-    def register(cls, name: str, impl_cls: type[DataPlaneCallable]) -> None:
+    def register(cls, name: str, impl_cls: type[DataPlaneSender]) -> None:
         with _DATA_PLANE_REGISTRY_LOCK:
             cls._registry[name] = impl_cls
 
@@ -137,15 +137,15 @@ class DataPlaneRegistry:
         local_endpoint: DataPlaneServerEndpoint | None,
         peer: PeerEndpointDescriptor,
         *,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         config: TransportConfig | None = None,
-    ) -> DataPlaneCallable:
+    ) -> DataPlaneSender:
         plugin = cls.get_plugin(peer.transport_type)
         effective_config = config if config is not None else plugin.build_config()
         return await plugin.connect_peer(
             local_endpoint,
             peer,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             config=effective_config,
         )
 
@@ -154,18 +154,18 @@ class DataPlaneRegistry:
         cls,
         transport_type: str,
         handle: Any,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         *,
         object_store_threshold_bytes: int | None = None,
         transport_config: TransportConfig | None = None,
-    ) -> DataPlaneCallable:
+    ) -> DataPlaneSender:
         cls._ensure_loaded(transport_type, for_plugin=False)
         impl_cls = cls._registry.get(transport_type)
         if impl_cls is None:
             raise ValueError(f"Unknown transport_type: {transport_type}")
         return impl_cls.from_config(
             handle,
-            sender_spmd_code=sender_spmd_code,
+            sender_spmd_index=sender_spmd_index,
             object_store_threshold_bytes=object_store_threshold_bytes,
             transport_config=transport_config,
         )

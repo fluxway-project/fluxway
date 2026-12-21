@@ -11,7 +11,7 @@ from fluxway.common.tensor.sharding import (
     ShardingSpec,
 )
 from fluxway.transport.communication import (
-    SrcSideView,
+    SourceSideView,
     derive_src_side_view,
 )
 from fluxway.transport.routing import TransportRoutingMode, select_routing_source
@@ -210,7 +210,7 @@ def test_expected_senders_excludes_non_owner_ranks():
 
 def test_view_rejects_empty_per_dim_indices():
     with pytest.raises(ValueError, match="non-empty"):
-        SrcSideView(
+        SourceSideView(
             per_dim_indices=(),
             is_sender_active=True,
             expected_senders_per_dst=None,
@@ -219,7 +219,7 @@ def test_view_rejects_empty_per_dim_indices():
 
 def test_view_rejects_duplicate_dims():
     with pytest.raises(ValueError, match="duplicate"):
-        SrcSideView(
+        SourceSideView(
             per_dim_indices=(
                 (0, IdentityIndices(length=10)),
                 (0, IdentityIndices(length=20)),
@@ -231,7 +231,7 @@ def test_view_rejects_duplicate_dims():
 
 def test_view_rejects_non_indicesspec_value():
     with pytest.raises(TypeError, match="IndicesSpec"):
-        SrcSideView(
+        SourceSideView(
             per_dim_indices=((0, "not an indicesspec"),),  # type: ignore[arg-type]
             is_sender_active=True,
             expected_senders_per_dst=None,
@@ -249,7 +249,7 @@ def _build_chunked_tensor(local_shape, global_shape):
 
 
 def test_distributor_last_src_view_populated_after_plan():
-    """After ``plan_and_shard`` runs, the distributor exposes the SrcSideView."""
+    """After ``plan_and_shard`` runs, the distributor exposes the SourceSideView."""
     from fluxway.transport.communication import AsyncDataDistributor
 
     src_mesh = DeviceMesh(device_shape=(2,), axis_names=("x",))
@@ -276,7 +276,7 @@ def test_distributor_last_src_view_populated_after_plan():
 
     view = dist.last_src_view
     assert view is not None
-    assert isinstance(view, SrcSideView)
+    assert isinstance(view, SourceSideView)
     # Single routed dim, src chunked -> RangeIndices over rank 0's slice.
     dim, spec = view.per_dim_indices[0]
     assert dim == 0
@@ -390,7 +390,7 @@ def test_empty_physical_target_gets_one_schema_even_with_replicas():
             transfer_codes=1,
         )
         for target, _, segments in dist.build_transport_frame_args(
-            step=0, sender_spmd_code=1, sender_rank=rank, sender_world_size=2
+            step=0, sender_spmd_index=1, sender_rank=rank, sender_world_size=2
         ):
             received.append((target, segments[0].shape))
     assert sorted(received) == [(0, (1, 4)), (1, (1, 4)), (2, (0, 4)), (3, (0, 4))]

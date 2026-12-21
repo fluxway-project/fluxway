@@ -96,7 +96,7 @@ TaskSPMD = fw.bind_spmd(
     mesh_axis_shapes=(2,),
     run={},
 )
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node("left", TaskSPMD)
 builder.add_node("right", TaskSPMD)
 builder.add_func_edge("left", "run", "right", "run")
@@ -215,6 +215,6 @@ Resource accounting helpers:
 
 ## 5. Solver Model & Strict Failure Semantics
 
-- Internally, the compiler lowers frozen expressions into binary CP-SAT variables `x[w, n]`, enforcing `sum_n x[w, n] = 1` (each worker lands on exactly one node) and ensuring per-node resource allocations (including driver reservations and `ray_component_limits`) never exceed node capacity.
+- Internally, the compiler lowers frozen expressions into binary CP-SAT variables `x[w, n]`, enforcing `sum_n x[w, n] = 1` (each worker lands on exactly one node) and ensuring per-node resource allocations (including coordinator reservations and `ray_component_limits`) never exceed node capacity.
 - After solving, an independent evaluator re-verifies every constraint against the materialized plan.
 - Unsupported expressions, unknown classes or instances, out-of-range ranks, infeasibility (`PlacementInfeasibleError`), and timeouts (`PlacementSolveTimeoutError`) always fail explicitly without silently relaxing constraints or switching placement strategies.

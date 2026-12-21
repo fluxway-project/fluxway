@@ -12,31 +12,31 @@ from unittest.mock import MagicMock
 import pytest
 
 from fluxway.control_plane.flow_control.manager import FlowControlManager
-from fluxway.spmd_runtime.driver.synchronizer import (
+from fluxway.spmd_runtime.coordinator.synchronizer import (
     MaxRankStepSkewSyncPolicy,
     SPMDSynchronizer,
 )
-from fluxway.spmd_runtime.driver.driver import SPMDDriver
-from fluxway.spmd_runtime.driver.credit import (
+from fluxway.spmd_runtime.coordinator.coordinator import SPMDCoordinator
+from fluxway.spmd_runtime.coordinator.credit import (
     CreditEdge,
     CreditUpdate,
     CreditWindow,
     UpstreamCreditState,
     build_credit_edges,
-    credit_topology_for_driver,
+    credit_topology_for_coordinator,
 )
-from fluxway.control_plane.async_manager.manager import AsyncStepManager
+from fluxway.control_plane.step_progress import StepProgressTracker
 from fluxway.common.graph import (
     DependencySpec,
     OperatorKey,
 )
 from fluxway.common.tensor.mesh import DeviceMesh
-from fluxway.common.graph.config import Graph, Node
+from fluxway.common.graph.config import Graph, GraphNode
 from fluxway.common.types.configs import (
     AsyncStepConfig,
-    DriverHeartbeat,
-    DriverState,
-    DriverStatus,
+    CoordinatorHeartbeat,
+    CoordinatorState,
+    CoordinatorStatus,
     FlowControlState,
     WorkerHeartbeat,
     WorkerStatus,
@@ -85,7 +85,7 @@ def _planned_graph(
     return Graph(
         name=name,
         nodes={
-            spmd_id: Node(
+            spmd_id: GraphNode(
                 spmd_class=object,
                 name=spmd_id,
                 resource_profile=compiled_graph.spmd(spmd_id).resource_profile,
@@ -253,18 +253,18 @@ def test_max_rank_step_skew_sync_policy_invariants():
 
 
 # =============================================================================
-# 2. Inter-SPMD: Driver Credit Tests
+# 2. Inter-SPMD: Coordinator Credit Tests
 # =============================================================================
 
 
-def test_driver_credit_edge_limit():
+def test_coordinator_credit_edge_limit():
     op_a = "produce"
     op_b = "consume"
     meta_a = OperatorSpec(name=op_a)
     meta_b = OperatorSpec(name=op_b, async_policy=AsyncPolicy.pipelined(depth=3))
     edge = _dependency_edge("A", op_a, "B", op_b)
     graph = _planned_graph(
-        name="driver-credit-edge-limit",
+        name="coordinator-credit-edge-limit",
         operators_by_spmd={"A": {op_a: meta_a}, "B": {op_b: meta_b}},
         edges=(edge,),
     )
@@ -273,7 +273,9 @@ def test_driver_credit_edge_limit():
         graph.require_compiled_graph(),
         AsyncStepConfig(),
     )
-    upstream_edges, downstream_edges = credit_topology_for_driver("A", credit_edges)
+    upstream_edges, downstream_edges = credit_topology_for_coordinator(
+        "A", credit_edges
+    )
     assert downstream_edges == ()
     state = UpstreamCreditState(upstream_edges, epoch=0)
     assert state.allowed_steps() == {op_a: 2}
@@ -309,7 +311,7 @@ def test_strict_barrier_waits_for_disconnected_branches_and_reentrant_paths():
         "z"
     ).spec.runtime_policy.schedule.phase_ordering == ("z", "a")
     manager = FlowControlManager(graph)
-    assert manager.initial_windows_for_driver("B") == (CreditWindow(0, "z", 0),)
+    assert manager.initial_windows_for_coordinator("B") == (CreditWindow(0, "z", 0),)
     for sid, name in [("D", "fast"), ("A", "read"), ("B", "z"), ("C", "mid")]:
         assert manager.observe_op_completed(sid, name, 1) == {}
     released = manager.observe_op_completed("B", "a", 1)
@@ -334,7 +336,7 @@ def test_strict_sync_rejects_global_same_step_cycle():
         )
 
 
-def test_driver_credit_ignores_local_only_edges_for_flow_control():
+def test_coordinator_credit_ignores_local_only_edges_for_flow_control():
     op_a = "prepare"
     op_b = "train"
     meta_a = OperatorSpec(name=op_a)
@@ -347,16 +349,16 @@ def test_driver_credit_ignores_local_only_edges_for_flow_control():
         local_only=True,
     )
     graph = _planned_graph(
-        name="driver-credit-local-only",
+        name="coordinator-credit-local-only",
         operators_by_spmd={"Dense": {op_a: meta_a, op_b: meta_b}},
         edges=(edge,),
     )
     assert build_credit_edges(graph.require_compiled_graph(), AsyncStepConfig()) == ()
 
 
-def test_driver_credit_uses_min_per_source_op_and_keeps_other_ops_independent():
+def test_coordinator_credit_uses_min_per_source_op_and_keeps_other_ops_independent():
     graph = _planned_graph(
-        name="driver-credit-source-op-minimum",
+        name="coordinator-credit-source-op-minimum",
         operators_by_spmd={
             "A": {
                 "forward": OperatorSpec(name="forward"),
@@ -388,7 +390,9 @@ def test_driver_credit_uses_min_per_source_op_and_keeps_other_ops_independent():
         graph.require_compiled_graph(),
         AsyncStepConfig(),
     )
-    upstream_edges, _downstream_edges = credit_topology_for_driver("A", credit_edges)
+    upstream_edges, _downstream_edges = credit_topology_for_coordinator(
+        "A", credit_edges
+    )
     state = UpstreamCreditState(upstream_edges, epoch=0)
 
     assert state.allowed_steps() == {"forward": 1, "metrics": 9}
@@ -413,11 +417,11 @@ def test_heartbeat_contract_excludes_progress_and_backpressure_fields():
         timestamp=1.0,
         status=WorkerStatus.RUNNING,
     )
-    driver_heartbeat = DriverHeartbeat(
+    coordinator_heartbeat = CoordinatorHeartbeat(
         spmd_id="A",
         timestamp=1.0,
-        status=DriverStatus.HEALTHY,
-        state=DriverState.RUNNING,
+        status=CoordinatorStatus.HEALTHY,
+        state=CoordinatorState.RUNNING,
         num_workers=1,
         healthy_num_workers=1,
         workers_ready=True,
@@ -429,7 +433,7 @@ def test_heartbeat_contract_excludes_progress_and_backpressure_fields():
         "telemetry",
         "mailbox_status",
     }
-    removed_driver_fields = {
+    removed_coordinator_fields = {
         "completed_step_count",
         "blocked_ops",
         "is_downstream_busy",
@@ -438,7 +442,7 @@ def test_heartbeat_contract_excludes_progress_and_backpressure_fields():
     }
 
     assert removed_worker_fields.isdisjoint(worker_heartbeat.as_dict())
-    assert removed_driver_fields.isdisjoint(driver_heartbeat.as_dict())
+    assert removed_coordinator_fields.isdisjoint(coordinator_heartbeat.as_dict())
 
 
 def test_flow_control_manager_produces_controller_authoritative_windows():
@@ -456,7 +460,7 @@ def test_flow_control_manager_produces_controller_authoritative_windows():
     )
     manager = FlowControlManager(graph, AsyncStepConfig())
 
-    assert manager.initial_windows_for_driver("A") == (
+    assert manager.initial_windows_for_coordinator("A") == (
         CreditWindow(epoch=0, op_name="produce", allowed_step=2),
     )
     assert manager.observe_op_completed("B", "consume", 3) == {
@@ -466,7 +470,7 @@ def test_flow_control_manager_produces_controller_authoritative_windows():
     manager.report_state(
         FlowControlState(spmd_id="A", timestamp=1.0, paused=True, epoch=0)
     )
-    state = manager.state_for_driver("A")
+    state = manager.state_for_coordinator("A")
     assert state is not None
     assert state.paused is True
     with pytest.raises(ValueError, match="epoch mismatch"):
@@ -498,20 +502,20 @@ def test_flow_control_frontier_follows_logical_completion_monotonically():
     assert manager.observe_op_completed("B", "consume", 6) == {}
 
 
-def _make_driver(spmd_id: str, controller_handle=None):
+def _make_coordinator(spmd_id: str, controller_handle=None):
     mesh = DeviceMesh(axis_names=("worker",), device_shape=(1,))
     operators = {
         "produce": OperatorSpec(name="produce"),
         "consume": OperatorSpec(name="consume"),
     }
     config = single_spmd_config(
-        name="async-mechanisms-driver-test",
+        name="async-mechanisms-coordinator-test",
         spmd_id=spmd_id,
         mesh=mesh,
         operators=operators,
     )
     # pyrefly: ignore [missing-attribute]
-    return SPMDDriver.__ray_actor_class__(
+    return SPMDCoordinator.__ray_actor_class__(
         spmd_id=spmd_id,
         config=config,
         placement_group=object(),
@@ -523,9 +527,9 @@ def _make_driver(spmd_id: str, controller_handle=None):
     )
 
 
-def test_driver_combines_controller_window_and_peer_hint_by_min():
-    driver = _make_driver("A", MagicMock())
-    driver.spmd_synchronizer.update_allowed_step = MagicMock()
+def test_coordinator_combines_controller_window_and_peer_hint_by_min():
+    coordinator = _make_coordinator("A", MagicMock())
+    coordinator.spmd_synchronizer.update_allowed_step = MagicMock()
     edge = CreditEdge(
         edge_id="A.produce->B.consume",
         source_spmd_id="A",
@@ -535,46 +539,46 @@ def test_driver_combines_controller_window_and_peer_hint_by_min():
         max_inflight_steps=2,
     )
 
-    driver.register_credit_topology({}, (edge,), (), epoch=0)
-    driver.spmd_synchronizer.update_allowed_step.assert_called_with(
+    coordinator.register_credit_topology({}, (edge,), (), epoch=0)
+    coordinator.spmd_synchronizer.update_allowed_step.assert_called_with(
         "produce", 2, epoch=0
     )
 
-    driver.spmd_synchronizer.update_allowed_step.reset_mock()
-    driver.receive_credit_update(
+    coordinator.spmd_synchronizer.update_allowed_step.reset_mock()
+    coordinator.receive_credit_update(
         "B",
         edge.edge_id,
         CreditUpdate(epoch=0, sequence=1, allowed_step=9),
     )
-    driver.spmd_synchronizer.update_allowed_step.assert_called_once_with(
+    coordinator.spmd_synchronizer.update_allowed_step.assert_called_once_with(
         "produce", 2, epoch=0
     )
 
-    driver.spmd_synchronizer.update_allowed_step.reset_mock()
-    driver.apply_credit_window(
+    coordinator.spmd_synchronizer.update_allowed_step.reset_mock()
+    coordinator.apply_credit_window(
         (CreditWindow(epoch=0, op_name="produce", allowed_step=5),)
     )
-    driver.spmd_synchronizer.update_allowed_step.assert_called_once_with(
+    coordinator.spmd_synchronizer.update_allowed_step.assert_called_once_with(
         "produce", 5, epoch=0
     )
 
-    driver.spmd_synchronizer.update_allowed_step.reset_mock()
-    driver.apply_credit_window(
+    coordinator.spmd_synchronizer.update_allowed_step.reset_mock()
+    coordinator.apply_credit_window(
         (CreditWindow(epoch=0, op_name="produce", allowed_step=4),)
     )
-    driver.spmd_synchronizer.update_allowed_step.assert_not_called()
-    assert driver.credit_manager._controller_credit_windows_by_op == {"produce": 5}
+    coordinator.spmd_synchronizer.update_allowed_step.assert_not_called()
+    assert coordinator.credit_manager._controller_credit_windows_by_op == {"produce": 5}
 
     with pytest.raises(ValueError, match="epoch mismatch"):
-        driver.apply_credit_window(
+        coordinator.apply_credit_window(
             (CreditWindow(epoch=1, op_name="produce", allowed_step=6),)
         )
 
 
-def test_driver_completion_reports_controller_and_keeps_peer_fast_path():
+def test_coordinator_completion_reports_controller_and_keeps_peer_fast_path():
     controller = MagicMock()
-    upstream_driver = MagicMock()
-    driver = _make_driver("B", controller)
+    upstream_coordinator = MagicMock()
+    coordinator = _make_coordinator("B", controller)
     edge = CreditEdge(
         edge_id="A.produce->B.consume",
         source_spmd_id="A",
@@ -583,31 +587,33 @@ def test_driver_completion_reports_controller_and_keeps_peer_fast_path():
         target_op="consume",
         max_inflight_steps=2,
     )
-    driver.register_credit_topology({"A": upstream_driver}, (), (edge,), epoch=0)
+    coordinator.register_credit_topology(
+        {"A": upstream_coordinator}, (), (edge,), epoch=0
+    )
 
-    driver._on_spmd_op_completed("B", "consume", 3)
+    coordinator._on_spmd_op_completed("B", "consume", 3)
 
     controller.report_op_completed.remote.assert_called_once_with("B", "consume", 3)
-    upstream_driver.receive_credit_update.remote.assert_called_once()
+    upstream_coordinator.receive_credit_update.remote.assert_called_once()
     downstream_id, edge_id, update = (
-        upstream_driver.receive_credit_update.remote.call_args.args
+        upstream_coordinator.receive_credit_update.remote.call_args.args
     )
     assert downstream_id == "B"
     assert edge_id == edge.edge_id
     assert update == CreditUpdate(epoch=0, sequence=1, allowed_step=5)
 
 
-def test_driver_reports_flow_control_state_outside_heartbeat():
+def test_coordinator_reports_flow_control_state_outside_heartbeat():
     controller = MagicMock()
-    driver = _make_driver("A", controller)
+    coordinator = _make_coordinator("A", controller)
 
-    driver.pause_sources()
+    coordinator.pause_sources()
     paused_state = controller.report_flow_control_state.remote.call_args.args[0]
     assert paused_state.spmd_id == "A"
     assert paused_state.paused is True
     assert paused_state.epoch == 0
 
-    driver.resume_sources()
+    coordinator.resume_sources()
     resumed_state = controller.report_flow_control_state.remote.call_args.args[0]
     assert resumed_state.spmd_id == "A"
     assert resumed_state.paused is False
@@ -625,7 +631,7 @@ def test_async_manager_reports_all_completed_at_max_steps():
             "B": {op_b: OperatorSpec(name=op_b)},
         },
     )
-    manager = AsyncStepManager(graph=graph, config=AsyncStepConfig(max_steps=3))
+    manager = StepProgressTracker(graph=graph, config=AsyncStepConfig(max_steps=3))
 
     assert manager.is_all_completed() is False
 
@@ -723,7 +729,7 @@ def test_synchronizer_credit_epoch_advancement_and_strict_sync_uniform_max_steps
     from fluxway.common.graph.policy import GraphExecutionMode
     from fluxway.common.types import AsyncStepConfig
     from fluxway.control_plane.flow_control import FlowControlManager
-    from fluxway.spmd_runtime.driver.synchronizer.spmd_sync import SPMDSynchronizer
+    from fluxway.spmd_runtime.coordinator.synchronizer.spmd_sync import SPMDSynchronizer
 
     updates: list[tuple[str, int]] = []
     sync = SPMDSynchronizer("A", num_workers=1)
@@ -736,10 +742,10 @@ def test_synchronizer_credit_epoch_advancement_and_strict_sync_uniform_max_steps
     assert updates == [("op", 5), ("op", 1)]
 
     # CreditManager rejects controller_only combined with non-empty upstream_edges
-    driver = _make_driver("A", MagicMock())
+    coordinator = _make_coordinator("A", MagicMock())
     edge = CreditEdge("A.p->B.c", "A", "p", "B", "c", max_inflight_steps=1)
     with pytest.raises(ValueError, match="controller_only"):
-        driver.credit_manager.register_credit_topology(
+        coordinator.credit_manager.register_credit_topology(
             {},
             (edge,),
             (),
@@ -747,7 +753,7 @@ def test_synchronizer_credit_epoch_advancement_and_strict_sync_uniform_max_steps
             controller_only=(CreditWindow(0, "p", 0),),
         )
 
-    # FlowControlManager rejects uneven node_max_steps under STRICT_SYNC
+    # FlowControlManager rejects uneven spmd_max_steps under STRICT_SYNC
     import fluxway as fw
     from fluxway.common.graph.decorators import operator, spmd
     from fluxway.resources import ResourceProfile
@@ -766,7 +772,7 @@ def test_synchronizer_credit_epoch_advancement_and_strict_sync_uniform_max_steps
         def run(self, x: int = 0) -> dict[str, int]:
             return {"x": x}
 
-    b = fw.Builder()
+    b = fw.GraphBuilder()
     b.add_node("s1", _Stage)
     b.add_node("s2", _Stage)
     b.add_func_edge("s1", "run", "s2", "run", tensor_map={"x": "x"})
@@ -774,5 +780,5 @@ def test_synchronizer_credit_epoch_advancement_and_strict_sync_uniform_max_steps
     with pytest.raises(ValueError, match="uniform max_steps"):
         FlowControlManager(
             g,
-            AsyncStepConfig(max_steps=4, node_max_steps={"s1": 2}),
+            AsyncStepConfig(max_steps=4, spmd_max_steps={"s1": 2}),
         )

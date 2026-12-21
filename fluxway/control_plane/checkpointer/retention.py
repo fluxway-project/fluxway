@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from fluxway.common.types.checkpoint import (
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     CheckpointCommitPermit,
     NameReference,
     CleanupReservationRequest,
@@ -14,12 +14,12 @@ from fluxway.common.types.checkpoint import (
     CheckpointCleanupIntent,
     CheckpointRetentionPolicy,
 )
-from fluxway.control_plane.checkpointer.component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponentRegistration,
     CheckpointComponentRegistry,
 )
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
-from fluxway.common.runtime.io_lane import IOLane
+from fluxway.common.runtime.async_io_loop import AsyncIOThreadLoop
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +27,7 @@ class _PublishedTargetVersion:
     artifact_id: str
     checkpoint_sequence: int
     version_id: str | bytes
-    checkpoint_objects: tuple[CheckpointObjectRef, ...]
+    checkpoint_objects: tuple[CheckpointArtifactRef, ...]
     protected: bool
 
 
@@ -41,7 +41,7 @@ class CheckpointRetentionCoordinator:
         retention_policy: CheckpointRetentionPolicy,
         retention_domains: dict[str, CheckpointRetentionPolicy] | None = None,
         *,
-        io_lane: IOLane,
+        io_lane: AsyncIOThreadLoop,
     ) -> None:
         self._registries = dict(registries)
         self._repository = repository
@@ -305,7 +305,7 @@ class CheckpointRetentionCoordinator:
     def _group_checkpoint_objects(
         self,
         manifests: tuple[CheckpointManifest, ...],
-        cleaned: frozenset[tuple[str, CheckpointObjectRef]],
+        cleaned: frozenset[tuple[str, CheckpointArtifactRef]],
     ) -> dict[tuple[str, str, str], tuple[_PublishedTargetVersion, ...]]:
         active_pins = self._active_retain_forever_checkpoint_ids(manifests)
         grouped: dict[tuple[str, str, str], list[_PublishedTargetVersion]] = {}
@@ -317,7 +317,7 @@ class CheckpointRetentionCoordinator:
                         *publication.shared_records,
                         *(partition.record for partition in publication.partitions),
                     ]
-                    by_checkpoint_object: dict[str, list[CheckpointObjectRef]] = {}
+                    by_checkpoint_object: dict[str, list[CheckpointArtifactRef]] = {}
                     for record in records:
                         for checkpoint_object in record.checkpoint_objects:
                             if checkpoint_object.component_id != component_id:
@@ -448,9 +448,9 @@ class CheckpointRetentionCoordinator:
 
     @staticmethod
     def _checkpoint_objects_by_version(
-        checkpoint_objects: tuple[CheckpointObjectRef, ...],
-    ) -> dict[str | bytes, tuple[CheckpointObjectRef, ...]]:
-        grouped: dict[str | bytes, list[CheckpointObjectRef]] = {}
+        checkpoint_objects: tuple[CheckpointArtifactRef, ...],
+    ) -> dict[str | bytes, tuple[CheckpointArtifactRef, ...]]:
+        grouped: dict[str | bytes, list[CheckpointArtifactRef]] = {}
         for checkpoint_object in checkpoint_objects:
             grouped.setdefault(checkpoint_object.version_id, []).append(
                 checkpoint_object

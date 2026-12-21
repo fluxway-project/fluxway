@@ -44,7 +44,7 @@ from fluxway.common.graph.policy import (
     ArgumentType,
     AsyncPolicy,
     GraphExecutionMode,
-    PeriodicBarrierConfig,
+    PeriodicInputBarrierConfig,
     SchedulePolicy,
 )
 from fluxway.common.graph.schedule_semantics import compile_phase_schedule
@@ -70,18 +70,18 @@ class _ShardingReferenceResolver:
                     f"Operator {operator.key!r} output names and logical TUUIDs "
                     "differ in length."
                 )
-            for port, tuuid in zip(
+            for port, logical_tensor_id in zip(
                 output_names,
                 operator.output_uuids,
                 strict=True,
             ):
-                if tuuid in producers:
+                if logical_tensor_id in producers:
                     raise ValueError(
-                        f"Operators {producers[tuuid].name} and "
+                        f"Operators {producers[logical_tensor_id].name} and "
                         f"{operator.key.spmd_id}.{operator.key.op_id}:{port} share "
-                        f"logical TUUID {tuuid}."
+                        f"logical TUUID {logical_tensor_id}."
                     )
-                producers[tuuid] = _LogicalTensorProducer(
+                producers[logical_tensor_id] = _LogicalTensorProducer(
                     operator=operator.key,
                     port=port,
                     sharding=operator.output_sharding.get(port),
@@ -94,21 +94,23 @@ class _ShardingReferenceResolver:
     def compile_logical_tensors(self) -> tuple[CompiledLogicalTensor, ...]:
         return tuple(
             CompiledLogicalTensor(
-                logical_tuuid=tuuid,
+                logical_tensor_id=logical_tensor_id,
                 producer=producer.operator,
                 producer_port=producer.port,
                 producer_sharding=producer.sharding,
                 effective_sharding=(
-                    None if producer.sharding is None else self.resolve_producer(tuuid)
+                    None
+                    if producer.sharding is None
+                    else self.resolve_producer(logical_tensor_id)
                 ),
             )
-            for tuuid, producer in sorted(self._producers.items())
+            for logical_tensor_id, producer in sorted(self._producers.items())
         )
 
-    def resolve_producer(self, tuuid: int) -> ShardingSpec:
-        producer = self._require_producer(tuuid, requested_by=None)
+    def resolve_producer(self, logical_tensor_id: int) -> ShardingSpec:
+        producer = self._require_producer(logical_tensor_id, requested_by=None)
         return self._resolve_tuuid(
-            tuuid,
+            logical_tensor_id,
             requested_by=producer.name,
             trace=(),
         )
@@ -192,7 +194,7 @@ class _ShardingReferenceResolver:
                 trace=(*trace, endpoint),
             )
         else:
-            reference_tuuid = routing.tuuid
+            reference_tuuid = routing.logical_tensor_id
             if reference_tuuid is None:
                 raise ValueError(
                     f"Referential sharding for {requested_by} has unresolved path "
@@ -208,14 +210,14 @@ class _ShardingReferenceResolver:
 
     def _resolve_tuuid(
         self,
-        tuuid: int,
+        logical_tensor_id: int,
         *,
         requested_by: str,
         trace: tuple[int, ...],
     ) -> ShardingSpec:
-        if tuuid in trace:
-            cycle_start = trace.index(tuuid)
-            cycle = (*trace[cycle_start:], tuuid)
+        if logical_tensor_id in trace:
+            cycle_start = trace.index(logical_tensor_id)
+            cycle = (*trace[cycle_start:], logical_tensor_id)
             names = " -> ".join(
                 self._require_producer(item, requested_by=requested_by).name
                 for item in cycle
@@ -223,10 +225,10 @@ class _ShardingReferenceResolver:
             raise ValueError(
                 f"Referential sharding cycle while resolving {requested_by}: {names}."
             )
-        cached = self._resolved.get(tuuid)
+        cached = self._resolved.get(logical_tensor_id)
         if cached is not None:
             return cached
-        producer = self._require_producer(tuuid, requested_by=requested_by)
+        producer = self._require_producer(logical_tensor_id, requested_by=requested_by)
         sharding = producer.sharding
         if sharding is None:
             raise ValueError(
@@ -238,7 +240,7 @@ class _ShardingReferenceResolver:
                 sharding.routing,
                 requested_by=producer.name,
             )
-            reference_tuuid = sharding.routing.tuuid
+            reference_tuuid = sharding.routing.logical_tensor_id
             if reference_tuuid is None:
                 raise ValueError(
                     f"Referential sharding for {producer.name} has unresolved path "
@@ -249,9 +251,9 @@ class _ShardingReferenceResolver:
                 requested_by=(
                     f"{producer.name} through reference {sharding.routing.path!r}"
                 ),
-                trace=(*trace, tuuid),
+                trace=(*trace, logical_tensor_id),
             )
-        self._resolved[tuuid] = sharding
+        self._resolved[logical_tensor_id] = sharding
         return sharding
 
     @staticmethod
@@ -269,16 +271,16 @@ class _ShardingReferenceResolver:
 
     def _require_producer(
         self,
-        tuuid: int,
+        logical_tensor_id: int,
         *,
         requested_by: str | None,
     ) -> _LogicalTensorProducer:
         try:
-            return self._producers[tuuid]
+            return self._producers[logical_tensor_id]
         except KeyError as exc:
             context = f" for {requested_by}" if requested_by is not None else ""
             raise ValueError(
-                f"Referential sharding{context} resolves to logical TUUID {tuuid}, "
+                f"Referential sharding{context} resolves to logical TUUID {logical_tensor_id}, "
                 "which has no producer port."
             ) from exc
 
@@ -543,11 +545,11 @@ def _apply_strict_sync_execution_mode(
         sid = spmd.spmd_id
         for op_name, spec in spmd.operators.items():
             if (
-                isinstance(spec.barrier_config, PeriodicBarrierConfig)
+                isinstance(spec.barrier_config, PeriodicInputBarrierConfig)
                 and spec.barrier_config.n > 1
             ):
                 raise ValueError(
-                    f"STRICT_SYNC does not support PeriodicBarrierConfig(n={spec.barrier_config.n}) "
+                    f"STRICT_SYNC does not support PeriodicInputBarrierConfig(n={spec.barrier_config.n}) "
                     f"on {sid}.{op_name} (requires multiple upstream steps per single step)."
                 )
         orders[sid] = []
@@ -759,7 +761,7 @@ def _validate_dependencies(
                 "out",
                 transfer.source.name,
             )
-            tuuid = port_tuuids[source_slot]
+            logical_tensor_id = port_tuuids[source_slot]
             target_slot: PortSlot = (
                 dependency.target.spmd_id,
                 dependency.target.op_id,
@@ -767,12 +769,12 @@ def _validate_dependencies(
                 transfer.target.name,
             )
             existing = port_tuuids.get(target_slot)
-            if existing is not None and existing != tuuid:
+            if existing is not None and existing != logical_tensor_id:
                 raise ValueError(
                     f"Input port {target_slot!r} is bound to TUUID {existing}, "
-                    f"not producer TUUID {tuuid}."
+                    f"not producer TUUID {logical_tensor_id}."
                 )
-            port_tuuids[target_slot] = tuuid
+            port_tuuids[target_slot] = logical_tensor_id
         dependencies_by_key[dependency.key] = dependency
     for dependency in dependencies_by_key.values():
         symmetric_key = dependency.symmetric_to
@@ -925,10 +927,7 @@ def _compile_operators(
             },
             execution_layout=compile_execution_layout(
                 declarations[key.spmd_id].mesh,
-                unit_size=facts.spec.interleave_unit_size
-                if facts.spec.is_interleaved
-                else None,
-                groups=facts.spec.execution_groups,
+                groups=facts.spec.step_cycle_active_rank_groups,
             ),
         )
         for key, facts in operator_facts.items()
@@ -1030,7 +1029,7 @@ def _compile_transfer(
     dependency_code: int,
     transfer_code: int,
 ) -> CompiledTensorTransfer:
-    logical_tuuid = port_tuuids[
+    logical_tensor_id = port_tuuids[
         (
             dependency.source.spmd_id,
             dependency.source.op_id,
@@ -1056,7 +1055,7 @@ def _compile_transfer(
         spec=transfer,
         transfer_code=transfer_code,
         dependency_code=dependency_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         source_sharding=source_sharding,
         target_sharding=target_sharding,
     )

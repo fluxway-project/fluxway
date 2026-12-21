@@ -57,7 +57,7 @@ ArithmeticSPMD = fw.bind_spmd(
     consume={"input_sharding": {"values": replicated}},
     finish={},
 )
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node("source", ArithmeticSPMD)
 builder.add_node("target", ArithmeticSPMD)
 builder.add_func_edge(
@@ -182,7 +182,7 @@ single-child layers when you need every SPMD visible.
 | `graph_id`, `graph_generation`, `spmd_id`, `op_id`, `function_id` | Identify the compiled graph and callable |
 | `input_signature_id`, `output_signature_id`, `dependency_code` | Identify ports and dependencies |
 | `async_mode`, `async_depth`, `async_commit`, `async_max_staleness` | Describe concurrency limits |
-| `state_access`, `state_resources` | Describe state serialization |
+| `state_access`, `state_lock_domains` | Describe state serialization |
 | `schedule_kind`, `schedule_base_priority`, `schedule_phase`, `schedule_lane` | Describe scheduling choices |
 | `schedule_phase_order`, `schedule_phase_dependencies`, `schedule_phase_priorities` | Describe phase relations |
 | `schedule_lane_order`, `schedule_lane_priorities` | Describe lane ordering and priority |

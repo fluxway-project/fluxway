@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from fluxway.common.types.checkpoint import (
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CheckpointCommitPermit,
     SaveSession,
@@ -14,13 +14,13 @@ from fluxway.common.types.checkpoint import (
     RestoreSession,
     CheckpointCut,
     CheckpointObjectRecord,
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     TopologyMismatchError,
     TopologySnapshot,
 )
 from fluxway.control_plane.checkpointer import (
     OrbaxCheckpointComponent,
-    WorkerLocalCheckpointComponent,
+    CloudpickleCheckpointComponent,
 )
 from fluxway.control_plane.checkpointer import orbax_component as orbax_module
 
@@ -70,9 +70,11 @@ async def test_worker_local_records_require_exact_topology(tmp_path):
         component_id="local",
         component_checkpoint=cast(Any, None),
     )
-    component = WorkerLocalCheckpointComponent("local", save, restore)
+    component = CloudpickleCheckpointComponent("local", save, restore)
     await component.open(
-        CheckpointRuntime(CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0)
+        CheckpointRuntimeContext(
+            CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0
+        )
     )
     await component.prepare_save(save_session)
     prepared = await component.save(save_session)
@@ -125,7 +127,9 @@ async def test_orbax_rollback_is_safe_when_cleanup_races(tmp_path, monkeypatch):
     )
     component = OrbaxCheckpointComponent("orbax", save, restore, layout)
     await component.open(
-        CheckpointRuntime(CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0)
+        CheckpointRuntimeContext(
+            CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0
+        )
     )
     staging = component._staging_root(session.attempt_id) / "shared"
     staging.mkdir(parents=True)
@@ -177,7 +181,9 @@ async def test_orbax_rollback_removes_regular_completion_marker(tmp_path):
     )
     component = OrbaxCheckpointComponent("orbax", save, restore, layout)
     await component.open(
-        CheckpointRuntime(CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0)
+        CheckpointRuntimeContext(
+            CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0
+        )
     )
     marker = component._staging_root(session.attempt_id) / ".shared-save-complete"
     marker.parent.mkdir(parents=True)
@@ -218,7 +224,7 @@ async def test_orbax_restore_rejects_noncollective_topology(tmp_path, monkeypatc
     )
     record = CheckpointObjectRecord(
         checkpoint_objects=(
-            CheckpointObjectRef(
+            CheckpointArtifactRef(
                 component_id="orbax",
                 checkpoint_object_id="state",
                 version_id="snapshot",

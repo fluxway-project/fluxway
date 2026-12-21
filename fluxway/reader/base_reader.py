@@ -16,6 +16,7 @@ from fluxway.common.ingestion import IngestionLayoutActivation
 class BaseReader:
     """Base implementation for data-producing SPMD readers."""
 
+    _fluxway_is_reader_class: bool = True
     rank: int
     world_size: int
     static_args: dict[str, Any]

@@ -20,7 +20,7 @@ from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.graph.spec import OperatorSpec
 from fluxway.profiler import (
     CausalClockViolation,
-    MissingAxonNativeHlc,
+    MissingAxonNativeHybridLogicalClockError,
     MissingTraceMetadata,
     ProfilerBufferExhausted,
     ProfilerConfig,
@@ -28,7 +28,10 @@ from fluxway.profiler import (
     ProfilerLevel,
     ProfilerRuntimeFactory,
 )
-from fluxway.profiler.clock import AxonNativeHlcBridge, RayFluxwayHlcBridge
+from fluxway.profiler.clock import (
+    AxonNativeHybridLogicalClockBridge,
+    RayHybridLogicalClockBridge,
+)
 from fluxway.profiler.hierarchy import (
     TRACE_ROOT_TRACK_NAME,
     TraceTrackHierarchy,
@@ -53,18 +56,19 @@ from fluxway.profiler.recorder import (
     TraceRecorder,
 )
 from fluxway.profiler.user_api import activate_user_profiler
-from fluxway.profiler.wrappers import (
-    TracingLocalStepPlanExecutor,
-    TracingWorkerMailbox,
-)
+from fluxway.profiler.wrappers import TracingLocalStepPlanExecutor
 from fluxway.profiler.snapshots import merge_profiler_snapshots
 from fluxway.profiler.filtering import filter_steady_state_records
 from fluxway.profiler.filtering import StepFilter
-from fluxway.control_plane.controller import ControllerActor
-from fluxway.rpc import DataPlaneCallable, ReceiverIngressCompletion
+from fluxway.control_plane.controller import ControlPlaneController
+from fluxway.rpc import DataPlaneSender, ReceiverIngressCompletion
 from fluxway.rpc import TransportFrameEnvelope
 from tests.compiled_graph_fixtures import compiled_spmd_spec
-from fluxway.spmd_runtime.worker.mailbox import WorkerMailbox
+from fluxway.spmd_runtime.worker.mailbox import (
+    TracingWorkerMailbox,
+    WorkerMailbox,
+    create_worker_mailbox,
+)
 from fluxway.spmd_runtime.worker.local_plan import LocalStepContext, LocalStepPlan
 from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
 from fluxway.spmd_runtime.worker.user_callable_executor import (
@@ -73,7 +77,7 @@ from fluxway.spmd_runtime.worker.user_callable_executor import (
     UserCallableExecutor,
     UserCallableSpec,
 )
-from fluxway.transport.manifest import DependencyDecision, TransportFrameHeader
+from fluxway.transport.frame import DependencyDecision, TransportFrameHeader
 
 
 _TRACE_OPERATOR_SPEC = OperatorSpec(
@@ -103,7 +107,7 @@ def test_disabled_factory_returns_canonical_objects():
     )
     executor = object()
     handlers = {0: object()}
-    mailbox = factory.create_worker_mailbox()
+    mailbox = create_worker_mailbox(factory)
 
     assert factory.enabled is False
     assert factory.data_plane_backend_executor(executor) is executor
@@ -120,7 +124,7 @@ def test_enabled_factory_creates_tracing_mailbox(tmp_path):
     )
     executor = object()
     handlers = {0: _RayLikeDataPlane()}
-    mailbox = factory.create_worker_mailbox()
+    mailbox = create_worker_mailbox(factory)
 
     assert factory.enabled is True
     assert factory.data_plane_backend_executor(executor) is not executor
@@ -172,7 +176,7 @@ async def test_tracing_mailbox_preserves_dependency_decision_barrier(tmp_path):
     factory = ProfilerRuntimeFactory.from_config(
         config, process_name="worker/spmd/rank:0"
     )
-    mailbox = factory.create_worker_mailbox()
+    mailbox = create_worker_mailbox(factory)
     ready: list[tuple[str, int]] = []
     mailbox.set_ready_callback(lambda op_name, step: ready.append((op_name, step)))
 
@@ -577,17 +581,17 @@ async def test_steady_state_filter_removes_lifecycle_records():
     recorder = TraceRecorder(
         TraceArena(buffer_bytes=8 * RECORD_BYTES),
         run_id="run",
-        process_name="driver/spmd/driver",
+        process_name="coordinator/spmd/coordinator",
     )
-    async with recorder.driver_initialize(worker_count=1):
+    async with recorder.coordinator_initialize(worker_count=1):
         pass
-    async with recorder.driver_drain(target_step=3, worker_count=1):
+    async with recorder.coordinator_drain(target_step=3, worker_count=1):
         pass
 
     filtered = filter_steady_state_records(recorder.arena.snapshot(), recorder.metadata)
     names = [recorder.metadata.name_for(int(row[4])) for row in filtered]
 
-    assert names == ["driver.drain"]
+    assert names == ["coordinator.drain"]
 
 
 @pytest.mark.asyncio
@@ -614,7 +618,7 @@ async def test_controller_export_includes_control_plane_snapshot(
         run_id=config.run_id,
         process_name="worker/embedding/rank:0",
     )
-    controller_class = cast(Any, ControllerActor).__ray_actor_class__
+    controller_class = cast(Any, ControlPlaneController).__ray_actor_class__
     controller = controller_class.__new__(controller_class)
     controller._profiler_config = config
     controller._profiler_runtime = ProfilerRuntimeFactory(controller_recorder)
@@ -710,7 +714,7 @@ def test_causal_clock_violation_carries_sender_receiver_hlc():
 
 def test_ray_hlc_bridge_merges_sender_carrier():
     carrier = TraceCarrier.root("run").child("send")
-    received = RayFluxwayHlcBridge().receive(carrier)
+    received = RayHybridLogicalClockBridge().receive(carrier)
 
     assert received.receiver_hlc_physical_ns >= carrier.sender_hlc_physical_ns
     assert (
@@ -722,7 +726,7 @@ def test_ray_hlc_bridge_merges_sender_carrier():
 def test_axon_native_hlc_bridge_uses_native_metadata():
     carrier = TraceCarrier.root("run").child("send")
     result = _AxonResult(native_hlc_physical_ns=123, native_hlc_logical=4)
-    received = AxonNativeHlcBridge().receive_result(carrier, result)
+    received = AxonNativeHybridLogicalClockBridge().receive_result(carrier, result)
 
     assert received.receiver_hlc_physical_ns == 123
     assert received.receiver_hlc_logical == 4
@@ -730,8 +734,8 @@ def test_axon_native_hlc_bridge_uses_native_metadata():
 
 def test_axon_native_hlc_bridge_rejects_missing_metadata():
     carrier = TraceCarrier.root("run").child("send")
-    with pytest.raises(MissingAxonNativeHlc) as exc_info:
-        AxonNativeHlcBridge().receive_result(carrier, object())
+    with pytest.raises(MissingAxonNativeHybridLogicalClockError) as exc_info:
+        AxonNativeHybridLogicalClockBridge().receive_result(carrier, object())
     assert exc_info.value.code == "missing_axon_native_hlc"
     assert exc_info.value.context == {
         "result_type": "object",
@@ -795,8 +799,8 @@ def test_trace_hierarchy_models_fluxway_abstractions():
     worker = TraceTrackHierarchy.from_track_name(
         "worker/InputProcessor/rank:0/transport/send"
     )
-    driver = TraceTrackHierarchy.from_track_name(
-        "driver/InputProcessor/driver/checkpoint"
+    coordinator = TraceTrackHierarchy.from_track_name(
+        "coordinator/InputProcessor/coordinator/checkpoint"
     )
     controller = TraceTrackHierarchy.from_track_name("controller/fsm/transition")
     scheduler = TraceTrackHierarchy.from_track_name(
@@ -813,8 +817,8 @@ def test_trace_hierarchy_models_fluxway_abstractions():
         "transport",
     )
     assert worker.leaf_name == "send"
-    assert driver.groups == ("SPMDs", "InputProcessor", "driver")
-    assert driver.leaf_name == "checkpoint"
+    assert coordinator.groups == ("SPMDs", "InputProcessor", "coordinator")
+    assert coordinator.leaf_name == "checkpoint"
     assert controller.groups == ("Controller", "fsm")
     assert controller.leaf_name == "transition"
     assert scheduler.groups == (
@@ -1143,7 +1147,7 @@ class _AxonResult:
     native_hlc_logical: int
 
 
-class _RayLikeDataPlane(DataPlaneCallable):
+class _RayLikeDataPlane(DataPlaneSender):
     def __init__(self) -> None:
         self.transport_calls = 0
         self.control_calls = 0
@@ -1158,24 +1162,24 @@ class _RayLikeDataPlane(DataPlaneCallable):
 
 
 @pytest.mark.asyncio
-async def test_driver_checkpoint_spans_record_canonical_checkpoint_id():
+async def test_coordinator_checkpoint_spans_record_canonical_checkpoint_id():
     recorder = TraceRecorder(
         TraceArena(buffer_bytes=64 * 1024),
         run_id="run",
-        process_name="driver/spmd/driver",
+        process_name="coordinator/spmd/coordinator",
     )
-    async with recorder.driver_snapshot(
+    async with recorder.coordinator_snapshot(
         checkpoint_id="chk_snap_test", target_step=42, worker_count=3
     ):
         pass
-    async with recorder.driver_restore(
+    async with recorder.coordinator_restore(
         checkpoint_id="chk_restore_test", worker_count=3
     ):
         pass
 
     rows = recorder.arena.snapshot()
     names = [recorder.metadata.name_for(int(row[4])) for row in rows]
-    assert names == ["driver.snapshot", "driver.restore"]
+    assert names == ["coordinator.snapshot", "coordinator.restore"]
 
     snap_row = rows[0]
     snap_fields = recorder.metadata.payload_fields_for(int(snap_row[4]))
@@ -1200,8 +1204,8 @@ async def test_driver_checkpoint_spans_record_canonical_checkpoint_id():
 @pytest.mark.asyncio
 async def test_best_effort_preserves_live_peer_when_worker_times_out():
     from types import SimpleNamespace as NS
-    from fluxway.control_plane.controller import ControllerActor
-    from fluxway.spmd_runtime.driver.executor.ray_executor import RayWorkerExecutor
+    from fluxway.control_plane.controller import ControlPlaneController
+    from fluxway.spmd_runtime.coordinator.executor.ray_executor import RayWorkerExecutor
 
     def worker(delay):
         return NS(
@@ -1217,11 +1221,13 @@ async def test_best_effort_preserves_live_peer_when_worker_times_out():
             cast(Any, executor), **kwargs
         )
 
-    driver = NS(export_profiler_snapshots=NS(remote=capture))
-    mgr = NS(get_all_spmd_ids=lambda: ["test"], get_driver_handle=lambda _: driver)
+    coordinator = NS(export_profiler_snapshots=NS(remote=capture))
+    mgr = NS(
+        get_all_spmd_ids=lambda: ["test"], get_coordinator_handle=lambda _: coordinator
+    )
     ctrl = NS(_spmd_manager=mgr, spmd_manager=mgr)
     result = await cast(
-        Any, ControllerActor
+        Any, ControlPlaneController
     ).__ray_metadata__.modified_class.capture_profiler_snapshots(
         ctrl, timeout_s=0.05, best_effort=True
     )
@@ -1422,7 +1428,7 @@ async def test_graph_execution_profile_window_and_recording_control(shift_ms):
     from fluxway.common.graph import compile_graph
     from fluxway.common.graph.spec import OperatorSpec
     from fluxway.common.tensor.mesh import DeviceMesh
-    from fluxway.control_plane.controller import ControllerActor
+    from fluxway.control_plane.controller import ControlPlaneController
     from fluxway.control_plane.execution import GraphExecution
     from fluxway.profiler import profile_execution
     from tests.compiled_graph_fixtures import compiled_spmd_spec
@@ -1485,14 +1491,16 @@ async def test_graph_execution_profile_window_and_recording_control(shift_ms):
         snapshot = worker_recorder.transition(change)
         return {0: snapshot} if snapshot else None
 
-    driver = NS(
+    coordinator = NS(
         set_profiler_recording=_Remote(set_worker_rec),
         export_profiler_snapshots=_Remote(
             lambda **kwargs: {0: worker_recorder.snapshot()}
         ),
     )
-    mgr = NS(get_all_spmd_ids=lambda: ["node"], get_driver_handle=lambda _: driver)
-    raw_ctrl_cls = cast(Any, ControllerActor).__ray_actor_class__
+    mgr = NS(
+        get_all_spmd_ids=lambda: ["node"], get_coordinator_handle=lambda _: coordinator
+    )
+    raw_ctrl_cls = cast(Any, ControlPlaneController).__ray_actor_class__
     ctrl = raw_ctrl_cls.__new__(raw_ctrl_cls)
     ctrl._profiler_config = None
     ctrl._profiler_runtime = ProfilerRuntimeFactory(ctrl_recorder)
@@ -1574,7 +1582,7 @@ async def test_attach_to_running_worker_preserves_pending_work():
         config=_make_config(DeviceMesh(("dp",), (1,)), "compute"),
         rank=0,
         spmd_id="embedding",
-        driver_handle=object(),
+        coordinator_handle=object(),
     )
     assert not worker._profiler_runtime.enabled
     mailbox = worker._mailbox

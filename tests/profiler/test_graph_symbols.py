@@ -93,10 +93,10 @@ def test_graph_trace_symbols_preserve_fanout_endpoints_and_data_ports():
     symbols = GraphTraceSymbols.from_compiled_graph(graph)
     first, second = graph.dependencies[0].transfers
 
-    assert first.logical_tuuid == second.logical_tuuid
+    assert first.logical_tensor_id == second.logical_tensor_id
     assert symbols.transfer(first.transfer_code).target_port == "left.ids"
     assert symbols.transfer(second.transfer_code).target_port == "right.ids"
-    assert symbols.tensor(first.logical_tuuid).source_port == "batch.ids"
+    assert symbols.tensor(first.logical_tensor_id).source_port == "batch.ids"
 
     operator = symbols.operator(OperatorKey("target", "consume"))
     assert operator.function_id == "training.Target.consume"
@@ -119,7 +119,7 @@ def test_graph_trace_symbols_reject_mapping_identity_mismatches():
     symbols = GraphTraceSymbols.from_compiled_graph(_graph())
     operator_key, operator = next(iter(symbols.operators.items()))
     transfer_code, transfer = next(iter(symbols.transfers.items()))
-    logical_tuuid, tensor = next(iter(symbols.logical_tensors.items()))
+    logical_tensor_id, tensor = next(iter(symbols.logical_tensors.items()))
 
     with pytest.raises(GraphTraceSymbolConflict, match="operator"):
         replace(
@@ -129,13 +129,13 @@ def test_graph_trace_symbols_reject_mapping_identity_mismatches():
     with pytest.raises(GraphTraceSymbolConflict, match="transfer"):
         replace(symbols, transfers={transfer_code + 100: transfer})
     with pytest.raises(GraphTraceSymbolConflict, match="logical_tensor"):
-        replace(symbols, logical_tensors={logical_tuuid + 100: tensor})
+        replace(symbols, logical_tensors={logical_tensor_id + 100: tensor})
 
 
 def test_graph_trace_symbols_reject_cross_reference_drift():
     symbols = GraphTraceSymbols.from_compiled_graph(_graph())
     transfer_code, transfer = next(iter(symbols.transfers.items()))
-    logical_tuuid, tensor = next(iter(symbols.logical_tensors.items()))
+    logical_tensor_id, tensor = next(iter(symbols.logical_tensors.items()))
 
     with pytest.raises(GraphTraceSymbolConflict, match="target input port"):
         replace(
@@ -150,7 +150,7 @@ def test_graph_trace_symbols_reject_cross_reference_drift():
             symbols,
             logical_tensors={
                 **symbols.logical_tensors,
-                logical_tuuid: replace(tensor, source_port="not-a-port"),
+                logical_tensor_id: replace(tensor, source_port="not-a-port"),
             },
         )
     with pytest.raises(GraphTraceSymbolConflict, match="unknown logical TUUID"):
@@ -158,7 +158,7 @@ def test_graph_trace_symbols_reject_cross_reference_drift():
             symbols,
             transfers={
                 **symbols.transfers,
-                transfer_code: replace(transfer, logical_tuuid=999),
+                transfer_code: replace(transfer, logical_tensor_id=999),
             },
         )
 
@@ -224,7 +224,7 @@ async def test_perfetto_writer_adds_graph_symbols_without_widening_records(tmp_p
         async with recorder.worker_assemble_tensor(
             op_name="consume",
             transfer_code=transfer.transfer_code,
-            logical_tuuid=transfer.logical_tuuid,
+            logical_tensor_id=transfer.logical_tensor_id,
             step=3,
             sender_count=1,
             shard_count=1,
@@ -301,7 +301,7 @@ async def test_graph_annotation_resolver_reuses_cold_path_projection(monkeypatch
         async with recorder.worker_assemble_tensor(
             op_name="consume",
             transfer_code=transfer.transfer_code,
-            logical_tuuid=transfer.logical_tuuid,
+            logical_tensor_id=transfer.logical_tensor_id,
             step=step,
             sender_count=1,
             shard_count=1,
@@ -330,9 +330,9 @@ async def test_graph_annotation_resolver_reuses_cold_path_projection(monkeypatch
             self.calls["transfer"] += 1
             return symbols.transfer(transfer_code)
 
-        def tensor(self, logical_tuuid: int):
+        def tensor(self, logical_tensor_id: int):
             self.calls["tensor"] += 1
-            return symbols.tensor(logical_tuuid)
+            return symbols.tensor(logical_tensor_id)
 
     counting_symbols = CountingSymbols()
     hierarchy_calls = 0

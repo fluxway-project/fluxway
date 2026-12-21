@@ -9,7 +9,7 @@ from itertools import pairwise
 from typing import Any, Protocol, runtime_checkable
 
 from fluxway.common.ingestion import (
-    CompiledSegment,
+    CompiledWorkSpan,
     EncodedWorkerLayoutDescriptor,
     SourceLayoutCompletion,
     IngestionLayoutActivation,
@@ -31,13 +31,13 @@ def _nonnegative_integer(value: Any, name: str) -> int:
 
 
 @dataclass(frozen=True, slots=True)
-class ScheduledSegmentRead:
+class ScheduledSpanRead:
     storage_locator: str
     locality_key: str
     cardinality_metric: str
     logical_start: int
     logical_end: int
-    segments: tuple[CompiledSegment, ...]
+    segments: tuple[CompiledWorkSpan, ...]
 
     def __post_init__(self) -> None:
         _canonical_string(self.storage_locator, "scheduled read storage locator")
@@ -75,7 +75,7 @@ class ScheduledSegmentRead:
 
 
 @dataclass(frozen=True, slots=True)
-class SegmentReadChunk:
+class SpanReadChunk:
     value: Any
     cardinality: int
     physical_bytes: int
@@ -95,10 +95,10 @@ class SegmentReadChunk:
 
 
 @runtime_checkable
-class IngestionReadSession(Protocol):
+class IngestionSpanReader(Protocol):
     def read(
-        self, request: ScheduledSegmentRead, *, batch_size: int
-    ) -> Iterator[SegmentReadChunk]: ...
+        self, request: ScheduledSpanRead, *, batch_size: int
+    ) -> Iterator[SpanReadChunk]: ...
 
     def close(self) -> None: ...
 
@@ -116,15 +116,15 @@ class IngestionReadStream(Iterator[Any]):
     def __init__(
         self,
         encoded_descriptor: EncodedWorkerLayoutDescriptor,
-        reader: IngestionReadSession,
-        schedule: tuple[ScheduledSegmentRead, ...],
+        reader: IngestionSpanReader,
+        schedule: tuple[ScheduledSpanRead, ...],
         batch_size: int,
     ) -> None:
         self._encoded_descriptor = encoded_descriptor
         self._reader = reader
         self._schedule = iter(schedule)
         self._batch_size = batch_size
-        self._current: Iterator[SegmentReadChunk] | None = None
+        self._current: Iterator[SpanReadChunk] | None = None
         self._current_expected = 0
         self._current_actual = 0
         self._current_open_events = 0
@@ -191,8 +191,8 @@ class IngestionReadStream(Iterator[Any]):
                     ) from error
                 self._current = None
                 continue
-            if not isinstance(chunk, SegmentReadChunk):
-                raise TypeError("ingestion segment reader must yield SegmentReadChunk")
+            if not isinstance(chunk, SpanReadChunk):
+                raise TypeError("ingestion segment reader must yield SpanReadChunk")
             if chunk.object_opened:
                 self._current_open_events += 1
                 self._objects_opened += 1
@@ -250,7 +250,7 @@ class IngestionLayoutSession:
     def __init__(
         self,
         activation: IngestionLayoutActivation,
-        reader: IngestionReadSession,
+        reader: IngestionSpanReader,
         *,
         batch_size: int,
     ) -> None:
@@ -298,7 +298,7 @@ class IngestionLayoutSession:
 
 def read_ingestion_layout(
     encoded_descriptor: EncodedWorkerLayoutDescriptor,
-    reader: IngestionReadSession,
+    reader: IngestionSpanReader,
     *,
     batch_size: int,
 ) -> IngestionReadStream:
@@ -306,8 +306,8 @@ def read_ingestion_layout(
         raise TypeError(
             "ingestion layout reader requires EncodedWorkerLayoutDescriptor"
         )
-    if not isinstance(reader, IngestionReadSession):
-        raise TypeError("ingestion layout reader requires IngestionReadSession")
+    if not isinstance(reader, IngestionSpanReader):
+        raise TypeError("ingestion layout reader requires IngestionSpanReader")
     if (
         not isinstance(batch_size, int)
         or isinstance(batch_size, bool)
@@ -322,7 +322,7 @@ def read_ingestion_layout(
 
 
 def _validate_canonical_work(
-    segments: tuple[CompiledSegment, ...], source_identity: str
+    segments: tuple[CompiledWorkSpan, ...], source_identity: str
 ) -> None:
     validate_canonical_work_intervals(
         tuple(segment.canonical_work_interval(source_identity) for segment in segments)
@@ -330,11 +330,11 @@ def _validate_canonical_work(
 
 
 def _compile_schedule(
-    segments: tuple[CompiledSegment, ...],
-) -> tuple[ScheduledSegmentRead, ...]:
+    segments: tuple[CompiledWorkSpan, ...],
+) -> tuple[ScheduledSpanRead, ...]:
     if not segments:
         return ()
-    grouped: list[list[CompiledSegment]] = [[segments[0]]]
+    grouped: list[list[CompiledWorkSpan]] = [[segments[0]]]
     for segment in segments[1:]:
         previous = grouped[-1][-1]
         if (
@@ -347,7 +347,7 @@ def _compile_schedule(
         else:
             grouped.append([segment])
     return tuple(
-        ScheduledSegmentRead(
+        ScheduledSpanRead(
             storage_locator=group[0].storage_locator,
             locality_key=group[0].locality_key,
             cardinality_metric=group[0].cardinality_metric,
@@ -363,8 +363,8 @@ __all__ = [
     "IngestionReadMetrics",
     "IngestionLayoutSession",
     "IngestionReadStream",
-    "IngestionReadSession",
-    "ScheduledSegmentRead",
-    "SegmentReadChunk",
+    "IngestionSpanReader",
+    "ScheduledSpanRead",
+    "SpanReadChunk",
     "read_ingestion_layout",
 ]

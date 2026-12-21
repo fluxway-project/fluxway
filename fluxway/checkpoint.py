@@ -7,9 +7,9 @@ from fluxway.common.types.checkpoint import (
     CheckpointHold,
     CheckpointIdReference,
     CheckpointManifest,
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     CheckpointObjectSpec,
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CommitAuthority,
     CommitSaveSession,
     CheckpointComponentPublication,
@@ -22,7 +22,7 @@ from fluxway.common.types.checkpoint import (
     StepReference,
     WorkerSaveResult,
 )
-from fluxway.control_plane.checkpointer.component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponent,
     CheckpointComponentBinding,
     CheckpointComponentLifecycle,
@@ -33,7 +33,7 @@ from fluxway.control_plane.checkpointer.component import (
     CheckpointComponentRestore,
     CheckpointComponentSave,
 )
-from fluxway.control_plane.checkpointer.inline import StateCheckpointComponent
+from fluxway.control_plane.checkpointer.inline import InlineCheckpointComponent
 
 StateSave = Callable[[Any, SaveSession], Any]
 StateRestore = Callable[[Any, Any, RestoreSession], Any]
@@ -43,8 +43,8 @@ def state_checkpoint_component(
     component_id: str,
     save: StateSave,
     restore: StateRestore,
-) -> StateCheckpointComponent:
-    return StateCheckpointComponent(component_id, save, restore)
+) -> InlineCheckpointComponent:
+    return InlineCheckpointComponent(component_id, save, restore)
 
 
 def register_checkpoint_component(
@@ -79,9 +79,9 @@ __all__ = [
     "CheckpointComponentSave",
     "CheckpointIdReference",
     "CheckpointManifest",
-    "CheckpointObjectRef",
+    "CheckpointArtifactRef",
     "CheckpointObjectSpec",
-    "CheckpointRuntime",
+    "CheckpointRuntimeContext",
     "CommitAuthority",
     "CommitSaveSession",
     "CheckpointComponentPublication",
@@ -91,7 +91,7 @@ __all__ = [
     "RestoreSession",
     "SaveCheckpointRequest",
     "SaveSession",
-    "StateCheckpointComponent",
+    "InlineCheckpointComponent",
     "StepReference",
     "WorkerSaveResult",
     "state_checkpoint_component",

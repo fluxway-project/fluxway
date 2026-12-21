@@ -61,9 +61,9 @@ class CoherenceDirectory:
             type(self)._transition_specs_cache = transition_specs
         self._transition_specs = transition_specs
         self._pending_events = {
-            GrantKind.READ: CoherenceEvent.PrRd,
-            GrantKind.WRITE: CoherenceEvent.PrWr,
-            GrantKind.DELEGATED_READ: CoherenceEvent.TxBusRd,
+            GrantKind.READ: CoherenceEvent.LOCAL_READ,
+            GrantKind.WRITE: CoherenceEvent.LOCAL_WRITE,
+            GrantKind.DELEGATED_READ: CoherenceEvent.SEND_READ_REQUEST,
         }
         self._pending_grant_factories: dict[
             GrantKind,
@@ -129,7 +129,7 @@ class CoherenceDirectory:
         set_exclusive = cls._set_state_action(CoherenceState.EXCLUSIVE)
         set_invalid = cls._set_state_action(CoherenceState.INVALID)
         specs = {
-            CoherenceEvent.PrRd: TransitionSpec(
+            CoherenceEvent.LOCAL_READ: TransitionSpec(
                 (
                     guard(
                         lambda entry, _: entry.ownership_child_id is not None,
@@ -167,7 +167,7 @@ class CoherenceDirectory:
                 ),
                 ready(cls._share_if_exclusive),
             ),
-            CoherenceEvent.PrWr: TransitionSpec(
+            CoherenceEvent.LOCAL_WRITE: TransitionSpec(
                 (
                     guard(
                         lambda entry, _: entry.state is CoherenceState.INVALID,
@@ -195,7 +195,7 @@ class CoherenceDirectory:
                 ),
                 ready(set_modified),
             ),
-            CoherenceEvent.TxBusRd: TransitionSpec(
+            CoherenceEvent.SEND_READ_REQUEST: TransitionSpec(
                 (
                     guard(
                         lambda entry, _: entry.revoking,
@@ -242,7 +242,7 @@ class CoherenceDirectory:
                 ready(cls._delegate_shared_read),
                 cls._require_child_context,
             ),
-            CoherenceEvent.RxBusRd: TransitionSpec(
+            CoherenceEvent.RECV_READ_REQUEST: TransitionSpec(
                 (
                     guard(
                         lambda entry, _: (
@@ -264,7 +264,7 @@ class CoherenceDirectory:
                     guard(
                         lambda entry, _: entry.state is not CoherenceState.INVALID,
                         TransitionStatus.ERROR,
-                        "BUS_RD requires an invalid destination entry.",
+                        "READ_REQUEST requires an invalid destination entry.",
                     ),
                 ),
                 ready(cls._accept_shared_parent_grant),
@@ -368,7 +368,7 @@ class CoherenceDirectory:
                 ),
                 ready(cls._cancel_parent_ownership),
             ),
-            CoherenceEvent.RxSnoopInval: TransitionSpec(
+            CoherenceEvent.RECV_INVALIDATE: TransitionSpec(
                 (
                     guard(
                         lambda entry, _: entry.revoking,
@@ -388,7 +388,7 @@ class CoherenceDirectory:
                 ),
                 ready(cls._start_invalidation),
             ),
-            CoherenceEvent.AckSnoopInval: TransitionSpec(
+            CoherenceEvent.ACK_INVALIDATE: TransitionSpec(
                 (
                     guard(
                         lambda entry, _: not entry.revoking,
@@ -447,7 +447,7 @@ class CoherenceDirectory:
     ) -> None:
         child_id = context.child_id
         if child_id is None:
-            raise CoherenceStateTransitionError("TxBusRd requires child_id.")
+            raise CoherenceStateTransitionError("SEND_READ_REQUEST requires child_id.")
         if entry.state is CoherenceState.INVALID:
             entry.state = CoherenceState.EXCLUSIVE
         child_mask = 1 << child_id
@@ -617,7 +617,7 @@ class CoherenceDirectory:
         entry = self.admit(CoherenceInstance(key, epoch))
         context = CoherenceTransitionContext(execution=execution)
         result = self._evaluate_transition(
-            CoherenceEvent.PrRd,
+            CoherenceEvent.LOCAL_READ,
             entry,
             context,
         )
@@ -645,7 +645,7 @@ class CoherenceDirectory:
                 "current epoch grants active",
             )
 
-        result = self._evaluate_transition(CoherenceEvent.PrWr, entry)
+        result = self._evaluate_transition(CoherenceEvent.LOCAL_WRITE, entry)
         if result.status is TransitionStatus.PENDING:
             return self._pending(
                 entry, epoch, GrantKind.WRITE, execution, result.message
@@ -709,7 +709,7 @@ class CoherenceDirectory:
             publishes_local_payload=publishes_local_payload,
         )
         result = self._evaluate_transition(
-            CoherenceEvent.TxBusRd,
+            CoherenceEvent.SEND_READ_REQUEST,
             entry,
             context,
         )
@@ -726,7 +726,7 @@ class CoherenceDirectory:
             return GrantRejected(CoherenceStateTransitionError(result.message))
         if result.status is not TransitionStatus.READY:
             raise CoherenceStateTransitionError(
-                f"unexpected BUS_RD transition status={result.status}."
+                f"unexpected READ_REQUEST transition status={result.status}."
             )
         result.commit(entry, context)
         token = GrantToken(
@@ -740,7 +740,7 @@ class CoherenceDirectory:
 
     def accept_parent_read(self, key: CoherenceSubject, epoch: int) -> None:
         entry = self.admit(CoherenceInstance(key, epoch))
-        result = self._evaluate_transition(CoherenceEvent.RxBusRd, entry)
+        result = self._evaluate_transition(CoherenceEvent.RECV_READ_REQUEST, entry)
         if result.status is TransitionStatus.ERROR_BACKPRESSURE:
             raise CoherenceBackpressureError(result.message)
         if result.status is TransitionStatus.ERROR:
@@ -1075,7 +1075,7 @@ class CoherenceDirectory:
         if entry is not None and entry.parent_grant.coalesces_invalidation(epoch):
             return InvalidationResult.SATISFIED_BY_PARENT_RETURN
         entry = self._require_current(key, epoch)
-        result = self._evaluate_transition(CoherenceEvent.RxSnoopInval, entry)
+        result = self._evaluate_transition(CoherenceEvent.RECV_INVALIDATE, entry)
         if result.status is TransitionStatus.ERROR and "writeback" in result.message:
             raise UnsupportedRemoteWritebackError(result.message)
         if result.status is TransitionStatus.ERROR:
@@ -1085,7 +1085,7 @@ class CoherenceDirectory:
 
     def finish_invalidation(self, key: CoherenceSubject, epoch: int) -> None:
         entry = self._require_current(key, epoch)
-        result = self._evaluate_transition(CoherenceEvent.AckSnoopInval, entry)
+        result = self._evaluate_transition(CoherenceEvent.ACK_INVALIDATE, entry)
         if result.status is TransitionStatus.ERROR_BACKPRESSURE:
             raise CoherenceBackpressureError(result.message)
         if result.status is TransitionStatus.ERROR:

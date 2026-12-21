@@ -134,7 +134,7 @@ def test_compiled_graph_compiler_is_mode_neutral():
     compiled_transfer = compiled_dependency.transfers[0]
     assert compiled_transfer.transfer_code == 1
     assert compiled_transfer.dependency_code == compiled_dependency.code
-    assert compiled_transfer.logical_tuuid == 1
+    assert compiled_transfer.logical_tensor_id == 1
     assert graph_plan.spmd("source").transfer(1) is compiled_transfer
     assert graph_plan.spmd("target").transfer(1) is compiled_transfer
     assert compiled_dependency.source_world_size == 2
@@ -245,7 +245,7 @@ def test_transfer_codes_are_plan_wide_canonical_wire_identities():
     )
     assert codes(plan) == codes(reordered)
     assert {transfer.transfer_code for transfer in transfers} == {1, 2, 3}
-    assert {transfer.logical_tuuid for transfer in transfers} == {1}
+    assert {transfer.logical_tensor_id for transfer in transfers} == {1}
     assert all(
         transfer.dependency_code == dependency.code
         for dependency in plan.dependencies
@@ -326,9 +326,9 @@ def test_compiler_resolves_referential_sharding_without_rewriting_spec():
     from fluxway.common.tensor.sharding import ReferentialRouting
 
     assert isinstance(produce.output_sharding["mirror"].routing, ReferentialRouting)
-    assert produce.output_sharding["mirror"].routing.tuuid is None
+    assert produce.output_sharding["mirror"].routing.logical_tensor_id is None
     assert isinstance(compiled.output_sharding["mirror"].routing, ReferentialRouting)
-    assert compiled.output_sharding["mirror"].routing.tuuid == 1
+    assert compiled.output_sharding["mirror"].routing.logical_tensor_id == 1
     assert compiled.output_uuids == (1, 2)
 
 

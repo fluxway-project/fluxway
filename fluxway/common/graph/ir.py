@@ -289,14 +289,14 @@ class _LogicalTensorProducer:
 
 @dataclass(frozen=True, slots=True)
 class CompiledLogicalTensor:
-    logical_tuuid: int
+    logical_tensor_id: int
     producer: OperatorKey
     producer_port: str
     producer_sharding: ShardingSpec | None
     effective_sharding: ShardingSpec | None
 
     def __post_init__(self) -> None:
-        if self.logical_tuuid <= 0:
+        if self.logical_tensor_id <= 0:
             raise ValueError("CompiledLogicalTensor requires a positive logical TUUID.")
         if not self.producer_port:
             raise ValueError("CompiledLogicalTensor requires a producer port.")
@@ -333,7 +333,7 @@ class CompiledTensorTransfer:
     spec: TensorTransfer
     transfer_code: int
     dependency_code: int
-    logical_tuuid: int
+    logical_tensor_id: int
     source_sharding: ShardingSpec
     target_sharding: ShardingSpec
     receipt_routing: CompiledReceiptRouting | None = None
@@ -348,7 +348,7 @@ class CompiledTensorTransfer:
             raise ValueError(
                 "CompiledTensorTransfer requires a positive dependency code."
             )
-        if self.logical_tuuid <= 0:
+        if self.logical_tensor_id <= 0:
             raise ValueError(
                 "CompiledTensorTransfer requires a positive logical TUUID."
             )
@@ -645,12 +645,12 @@ class SPMDGraphView:
                 f"SPMD {self.spmd_id!r} has no transfer code {code}."
             ) from exc
 
-    def logical_tensor(self, logical_tuuid: int) -> CompiledLogicalTensor:
+    def logical_tensor(self, logical_tensor_id: int) -> CompiledLogicalTensor:
         try:
-            return self._logical_tensors_by_tuuid[logical_tuuid]
+            return self._logical_tensors_by_tuuid[logical_tensor_id]
         except KeyError as exc:
             raise ValueError(
-                f"SPMD {self.spmd_id!r} has no logical tensor {logical_tuuid}."
+                f"SPMD {self.spmd_id!r} has no logical tensor {logical_tensor_id}."
             ) from exc
 
 
@@ -708,11 +708,11 @@ class CompiledGraph:
                     f"match CompiledGraph generation {self.generation}."
                 )
             for logical_tensor in spmd.logical_tensors:
-                canonical = logical_tensors.get(logical_tensor.logical_tuuid)
+                canonical = logical_tensors.get(logical_tensor.logical_tensor_id)
                 if canonical is not logical_tensor:
                     raise ValueError(
                         f"SPMD {spmd.spmd_id!r} logical tensor "
-                        f"{logical_tensor.logical_tuuid} is not the canonical "
+                        f"{logical_tensor.logical_tensor_id} is not the canonical "
                         "CompiledGraph definition."
                     )
         for dependency in self.dependencies:
@@ -802,12 +802,12 @@ class CompiledGraph:
         except KeyError as exc:
             raise ValueError(f"CompiledGraph has no SPMD {spmd_id!r}.") from exc
 
-    def logical_tensor(self, logical_tuuid: int) -> CompiledLogicalTensor:
+    def logical_tensor(self, logical_tensor_id: int) -> CompiledLogicalTensor:
         try:
-            return self._logical_tensors_by_tuuid[logical_tuuid]
+            return self._logical_tensors_by_tuuid[logical_tensor_id]
         except KeyError as exc:
             raise ValueError(
-                f"CompiledGraph has no logical tensor {logical_tuuid}."
+                f"CompiledGraph has no logical tensor {logical_tensor_id}."
             ) from exc
 
     @property
@@ -896,11 +896,11 @@ def _index_logical_tensors(
 ) -> dict[int, CompiledLogicalTensor]:
     indexed: dict[int, CompiledLogicalTensor] = {}
     for logical_tensor in logical_tensors:
-        if logical_tensor.logical_tuuid in indexed:
+        if logical_tensor.logical_tensor_id in indexed:
             raise ValueError(
-                f"{owner} has duplicate logical tensor {logical_tensor.logical_tuuid}."
+                f"{owner} has duplicate logical tensor {logical_tensor.logical_tensor_id}."
             )
-        indexed[logical_tensor.logical_tuuid] = logical_tensor
+        indexed[logical_tensor.logical_tensor_id] = logical_tensor
     return indexed
 
 
@@ -915,9 +915,9 @@ def _project_logical_tensors(
         operator for key, operator in operators.items() if key.spmd_id == spmd_id
     )
     pending = {
-        logical_tuuid
+        logical_tensor_id
         for operator in local_operators
-        for logical_tuuid in operator.output_uuids
+        for logical_tensor_id in operator.output_uuids
     }
     for operator in local_operators:
         for sharding in (
@@ -926,43 +926,45 @@ def _project_logical_tensors(
         ):
             routing = sharding.routing
             if isinstance(routing, ReferentialRouting):
-                if routing.tuuid is None:
+                if routing.logical_tensor_id is None:
                     raise ValueError(
                         f"Operator {operator.key!r} has unresolved referential "
                         f"sharding path {routing.path!r}."
                     )
-                pending.add(routing.tuuid)
+                pending.add(routing.logical_tensor_id)
     for dependency in dependencies:
         if spmd_id not in {
             dependency.spec.source.spmd_id,
             dependency.spec.target.spmd_id,
         }:
             continue
-        pending.update(transfer.logical_tuuid for transfer in dependency.transfers)
+        pending.update(transfer.logical_tensor_id for transfer in dependency.transfers)
 
     projected: dict[int, CompiledLogicalTensor] = {}
     while pending:
-        logical_tuuid = pending.pop()
-        if logical_tuuid in projected:
+        logical_tensor_id = pending.pop()
+        if logical_tensor_id in projected:
             continue
         try:
-            logical_tensor = logical_tensors[logical_tuuid]
+            logical_tensor = logical_tensors[logical_tensor_id]
         except KeyError as exc:
             raise ValueError(
-                f"SPMD {spmd_id!r} references logical tensor {logical_tuuid}, "
+                f"SPMD {spmd_id!r} references logical tensor {logical_tensor_id}, "
                 "which has no canonical CompiledGraph definition."
             ) from exc
-        projected[logical_tuuid] = logical_tensor
+        projected[logical_tensor_id] = logical_tensor
         producer_sharding = logical_tensor.producer_sharding
         if producer_sharding is None:
             continue
         routing = producer_sharding.routing
         if not isinstance(routing, ReferentialRouting):
             continue
-        if routing.tuuid is None:
+        if routing.logical_tensor_id is None:
             raise ValueError(
                 f"Logical tensor {logical_tensor.name} has unresolved referential "
                 f"sharding path {routing.path!r}."
             )
-        pending.add(routing.tuuid)
-    return tuple(projected[tuuid] for tuuid in sorted(projected))
+        pending.add(routing.logical_tensor_id)
+    return tuple(
+        projected[logical_tensor_id] for logical_tensor_id in sorted(projected)
+    )

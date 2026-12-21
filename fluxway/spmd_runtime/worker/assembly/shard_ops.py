@@ -25,7 +25,7 @@ from fluxway.spmd_runtime.worker.shard_primitives import (
     slice_leading_valid,
     unwrap_payload,
 )
-from fluxway.transport.manifest import TensorEntryKind
+from fluxway.transport.frame import TensorEntryKind
 
 if TYPE_CHECKING:
     from fluxway.spmd_runtime.worker.assembly.strategies import CompiledAssemblePlan
@@ -277,7 +277,7 @@ def merge_index_descriptors(
     return IndexDescriptor.concatenate(descriptors)
 
 
-def routing_entity_count(shard: Any) -> int:
+def shard_routing_entity_count(shard: Any) -> int:
     backend = get_backend()
     if getattr(shard, "is_ragged", False):
         splits = shard.nested_splits
@@ -300,7 +300,7 @@ def maybe_merge_receipts(shards: list[Any]) -> SymmetryReceipt | None:
         if receipt is None:
             return None
         receipts.append(receipt)
-    lengths = [routing_entity_count(shard) for shard in shards]
+    lengths = [shard_routing_entity_count(shard) for shard in shards]
     return SymmetryReceipt.concatenate(receipts, lengths)
 
 
@@ -375,7 +375,7 @@ def describe_shard_flow_for_error(
     assemble_plan: CompiledAssemblePlan,
 ) -> str:
     backend = get_backend()
-    logical_tuuid = assemble_plan.transfer.logical_tuuid
+    logical_tensor_id = assemble_plan.transfer.logical_tensor_id
     source_spmd_id = assemble_plan.source_spmd_id
     source_keys = [
         key
@@ -401,7 +401,7 @@ def describe_shard_flow_for_error(
     shard_summary = "; ".join(shard_lines) if shard_lines else "none"
     return (
         f"op={op_name}, transfer_code={transfer_code}, "
-        f"logical_tuuid={logical_tuuid}, source_spmd={source_spmd_id}, "
+        f"logical_tensor_id={logical_tensor_id}, source_spmd={source_spmd_id}, "
         f"step={step}, "
         f"consumer_rank={worker_rank}, consumer={describe_layout_for_error(input_layout)}, "
         f"mailbox_keys={list(shards_dict.keys())}, "
@@ -526,7 +526,7 @@ __all__ = [
     "normalize_and_cat_shards",
     "normalize_global_shape",
     "require_shard_key",
-    "routing_entity_count",
+    "shard_routing_entity_count",
     "slice_leading_valid",
     "unwrap_payload",
     "validate_assembly_metadata",

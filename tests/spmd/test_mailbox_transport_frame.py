@@ -5,7 +5,7 @@ from fluxway.spmd_runtime.worker.mailbox.mailbox import (
     TransportShardView,
     WorkerMailbox,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     FrameFlag,
     PayloadRole,
     TensorEntryKind,
@@ -15,7 +15,7 @@ from fluxway.transport.manifest import (
 
 def _tensor_frame(transfer_code: int, payload: np.ndarray, step: int = 9):
     builder = TransportFrameBuilder(
-        step=step, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=step, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=transfer_code,
@@ -33,7 +33,7 @@ async def test_mailbox_deposits_flat_frame_and_preserves_64bit_payload():
     ids = np.array([2**40], dtype=np.uint64)
     origin = np.array([2**33], dtype=np.int64)
     builder = TransportFrameBuilder(
-        step=2, sender_spmd_code=0, sender_rank=1, sender_world_size=4
+        step=2, sender_spmd_index=0, sender_rank=1, sender_world_size=4
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=10,
@@ -69,7 +69,7 @@ async def test_mailbox_absent_tensor_satisfies_barrier_without_business_slot(
     tensor_kind,
 ):
     builder = TransportFrameBuilder(
-        step=3, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=3, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=11,
@@ -99,7 +99,7 @@ async def test_mailbox_absent_tensor_satisfies_barrier_without_business_slot(
 @pytest.mark.asyncio
 async def test_mailbox_tensor_preserves_zero_row_slot():
     builder = TransportFrameBuilder(
-        step=7, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=7, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=15,
@@ -127,7 +127,7 @@ async def test_mailbox_tensor_preserves_zero_row_slot():
 @pytest.mark.asyncio
 async def test_mailbox_rejects_duplicate_routing_miss_frame():
     builder = TransportFrameBuilder(
-        step=8, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=8, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=16,
@@ -145,7 +145,7 @@ async def test_mailbox_rejects_duplicate_routing_miss_frame():
     await mailbox.deposit_transport_frame("op", "Input", builder.build())
 
     duplicate = TransportFrameBuilder(
-        step=8, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=8, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     duplicate_entry_index = duplicate.add_tensor_transfer_entry(
         transfer_code=16,
@@ -167,7 +167,7 @@ async def test_mailbox_rejects_duplicate_routing_miss_frame():
 @pytest.mark.asyncio
 async def test_mailbox_rejects_frame_expected_count_mismatch():
     builder = TransportFrameBuilder(
-        step=5, sender_spmd_code=0, sender_rank=0, sender_world_size=4
+        step=5, sender_spmd_index=0, sender_rank=0, sender_world_size=4
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=13,
@@ -194,7 +194,7 @@ async def test_mailbox_rejects_frame_expected_count_mismatch():
 @pytest.mark.asyncio
 async def test_mailbox_rejects_count_mismatch_after_control_arrival():
     builder = TransportFrameBuilder(
-        step=6, sender_spmd_code=0, sender_rank=0, sender_world_size=4
+        step=6, sender_spmd_index=0, sender_rank=0, sender_world_size=4
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=14,
@@ -247,7 +247,7 @@ async def test_mailbox_separates_transfer_streams_from_the_same_sender():
 async def test_mailbox_tensor_deposit_rejects_ordering_frame():
     builder = TransportFrameBuilder(
         step=9,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=0,
         sender_world_size=1,
         flags=FrameFlag.ORDERING_COMPLETION,
@@ -296,7 +296,7 @@ async def test_mailbox_roundtrip_and_routing_miss_for_extended_dtypes(dtype_name
 
     # 2. Routing-miss arrival carrying the extended dtype schema
     miss_builder = TransportFrameBuilder(
-        step=11, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=11, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     miss_entry = miss_builder.add_tensor_transfer_entry(
         transfer_code=52,

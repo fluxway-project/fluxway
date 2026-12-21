@@ -3,7 +3,7 @@ Logging utilities.
 
 Why this exists:
 - Ray actors run in separate worker processes.
-- Those processes often don't inherit the driver's logging configuration
+- Those processes often don't inherit the Ray driver's logging configuration
   (e.g. logging.basicConfig in an example script), so INFO logs can be dropped.
 """
 

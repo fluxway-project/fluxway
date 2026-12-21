@@ -3,16 +3,20 @@ from types import SimpleNamespace
 
 import pytest
 
+from fluxway.common.graph.execution_layout import compile_execution_layout
 from fluxway.common.graph.spec import OperatorSpec
+from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.types import CheckpointCut, ControllerState
-from fluxway.control_plane.components import (
+from fluxway.common.runtime.components import (
     ControlPlaneComponentRegistry,
-    DriverComponentRegistry,
-    DriverComponentContext,
-    build_driver_component_registry,
-    driver_component_id,
+    CoordinatorComponentRegistry,
+    CoordinatorComponentContext,
+    build_coordinator_component_registry,
+    coordinator_component_id,
 )
-from fluxway.common.ingestion.driver_control import DriverComponentCapabilities
+from fluxway.common.ingestion.coordinator_control import (
+    CoordinatorComponentCapabilities,
+)
 
 
 class _Component:
@@ -104,14 +108,15 @@ def test_registry_rejects_non_checkpoint_cut():
         registry.restore_state({"component": {}}, 1)  # type: ignore
 
 
-def test_driver_registry_uses_compiled_source_descriptor_and_canonical_id():
+def test_coordinator_registry_uses_compiled_source_descriptor_and_canonical_id():
     component = _Component()
 
     class Descriptor:
         requires_source_control_runtime = False
 
         def build_component(self, context):
-            assert isinstance(context, DriverComponentContext)
+            assert isinstance(context, CoordinatorComponentContext)
+            assert context.interleave_unit_size == 2
             component.component_id = context.component_id
             return component
 
@@ -121,13 +126,17 @@ def test_driver_registry_uses_compiled_source_descriptor_and_canonical_id():
         source=Descriptor(),
     )
     compute_spec = OperatorSpec(name="compute")
+    mesh = DeviceMesh(("worker",), (4,))
     compiled = {
-        "read": SimpleNamespace(spec=source_spec),
+        "read": SimpleNamespace(
+            spec=source_spec,
+            execution_layout=compile_execution_layout(mesh, groups=((0, 2), (1, 3))),
+        ),
         "compute": SimpleNamespace(spec=compute_spec),
     }
     view = SimpleNamespace(
         operator_ids=("read", "compute"),
-        world_size=8,
+        world_size=mesh.size,
         operator=lambda name: compiled[name],
     )
     config = SimpleNamespace(
@@ -136,12 +145,12 @@ def test_driver_registry_uses_compiled_source_descriptor_and_canonical_id():
         require_graph_view=lambda: view,
     )
 
-    registry = build_driver_component_registry(
+    registry = build_coordinator_component_registry(
         config,
         spmd_id="reader",
         controller_handle=object(),
         report_failure=lambda error: None,
-        capabilities=DriverComponentCapabilities(
+        capabilities=CoordinatorComponentCapabilities(
             worker_control=SimpleNamespace(dispatch=lambda request: None)
         ),
     )
@@ -149,23 +158,23 @@ def test_driver_registry_uses_compiled_source_descriptor_and_canonical_id():
     assert registry.component_ids == ("reader:read",)
 
 
-def test_driver_component_id_is_the_canonical_identity_constructor():
-    assert driver_component_id("reader", "read") == "reader:read"
+def test_coordinator_component_id_is_the_canonical_identity_constructor():
+    assert coordinator_component_id("reader", "read") == "reader:read"
     with pytest.raises(ValueError, match="spmd_id"):
-        driver_component_id("", "read")
+        coordinator_component_id("", "read")
     with pytest.raises(ValueError, match="operator_name"):
-        driver_component_id("reader", "")
+        coordinator_component_id("reader", "")
 
 
 @pytest.mark.asyncio
-async def test_driver_registry_dispatches_only_explicit_component_capability():
+async def test_coordinator_registry_dispatches_only_explicit_component_capability():
     class Dispatchable(_Component):
         component_id = "reader:read"
 
         async def dispatch(self, request):
             return (self.component_id, request)
 
-    registry = DriverComponentRegistry()
+    registry = CoordinatorComponentRegistry()
     component = Dispatchable()
     registry.register(component)
 

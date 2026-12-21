@@ -4,13 +4,13 @@ Controller - Central coordination node for the Control Plane (Ray Actor).
 Based on ARCHITECTURE.md Section 2.1
 
 The Controller orchestrates the training job by coordinating:
-- HeartbeatManager: Cluster health monitoring and heartbeat aggregation
-- Scheduler: Resource allocation via Ray Placement Groups
+- CoordinatorHeartbeatMonitor: Cluster health monitoring and heartbeat aggregation
+- ClusterPlacementScheduler: Resource allocation via Ray Placement Groups
 - SPMDManager: SPMD lifecycle management
-- StateManager: Global state and checkpointing
-- HeartbeatManager: Driver heartbeat management
+- ControlPlaneSnapshotStore: Global state and checkpointing
+- CoordinatorHeartbeatMonitor: Coordinator heartbeat management
 - ControllerStateMachine: Lifecycle state management
-- AsyncStepManager: SPMD async step difference control
+- StepProgressTracker: SPMD async step difference control
 
 Implemented as a Ray Actor for async operation.
 """
@@ -26,7 +26,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 from fluxway.common.graph import GraphExecutionMode
 from fluxway.common.ingestion import (
-    CompiledSegment,
+    CompiledWorkSpan,
     SourceWorkAcknowledgement,
     SourceWorkLease,
 )
@@ -42,7 +42,7 @@ from fluxway.common.types import (
     CheckpointDeadline,
     CheckpointHold,
     CheckpointManifest,
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     ControllerEvent,
     ControllerState,
     DEFAULT_SNAPSHOT_TIMEOUT_SECS,
@@ -51,32 +51,32 @@ from fluxway.common.types import (
     DrainEvent,
     DrainEventKind,
     DrainPhase,
-    DriverHeartbeat,
+    CoordinatorHeartbeat,
     ExecutionFailure,
     FlowControlState,
     Graph,
     HeartbeatConfig,
     RestoreOptions,
     SourceControlConfig,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     StepReference,
     checkpoint_position,
     reduce_drain_boundary,
 )
 from fluxway.common.core import ensure_logging_configured
 from fluxway.common.core.logging import get_logger
-from fluxway.control_plane.scheduler import Scheduler, build_topology
+from fluxway.control_plane.scheduler import ClusterPlacementScheduler, build_topology
 from fluxway.control_plane.spmd_manager import SPMDManager, SPMDHandle
-from fluxway.control_plane.state_manager import StateManager
-from fluxway.control_plane.heartbeat import HeartbeatManager
+from fluxway.control_plane.snapshot_store import ControlPlaneSnapshotStore
+from fluxway.control_plane.heartbeat import CoordinatorHeartbeatMonitor
 from fluxway.common.runtime.transport import DEFAULT_TRANSPORT_TYPE
 from fluxway.control_plane.flow_control import FlowControlManager
 from fluxway.control_plane.state_machine import ControllerStateMachine
 from fluxway.control_plane.lifecycle import ExecutionLifecycle
-from fluxway.control_plane.async_manager import AsyncStepManager
-from fluxway.control_plane.components import (
+from fluxway.control_plane.step_progress import StepProgressTracker
+from fluxway.common.runtime.components import (
     ControlPlaneComponentRegistry,
-    driver_component_id,
+    coordinator_component_id,
 )
 from fluxway.control_plane.ingestion import (
     IngestionLayoutPlanningComponent,
@@ -209,21 +209,21 @@ def require_heartbeat_manager(func):
 
 
 @ray.remote
-class ControllerActor:
+class ControlPlaneController:
     """
     Central Controller for the Fluxway Control Plane (Ray Actor).
 
     Coordinates all components for distributed training orchestration:
     - Initializes and manages the training graph
-    - Allocates resources via Scheduler
+    - Allocates resources via ClusterPlacementScheduler
     - Manages SPMD instances via SPMDManager
-    - Tracks state via StateManager
-    - Monitors cluster health via HeartbeatManager
-    - Manages driver heartbeats via HeartbeatManager
+    - Tracks state via ControlPlaneSnapshotStore
+    - Monitors cluster health via CoordinatorHeartbeatMonitor
+    - Manages coordinator heartbeats via CoordinatorHeartbeatMonitor
     - Controls lifecycle via ControllerStateMachine
-    - Enforces async step limits via AsyncStepManager
+    - Enforces async step limits via StepProgressTracker
 
-    Note: Resource-related operations are proxied through Scheduler.
+    Note: Resource-related operations are proxied through ClusterPlacementScheduler.
     Controller can get SPMD view from spmd_manager but without resource info.
     """
 
@@ -249,28 +249,28 @@ class ControllerActor:
         return value
 
     @property
-    def scheduler(self) -> "Scheduler":
+    def scheduler(self) -> "ClusterPlacementScheduler":
         if "_scheduler" not in self.__dict__:
             raise AttributeError("scheduler")
         return self.__dict__["_scheduler"]
 
     @property
-    def heartbeat_manager(self) -> "HeartbeatManager":
+    def heartbeat_manager(self) -> "CoordinatorHeartbeatMonitor":
         if "_heartbeat_manager" not in self.__dict__:
             raise AttributeError("heartbeat_manager")
         value = self.__dict__["_heartbeat_manager"]
         if value is None:
-            raise RuntimeError("HeartbeatManager is not initialized")
+            raise RuntimeError("CoordinatorHeartbeatMonitor is not initialized")
         return value
 
     @property
-    def async_step_manager(self) -> "AsyncStepManager":
+    def async_step_manager(self) -> "StepProgressTracker":
         if "_async_step_manager" not in self.__dict__:
             raise AttributeError("async_step_manager")
         return self.__dict__["_async_step_manager"]
 
     @property
-    def state_manager(self) -> "StateManager":
+    def state_manager(self) -> "ControlPlaneSnapshotStore":
         if "_state_manager" not in self.__dict__:
             raise AttributeError("state_manager")
         return self.__dict__["_state_manager"]
@@ -292,9 +292,9 @@ class ControllerActor:
         return self._source_control
 
     @property
-    def snapshot_timeout_s(self) -> float:
+    def checkpoint_timeout_s(self) -> float:
         if self._checkpoint_config is not None:
-            return self._checkpoint_config.snapshot_timeout_s
+            return self._checkpoint_config.checkpoint_timeout_s
         return float(
             os.environ.get(
                 "FLUXWAY_SNAPSHOT_TIMEOUT_SECS",
@@ -350,15 +350,15 @@ class ControllerActor:
         self._execution_sequence = 0
         self._heartbeat_observer = self._profiler_runtime.heartbeat_observer()
 
-        self._state_manager = StateManager()
-        self._scheduler = Scheduler(
+        self._state_manager = ControlPlaneSnapshotStore()
+        self._scheduler = ClusterPlacementScheduler(
             spmd_manager=None,
             graph=graph,
             placement_recipe=placement_recipe,
             placement_runtime=placement_runtime or PlacementRuntimeConfig(),
         )
         self._state_machine = ControllerStateMachine(self)
-        self._async_step_manager = AsyncStepManager(
+        self._async_step_manager = StepProgressTracker(
             self._graph, self._async_step_config
         )
         self._flow_control_manager = FlowControlManager(
@@ -437,12 +437,14 @@ class ControllerActor:
         )
 
         self._spmd_manager: SPMDManager | None = None
-        self._heartbeat_manager: HeartbeatManager | None = None
+        self._heartbeat_manager: CoordinatorHeartbeatMonitor | None = None
         self._checkpointer = None
-        self._drained_drivers: set = set()
+        self._drained_coordinators: set = set()
         self._ready_event = asyncio.Event()
 
-        logger.debug(f"ControllerActor created with {len(self._graph.nodes)} nodes")
+        logger.debug(
+            f"ControlPlaneController created with {len(self._graph.nodes)} nodes"
+        )
 
     def get_resource_allocation_summary(self) -> dict[str, Any]:
         """Expose scheduler resource summaries for debugging and inspection."""
@@ -465,7 +467,7 @@ class ControllerActor:
         6. Transition to PENDING state
 
         Subsequent phases are driven by heartbeat events:
-        - PENDING → TOPOLOGY_REGISTERING: when all drivers report workers_ready
+        - PENDING → TOPOLOGY_REGISTERING: when all coordinators report workers_ready
         - TOPOLOGY_REGISTERING → READY: when all worker runtimes are ready
 
         Note: Heartbeat timeout monitoring starts in RUNNING state entry,
@@ -494,11 +496,11 @@ class ControllerActor:
                 self.spmd_manager
             )  # Set SPMDManager on scheduler
 
-            self._heartbeat_manager = HeartbeatManager(
+            self._heartbeat_manager = CoordinatorHeartbeatMonitor(
                 config=self._heartbeat_config,
-                on_all_ready=self._on_all_drivers_ready,
+                on_all_ready=self._on_all_coordinators_ready,
                 on_all_topology_ready=self._on_all_topology_ready,
-                on_driver_error=self._on_driver_error,
+                on_coordinator_error=self._on_coordinator_error,
                 observer=self._heartbeat_observer,
             )
 
@@ -519,7 +521,7 @@ class ControllerActor:
                     self,
                     repository_dir=self._checkpoint_config.repository_dir,
                     interval_steps=self._checkpoint_config.interval_steps,
-                    snapshot_timeout_s=self._checkpoint_config.snapshot_timeout_s,
+                    checkpoint_timeout_s=self._checkpoint_config.checkpoint_timeout_s,
                     inactivity_timeout_s=self._checkpoint_config.inactivity_timeout_s,
                     retention_policy=self._checkpoint_config.retention_policy,
                     retention_domains=self._checkpoint_config.retention_domains,
@@ -532,7 +534,7 @@ class ControllerActor:
                 if node.spmd_config is not None:
                     node.spmd_config.profiler_config = self._profiler_config
                     node.spmd_config.monitor_config = self._monitor_config
-                    limit = self._async_step_config.node_max_steps.get(
+                    limit = self._async_step_config.spmd_max_steps.get(
                         node_id, self._async_step_config.max_steps
                     )
                     if limit is not None:
@@ -555,7 +557,7 @@ class ControllerActor:
                 monitor.start()
                 if monitor.enabled:
                     monitor.start_sampling(
-                        self._heartbeat_config.heartbeat_interval,
+                        self._heartbeat_config.heartbeat_interval_s,
                         self._sample_health,
                         lambda exc: asyncio.create_task(
                             self._execution_lifecycle.fail(exc, "MONITOR")
@@ -577,7 +579,7 @@ class ControllerActor:
                     await self.scheduler.allocate_resources()
 
             # Build and establish topology data structure
-            # (adjacency lists only, no remote calls to drivers)
+            # (adjacency lists only, no remote calls to coordinators)
             if profiler_recorder is None:
                 self.scheduler.establish_topology(
                     build_topology(self._graph.require_compiled_graph())
@@ -595,7 +597,7 @@ class ControllerActor:
             if profiler_recorder is None:
                 await self.scheduler.init_spmds()
             else:
-                async with profiler_recorder.spmd_manager_driver_start(
+                async with profiler_recorder.spmd_manager_coordinator_start(
                     spmd_id="*",
                     worker_count=len(self._graph.nodes),
                 ):
@@ -607,7 +609,7 @@ class ControllerActor:
             self._initialized = True
             logger.debug(
                 f"Controller initialized with {len(self._graph.nodes)} SPMDs, "
-                f"waiting for drivers to report ready via heartbeat"
+                f"waiting for coordinators to report ready via heartbeat"
             )
             return True
 
@@ -683,19 +685,21 @@ class ControllerActor:
         return self.spmd_manager.get_spmd_handle(spmd_id)
 
     @require_spmd_manager
-    async def dispatch_driver_component(
+    async def dispatch_coordinator_component(
         self, spmd_id: str, component_id: str, request: object
     ) -> object:
         if not isinstance(spmd_id, str) or not spmd_id:
-            raise ValueError("driver component dispatch requires a spmd_id")
+            raise ValueError("coordinator component dispatch requires a spmd_id")
         if not isinstance(component_id, str) or not component_id:
-            raise ValueError("driver component dispatch requires a component_id")
-        driver = self.spmd_manager.get_driver_handle(spmd_id)
-        if driver is None:
+            raise ValueError("coordinator component dispatch requires a component_id")
+        coordinator = self.spmd_manager.get_coordinator_handle(spmd_id)
+        if coordinator is None:
             raise RuntimeError(
-                f"driver component dispatch has no Driver for {spmd_id!r}"
+                f"coordinator component dispatch has no Coordinator for {spmd_id!r}"
             )
-        return await driver.dispatch_component_request.remote(component_id, request)
+        return await coordinator.dispatch_component_request.remote(
+            component_id, request
+        )
 
     async def dispatch_control_plane_request(self, request: object) -> object:
         """Route one typed worker notice to the sole owning Controller component."""
@@ -755,9 +759,9 @@ class ControllerActor:
                 step=activation.epoch.start_position,
                 epoch=activation.epoch.epoch,
             )
-        await self.dispatch_driver_component(
+        await self.dispatch_coordinator_component(
             spmd_id,
-            driver_component_id(spmd_id, operator_name),
+            coordinator_component_id(spmd_id, operator_name),
             activation,
         )
 
@@ -814,40 +818,44 @@ class ControllerActor:
                     step=activation.epoch.start_position,
                     epoch=activation.epoch.epoch,
                 )
-            await self.dispatch_driver_component(
+            await self.dispatch_coordinator_component(
                 node_id,
-                driver_component_id(node_id, operator_name),
+                coordinator_component_id(node_id, operator_name),
                 activation,
             )
 
     # =====================================================================
-    # Heartbeat Interface (called by drivers)
+    # Heartbeat Interface (called by coordinators)
     # =====================================================================
 
     @require_heartbeat_manager
-    async def receive_driver_heartbeat(self, heartbeat: DriverHeartbeat) -> None:
+    async def receive_coordinator_heartbeat(
+        self, heartbeat: CoordinatorHeartbeat
+    ) -> None:
         """
-        Receive heartbeat from a driver.
+        Receive heartbeat from a coordinator.
 
         Args:
-            heartbeat: Driver heartbeat data
+            heartbeat: Coordinator heartbeat data
         """
         if self._heartbeat_observer is not None:
-            async with self._heartbeat_observer.receive_driver_heartbeat(heartbeat):
-                await self._receive_driver_heartbeat_unprofiled(heartbeat)
+            async with self._heartbeat_observer.receive_coordinator_heartbeat(
+                heartbeat
+            ):
+                await self._receive_coordinator_heartbeat_unprofiled(heartbeat)
             return
-        await self._receive_driver_heartbeat_unprofiled(heartbeat)
+        await self._receive_coordinator_heartbeat_unprofiled(heartbeat)
 
-    async def _receive_driver_heartbeat_unprofiled(
-        self, heartbeat: DriverHeartbeat
+    async def _receive_coordinator_heartbeat_unprofiled(
+        self, heartbeat: CoordinatorHeartbeat
     ) -> None:
         await self.heartbeat_manager.receive_heartbeat(heartbeat)
         monitor = getattr(self, "_monitor", None)
         if monitor is not None:
-            monitor.observe_driver_heartbeat(heartbeat)
+            monitor.observe_coordinator_heartbeat(heartbeat)
 
     # =====================================================================
-    # Op Completion Interface (called by drivers)
+    # Op Completion Interface (called by coordinators)
     # =====================================================================
 
     @require_spmd_manager
@@ -855,7 +863,7 @@ class ControllerActor:
         self, spmd_id: str, op_name: str, completed_count: int
     ) -> None:
         """
-        Receive op completion report from a driver.
+        Receive op completion report from a coordinator.
 
         Args:
             spmd_id: SPMD identifier
@@ -880,7 +888,7 @@ class ControllerActor:
             and self.state_machine.is_running()
         ):
             await self.state_machine.trigger_event(
-                ControllerEvent.ALL_DRIVERS_COMPLETED
+                ControllerEvent.ALL_COORDINATORS_COMPLETED
             )
 
     async def _maybe_activate_next_source_window(self) -> None:
@@ -928,9 +936,9 @@ class ControllerActor:
                     step=activation.epoch.start_position,
                     epoch=activation.epoch.epoch,
                 )
-            await self.dispatch_driver_component(
+            await self.dispatch_coordinator_component(
                 node_id,
-                driver_component_id(node_id, operator_name),
+                coordinator_component_id(node_id, operator_name),
                 activation,
             )
 
@@ -977,7 +985,7 @@ class ControllerActor:
         return self._source_control
 
     async def acquire_source_work(
-        self, epoch: int, segments: Sequence[CompiledSegment]
+        self, epoch: int, segments: Sequence[CompiledWorkSpan]
     ) -> tuple[SourceWorkLease, ...]:
         return await self._require_source_control().acquire_work(epoch, segments)
 
@@ -1008,7 +1016,7 @@ class ControllerActor:
                     transition.boundary.observed_cut,
                 )
                 self._admission = admission
-                self._drained_drivers.clear()
+                self._drained_coordinators.clear()
                 if (
                     previous.phase is DrainPhase.SNAPSHOTTING
                     and previous.admitted_cut is not None
@@ -1095,9 +1103,9 @@ class ControllerActor:
                 <= self._require_source_control().work_ledger.committed_cut
             ):
                 continue
-            await self.dispatch_driver_component(
+            await self.dispatch_coordinator_component(
                 node_id,
-                driver_component_id(node_id, operator_name),
+                coordinator_component_id(node_id, operator_name),
                 compiled.to_source_layout_activation(
                     epoch=epoch.epoch,
                     start_position=epoch.start_step,
@@ -1107,14 +1115,14 @@ class ControllerActor:
             )
 
     def control_stream_cuts(
-        self, spmd_payload: Mapping[str, SpmdCheckpoint]
+        self, spmd_payload: Mapping[str, SPMDCheckpoint]
     ) -> dict[str, int]:
         if not isinstance(spmd_payload, Mapping):
             raise TypeError("SPMD checkpoint payload must be a mapping")
         if any(
-            not isinstance(value, SpmdCheckpoint) for value in spmd_payload.values()
+            not isinstance(value, SPMDCheckpoint) for value in spmd_payload.values()
         ):
-            raise TypeError("SPMD checkpoint entries must be SpmdCheckpoint values")
+            raise TypeError("SPMD checkpoint entries must be SPMDCheckpoint values")
         return {}
 
     def checkpoint_state(
@@ -1254,12 +1262,12 @@ class ControllerActor:
         try:
             tasks = []
             for spmd_id in self.spmd_manager.get_all_spmd_ids():
-                driver = self.spmd_manager.get_driver_handle(spmd_id)
-                if driver is None:
+                coordinator = self.spmd_manager.get_coordinator_handle(spmd_id)
+                if coordinator is None:
                     raise RuntimeError(
-                        f"snapshot checkpoint_object commit is missing Driver {spmd_id!r}"
+                        f"snapshot checkpoint_object commit is missing Coordinator {spmd_id!r}"
                     )
-                tasks.append(driver.publish_snapshot.remote(checkpoint_id, permit))
+                tasks.append(coordinator.publish_snapshot.remote(checkpoint_id, permit))
             if deadline is not None:
                 results = await deadline.run_phase(asyncio.gather(*tasks))
             else:
@@ -1309,12 +1317,12 @@ class ControllerActor:
         t0_ns = time.perf_counter_ns() if monitor is not None and monitor.enabled else 0
         tasks = []
         for spmd_id in self.spmd_manager.get_all_spmd_ids():
-            driver = self.spmd_manager.get_driver_handle(spmd_id)
-            if driver is None:
+            coordinator = self.spmd_manager.get_coordinator_handle(spmd_id)
+            if coordinator is None:
                 raise RuntimeError(
-                    f"snapshot checkpoint_object rollback is missing Driver {spmd_id!r}"
+                    f"snapshot checkpoint_object rollback is missing Coordinator {spmd_id!r}"
                 )
-            tasks.append(driver.rollback_snapshot.remote(checkpoint_id, permit))
+            tasks.append(coordinator.rollback_snapshot.remote(checkpoint_id, permit))
         await asyncio.gather(*tasks)
         if monitor is not None and monitor.enabled:
             monitor.observe_checkpoint(
@@ -1340,39 +1348,39 @@ class ControllerActor:
         for spmd_id, windows in windows_by_spmd_id.items():
             if not windows:
                 continue
-            driver = self.spmd_manager.get_driver_handle(spmd_id)
-            if driver is None:
+            coordinator = self.spmd_manager.get_coordinator_handle(spmd_id)
+            if coordinator is None:
                 raise RuntimeError(
-                    f"Missing driver handle for SPMD {spmd_id!r} "
+                    f"Missing coordinator handle for SPMD {spmd_id!r} "
                     "while applying flow-control windows."
                 )
-            apply_tasks.append(driver.apply_credit_window.remote(windows))
+            apply_tasks.append(coordinator.apply_credit_window.remote(windows))
         if apply_tasks:
             await asyncio.gather(*apply_tasks)
 
-    async def report_driver_drained(
+    async def report_coordinator_drained(
         self, spmd_id: str, admission: DrainAdmission
     ) -> None:
         completed = False
         async with self._drain_boundary_lock:
             participants = set(self.spmd_manager.get_all_spmd_ids())
             if spmd_id not in participants:
-                raise ValueError(f"unregistered Driver {spmd_id!r}")
+                raise ValueError(f"unregistered Coordinator {spmd_id!r}")
             if admission != self._admission:
-                raise ValueError("Driver completion belongs to a stale admission")
+                raise ValueError("Coordinator completion belongs to a stale admission")
             if self._drain_boundary.phase is not DrainPhase.DRAINING:
-                if spmd_id in self._drained_drivers:
+                if spmd_id in self._drained_coordinators:
                     return
-                raise ValueError("Driver completion requires an active drain")
-            self._drained_drivers.add(spmd_id)
-            if self._drained_drivers == participants:
+                raise ValueError("Coordinator completion requires an active drain")
+            self._drained_coordinators.add(spmd_id)
+            if self._drained_coordinators == participants:
                 self._drain_boundary = reduce_drain_boundary(
                     self._drain_boundary,
                     DrainEvent(DrainEventKind.DRAIN_COMPLETE, admission.target),
                 ).boundary
                 completed = True
         if completed:
-            await self._on_all_drivers_drained()
+            await self._on_all_coordinators_drained()
 
     async def _issue_initial_drain(self) -> None:
         """Issues the very first drain target to unlock workers at step 0."""
@@ -1388,7 +1396,7 @@ class ControllerActor:
                 await self._schedule_drain(initial_target)
 
     async def _schedule_drain(self, target: int) -> None:
-        """Broadcast a new drain target to all drivers."""
+        """Broadcast a new drain target to all coordinators."""
         max_steps = getattr(self.async_step_manager._config, "max_steps", None)
         if isinstance(max_steps, int):
             target = min(target, max_steps)
@@ -1406,7 +1414,7 @@ class ControllerActor:
             DrainEvent(DrainEventKind.PERIODIC_REQUEST, target)
         )
 
-    async def _on_all_drivers_drained(self) -> None:
+    async def _on_all_coordinators_drained(self) -> None:
         await self._execution_lifecycle.drained()
 
     async def _resume_and_schedule_next_drain(self) -> None:
@@ -1429,8 +1437,8 @@ class ControllerActor:
         """
         Receive control_arguments and forward to target SPMD.
 
-        Transport path: rank0-worker -> source-driver -> controller
-                       -> target-driver -> all-workers
+        Transport path: rank0-worker -> source-coordinator -> controller
+                       -> target-coordinator -> all-workers
 
         Args:
             source_spmd_id: Source SPMD ID
@@ -1440,13 +1448,13 @@ class ControllerActor:
             step: Current step number
             values: State values
         """
-        target_driver = self.spmd_manager.get_driver_handle(target_spmd_id)
-        if target_driver is None:
+        target_coordinator = self.spmd_manager.get_coordinator_handle(target_spmd_id)
+        if target_coordinator is None:
             raise ValueError(
                 f"Target SPMD {target_spmd_id!r} not found for control_arguments {names}."
             )
 
-        await target_driver.broadcast_control_argument.remote(
+        await target_coordinator.broadcast_control_argument.remote(
             target_op, names, step, values
         )
         logger.debug(
@@ -1477,18 +1485,18 @@ class ControllerActor:
         if not all_spmd_ids:
             raise RuntimeError("global snapshot requires at least one SPMD")
 
-        drivers: dict[str, Any] = {}
+        coordinators: dict[str, Any] = {}
         for spmd_id in all_spmd_ids:
-            driver = self.spmd_manager.get_driver_handle(spmd_id)
-            if driver is None:
+            coordinator = self.spmd_manager.get_coordinator_handle(spmd_id)
+            if coordinator is None:
                 raise RuntimeError(
-                    f"request_snapshot: driver for spmd_id '{spmd_id}' not found. "
+                    f"request_snapshot: coordinator for spmd_id '{spmd_id}' not found. "
                     "Cannot perform partial snapshot."
                 )
-            drivers[spmd_id] = driver
+            coordinators[spmd_id] = coordinator
 
         if deadline is None:
-            deadline = CheckpointDeadline.start(self.snapshot_timeout_s)
+            deadline = CheckpointDeadline.start(self.checkpoint_timeout_s)
 
         done_event = asyncio.Event()
         self._pending_snapshots[checkpoint_id] = {
@@ -1503,8 +1511,8 @@ class ControllerActor:
             "permit": permit,
             "deadline": deadline,
         }
-        for driver in drivers.values():
-            driver.prepare_snapshot.remote(
+        for coordinator in coordinators.values():
+            coordinator.prepare_snapshot.remote(
                 checkpoint_id, attempt_id, permit, cut, repository_root
             )
 
@@ -1512,17 +1520,17 @@ class ControllerActor:
             try:
                 await deadline.run_phase(done_event.wait())
             except TimeoutError as error:
-                await self._fail_snapshot_drivers(drivers, checkpoint_id)
+                await self._fail_snapshot_coordinators(coordinators, checkpoint_id)
                 raise RuntimeError(
                     f"Snapshot '{checkpoint_id}' timed out after {deadline.total_timeout_s:.1f}s"
                 ) from error
             except BaseException:
-                await self._fail_snapshot_drivers(drivers, checkpoint_id)
+                await self._fail_snapshot_coordinators(coordinators, checkpoint_id)
                 raise
 
             snap_info = self._pending_snapshots[checkpoint_id]
             if snap_info["errors"]:
-                await self._fail_snapshot_drivers(drivers, checkpoint_id)
+                await self._fail_snapshot_coordinators(coordinators, checkpoint_id)
                 raise RuntimeError(
                     f"Snapshot '{checkpoint_id}' failed for SPMDs: {snap_info['errors']}"
                 )
@@ -1539,21 +1547,23 @@ class ControllerActor:
                 finalized = await deadline.run_phase(
                     asyncio.gather(
                         *(
-                            driver.capture_driver_components.remote(
+                            coordinator.capture_coordinator_components.remote(
                                 checkpoint_id, resolved_cut
                             )
-                            for driver in drivers.values()
+                            for coordinator in coordinators.values()
                         )
                     )
                 )
             except BaseException:
-                await self._fail_snapshot_drivers(drivers, checkpoint_id)
+                await self._fail_snapshot_coordinators(coordinators, checkpoint_id)
                 raise
-            spmds = dict(zip(drivers, finalized, strict=True))
+            spmds = dict(zip(coordinators, finalized, strict=True))
             if any(
-                not isinstance(snapshot, SpmdCheckpoint) for snapshot in spmds.values()
+                not isinstance(snapshot, SPMDCheckpoint) for snapshot in spmds.values()
             ):
-                raise TypeError("Driver component capture must return SpmdCheckpoint")
+                raise TypeError(
+                    "Coordinator component capture must return SPMDCheckpoint"
+                )
             if resolved_cut.position is not None:
                 self._snapshot_publication_context[checkpoint_id] = (
                     repository_root,
@@ -1571,13 +1581,13 @@ class ControllerActor:
             self._pending_snapshots.pop(checkpoint_id, None)
 
     @staticmethod
-    async def _fail_snapshot_drivers(
-        drivers: Mapping[str, Any], checkpoint_id: str
+    async def _fail_snapshot_coordinators(
+        coordinators: Mapping[str, Any], checkpoint_id: str
     ) -> None:
         await asyncio.gather(
             *(
-                driver.fail_snapshot.remote(checkpoint_id)
-                for driver in drivers.values()
+                coordinator.fail_snapshot.remote(checkpoint_id)
+                for coordinator in coordinators.values()
             ),
             return_exceptions=True,
         )
@@ -1587,7 +1597,7 @@ class ControllerActor:
         self,
         spmd_id: str,
         checkpoint_id: str,
-        snapshot: SpmdCheckpoint,
+        snapshot: SPMDCheckpoint,
         permit: CheckpointCommitPermit,
     ) -> None:
         snap_info = self._pending_snapshots.get(checkpoint_id)
@@ -1611,8 +1621,8 @@ class ControllerActor:
                 checkpoint_id,
             )
             return
-        if not isinstance(snapshot, SpmdCheckpoint):
-            raise TypeError("Driver snapshot metadata must be SpmdCheckpoint")
+        if not isinstance(snapshot, SPMDCheckpoint):
+            raise TypeError("Coordinator snapshot metadata must be SPMDCheckpoint")
         snap_info["reported"].add(spmd_id)
         snap_info["metadata"][spmd_id] = snapshot
         snap_info["received"] += 1
@@ -1625,9 +1635,9 @@ class ControllerActor:
         checkpoint_id: str,
         permit: CheckpointCommitPermit,
     ) -> None:
-        """Unblock request_snapshot when a Driver triggers SNAPSHOT_FAILED.
+        """Unblock request_snapshot when a Coordinator triggers SNAPSHOT_FAILED.
 
-        Called by a Driver that encountered an unrecoverable error during
+        Called by a Coordinator that encountered an unrecoverable error during
         persistence and could not (or failed to) deliver metadata via
         receive_snapshot_metadata.  Advances the received counter so the
         Controller's done_event is eventually set rather than waiting forever.
@@ -1766,16 +1776,16 @@ class ControllerActor:
                 )
         if self.heartbeat_manager is not None:
             restore_timeout = (
-                self._checkpoint_config.snapshot_timeout_s
+                self._checkpoint_config.checkpoint_timeout_s
                 if self._checkpoint_config is not None
-                else self.snapshot_timeout_s
+                else self.checkpoint_timeout_s
             )
-            ready = await self.heartbeat_manager.wait_until_all_drivers_ready(
+            ready = await self.heartbeat_manager.wait_until_all_coordinators_ready(
                 timeout=restore_timeout
             )
             if not ready:
                 raise RuntimeError(
-                    "timed out waiting for drivers to become restore-ready"
+                    "timed out waiting for coordinators to become restore-ready"
                 )
         # Reset runtime boundary to OPEN at the durable position for current runtime execution
         self._drain_boundary = DrainBoundary.from_committed_cut(position)
@@ -1798,13 +1808,13 @@ class ControllerActor:
         await self._apply_flow_control_windows(flow_control_updates)
         tasks = []
         for spmd_id, snapshot in manifest.spmds.items():
-            driver = self.spmd_manager.get_driver_handle(spmd_id)
-            if driver is None:
+            coordinator = self.spmd_manager.get_coordinator_handle(spmd_id)
+            if coordinator is None:
                 raise RuntimeError(
-                    f"restore_snapshot: driver for spmd_id {spmd_id!r} not found"
+                    f"restore_snapshot: coordinator for spmd_id {spmd_id!r} not found"
                 )
             tasks.append(
-                driver.restore_from_manifest.remote(
+                coordinator.restore_from_manifest.remote(
                     checkpoint_id,
                     manifest.cut,
                     snapshot,
@@ -1840,9 +1850,9 @@ class ControllerActor:
     async def acquire_checkpoint_lease(
         self,
         spmd_id: str,
-        checkpoint_object: CheckpointObjectRef,
+        checkpoint_object: CheckpointArtifactRef,
         lease_holder_id: str,
-        ttl_seconds: float,
+        ttl_s: float,
         request_id: str,
     ) -> CheckpointHold:
         if self._checkpointer is None:
@@ -1850,22 +1860,20 @@ class ControllerActor:
                 "Checkpoint config was not provided during controller initialization"
             )
         return await self._checkpointer.hold_checkpoint_object(
-            spmd_id, checkpoint_object, lease_holder_id, ttl_seconds, request_id
+            spmd_id, checkpoint_object, lease_holder_id, ttl_s, request_id
         )
 
     async def renew_checkpoint_lease(
         self,
         spmd_id: str,
         lease: CheckpointHold,
-        ttl_seconds: float,
+        ttl_s: float,
     ) -> CheckpointHold:
         if self._checkpointer is None:
             raise RuntimeError(
                 "Checkpoint config was not provided during controller initialization"
             )
-        return await self._checkpointer.renew_checkpoint_hold(
-            spmd_id, lease, ttl_seconds
-        )
+        return await self._checkpointer.renew_checkpoint_hold(spmd_id, lease, ttl_s)
 
     async def release_checkpoint_lease(
         self, spmd_id: str, lease: CheckpointHold
@@ -1888,9 +1896,9 @@ class ControllerActor:
     async def inspect_operator_state(self) -> dict[str, Any]:
         tasks: dict[str, Any] = {}
         for spmd_id in self.spmd_manager.get_all_spmd_ids():
-            driver = self.spmd_manager.get_driver_handle(spmd_id)
-            if driver is not None:
-                tasks[spmd_id] = driver.inspect_operator_state.remote()
+            coordinator = self.spmd_manager.get_coordinator_handle(spmd_id)
+            if coordinator is not None:
+                tasks[spmd_id] = coordinator.inspect_operator_state.remote()
         if not tasks:
             return {}
         results = await asyncio.gather(*tasks.values())
@@ -1903,15 +1911,15 @@ class ControllerActor:
         timeout_s: float | None = None,
         best_effort: bool = False,
     ) -> dict[str, dict[int | str, ProfilerSnapshot | None]]:
-        # Split the caller's total timeout budget between the inner driver->worker
-        # fan-out (75%) and the outer controller->driver collection (100%) so the
+        # Split the caller's total timeout budget between the inner coordinator->worker
+        # fan-out (75%) and the outer controller->coordinator collection (100%) so the
         # outer call never exceeds timeout_s.
         inner_timeout_s = None if timeout_s is None else timeout_s * 0.75
         requests = {}
         for spmd_id in self.spmd_manager.get_all_spmd_ids():
-            driver = self.spmd_manager.get_driver_handle(spmd_id)
-            if driver is not None:
-                call = driver.export_profiler_snapshots.remote
+            coordinator = self.spmd_manager.get_coordinator_handle(spmd_id)
+            if coordinator is not None:
+                call = coordinator.export_profiler_snapshots.remote
                 requests[spmd_id] = (
                     functools.partial(
                         call,
@@ -1922,12 +1930,14 @@ class ControllerActor:
                     else call
                 )
         if not requests and not best_effort:
-            raise RuntimeError("No SPMD drivers are available for profiler export.")
+            raise RuntimeError(
+                "No SPMD coordinators are available for profiler export."
+            )
         return await collect_snapshots(
             requests,
             best_effort=best_effort,
             timeout_s=timeout_s,
-            owner="driver",
+            owner="coordinator",
         )
 
     async def capture_profiler_snapshots_if_enabled(
@@ -1952,21 +1962,27 @@ class ControllerActor:
     async def _change_recording(
         self, change: RecordingChange, *, restore: bool
     ) -> list[ProfilerSnapshot | None]:
-        drivers = {
-            sid: self.spmd_manager.get_driver_handle(sid)
+        coordinators = {
+            sid: self.spmd_manager.get_coordinator_handle(sid)
             for sid in self.spmd_manager.get_all_spmd_ids()
         }
-        if not drivers or any(driver is None for driver in drivers.values()):
-            raise RuntimeError("Profiler recording requires all SPMD drivers.")
+        if not coordinators or any(
+            coordinator is None for coordinator in coordinators.values()
+        ):
+            raise RuntimeError("Profiler recording requires all SPMD coordinators.")
         try:
-            responses = await apply_recording_change(drivers, change, owner="driver")
+            responses = await apply_recording_change(
+                coordinators, change, owner="coordinator"
+            )
             local = self._profiler_runtime.transition(change)
         except BaseException as error:
-            # Even a failed driver may have changed a subset of its workers.
+            # Even a failed coordinator may have changed a subset of its workers.
             rollback = RecordingChange(restore)
             self._profiler_runtime.transition(rollback)
             try:
-                await apply_recording_change(drivers, rollback, owner="driver")
+                await apply_recording_change(
+                    coordinators, rollback, owner="coordinator"
+                )
             except BaseException as failure:
                 raise BaseExceptionGroup(
                     "Profiler transition and recovery failed", [error, failure]
@@ -2171,7 +2187,7 @@ class ControllerActor:
 
     async def report_spmd_error(self, spmd_id: str, failure: ExecutionFailure) -> None:
         """
-        Receive error report from a driver.
+        Receive error report from a coordinator.
 
         Args:
             spmd_id: SPMD identifier
@@ -2183,7 +2199,7 @@ class ControllerActor:
             from fluxway.monitoring.schema import LifecycleEventKind
 
             monitor.record_lifecycle_event(
-                kind=LifecycleEventKind.DRIVER_ERROR,
+                kind=LifecycleEventKind.COORDINATOR_ERROR,
                 severity="error",
                 message=f"{failure.exception_type}: {failure.message}",
                 spmd_id=spmd_id,
@@ -2195,13 +2211,13 @@ class ControllerActor:
                 },
             )
         await self.state_machine.trigger_event(
-            ControllerEvent.DRIVER_ERROR, spmd_id=spmd_id, failure=failure
+            ControllerEvent.COORDINATOR_ERROR, spmd_id=spmd_id, failure=failure
         )
 
     @require_spmd_manager
     async def report_spmd_completed(self, spmd_id: str) -> None:
         """
-        Receive completion report from a driver.
+        Receive completion report from a coordinator.
 
         Args:
             spmd_id: SPMD identifier
@@ -2218,28 +2234,30 @@ class ControllerActor:
         completed.add(spmd_id)
         if set(all_spmd_ids).issubset(completed):
             await self.state_machine.trigger_event(
-                ControllerEvent.ALL_DRIVERS_COMPLETED
+                ControllerEvent.ALL_COORDINATORS_COMPLETED
             )
 
     # =====================================================================
     # Heartbeat Callbacks (async)
     # =====================================================================
 
-    async def _on_all_drivers_ready(self) -> None:
-        """Callback when all drivers report workers_ready=True.
+    async def _on_all_coordinators_ready(self) -> None:
+        """Callback when all coordinators report workers_ready=True.
 
         Triggers: PENDING → TOPOLOGY_REGISTERING → _initiate_topology_registration()
         """
         logger.debug(
-            "All drivers are ready (workers_ready=True), triggering topology registration"
+            "All coordinators are ready (workers_ready=True), triggering topology registration"
         )
-        await self.state_machine.trigger_event(ControllerEvent.ALL_DRIVERS_READY)
+        await self.state_machine.trigger_event(ControllerEvent.ALL_COORDINATORS_READY)
 
     async def _on_all_topology_ready(self) -> None:
         await self.state_machine.trigger_event(ControllerEvent.ALL_SPMDS_TOPOLOGY_READY)
 
-    async def _on_driver_error(self, spmd_id: str, failure: ExecutionFailure) -> None:
-        """Callback when a driver has an error."""
+    async def _on_coordinator_error(
+        self, spmd_id: str, failure: ExecutionFailure
+    ) -> None:
+        """Callback when a coordinator has an error."""
         await self.report_spmd_error(spmd_id, failure)
 
     # =====================================================================
@@ -2253,7 +2271,7 @@ class ControllerActor:
         Phase 1 (Export): Each SPMD starts its local DataPlaneServerEndpoint(s) and
         exports serializable PeerEndpointDescriptors upfront to avoid actor deadlock.
         Phase 2 (Connect): Each SPMD receives peer descriptors and materializes
-        peer DataPlaneCallable links locally inside the sender worker process.
+        peer DataPlaneSender links locally inside the sender worker process.
         """
         all_spmd_ids = self.spmd_manager.get_all_spmd_ids()
         if not all_spmd_ids:
@@ -2295,23 +2313,25 @@ class ControllerActor:
                 )
             return None
 
-        driver_handles_by_id: dict[str, Any] = {}
-        for driver_spmd_id in all_spmd_ids:
-            driver_handle = self.spmd_manager.get_driver_handle(driver_spmd_id)
-            if driver_handle is None:
+        coordinator_handles_by_id: dict[str, Any] = {}
+        for coordinator_spmd_id in all_spmd_ids:
+            coordinator_handle = self.spmd_manager.get_coordinator_handle(
+                coordinator_spmd_id
+            )
+            if coordinator_handle is None:
                 raise RuntimeError(
-                    f"Missing driver handle for SPMD {driver_spmd_id!r} "
+                    f"Missing coordinator handle for SPMD {coordinator_spmd_id!r} "
                     "during topology registration."
                 )
-            driver_handles_by_id[driver_spmd_id] = driver_handle
+            coordinator_handles_by_id[coordinator_spmd_id] = coordinator_handle
 
-        # Phase 1: Export serializable PeerEndpointDescriptors from every driver upfront.
+        # Phase 1: Export serializable PeerEndpointDescriptors from every coordinator upfront.
         all_worker_endpoints: dict[str, dict[int, Any]] = {}
         export_tasks = []
         spmd_ids_to_export = []
 
         for spmd_id in all_spmd_ids:
-            driver = driver_handles_by_id[spmd_id]
+            coordinator = coordinator_handles_by_id[spmd_id]
             transport_type = _get_transport_type(spmd_id)
             server_config = DataPlaneRegistry.build_link_config(
                 transport_type,
@@ -2319,7 +2339,9 @@ class ControllerActor:
                 legacy_object_store_threshold_bytes=_get_legacy_threshold(spmd_id),
             )
             export_tasks.append(
-                driver.export_data_plane_endpoints.remote(transport_type, server_config)
+                coordinator.export_data_plane_endpoints.remote(
+                    transport_type, server_config
+                )
             )
             spmd_ids_to_export.append(spmd_id)
 
@@ -2375,14 +2397,14 @@ class ControllerActor:
         spmd_id_by_code = {code: spmd_id for spmd_id, code in spmd_code_by_id.items()}
 
         # Phase 2: Deliver peer descriptors so each worker connects links locally in parallel.
-        async def _register_driver(spmd_id: str) -> None:
-            driver = driver_handles_by_id[spmd_id]
+        async def _register_coordinator(spmd_id: str) -> None:
+            coordinator = coordinator_handles_by_id[spmd_id]
 
             predecessors = self.spmd_manager.get_predecessors(spmd_id)
             successors = self.spmd_manager.get_successors(spmd_id)
 
             logger.debug(
-                f"Driver {spmd_id}: predecessors={predecessors}, successors={successors}"
+                f"Coordinator {spmd_id}: predecessors={predecessors}, successors={successors}"
             )
 
             succ_endpoints, succ_configs = _build_peer_descriptors_and_configs(
@@ -2397,20 +2419,20 @@ class ControllerActor:
 
             try:
                 upstream_edges, downstream_edges = (
-                    self._flow_control_manager.topology_for_driver(spmd_id)
+                    self._flow_control_manager.topology_for_coordinator(spmd_id)
                 )
-                upstream_driver_handles = {
-                    edge.source_spmd_id: driver_handles_by_id[edge.source_spmd_id]
+                upstream_coordinator_handles = {
+                    edge.source_spmd_id: coordinator_handles_by_id[edge.source_spmd_id]
                     for edge in downstream_edges
                 }
-                await driver.register_credit_topology.remote(
-                    upstream_driver_handles,
+                await coordinator.register_credit_topology.remote(
+                    upstream_coordinator_handles,
                     upstream_edges,
                     downstream_edges,
                     self._flow_control_manager.epoch,
-                    self._flow_control_manager.initial_windows_for_driver(spmd_id),
+                    self._flow_control_manager.initial_windows_for_coordinator(spmd_id),
                 )
-                await driver.register_endpoint_topology.remote(
+                await coordinator.register_endpoint_topology.remote(
                     pred_endpoints,
                     succ_endpoints,
                     len(predecessors),
@@ -2426,7 +2448,9 @@ class ControllerActor:
                     f"Failed to register topology for SPMD {spmd_id!r}"
                 ) from e
 
-        await asyncio.gather(*(_register_driver(spmd_id) for spmd_id in all_spmd_ids))
+        await asyncio.gather(
+            *(_register_coordinator(spmd_id) for spmd_id in all_spmd_ids)
+        )
 
     @require_spmd_manager
     @require_heartbeat_manager
@@ -2462,7 +2486,7 @@ class ControllerActor:
         for errors in spmd_cleanup_errors:
             cleanup_errors.extend(errors)
 
-        if self.scheduler.pg_manager.has_job_pg:
+        if self.scheduler.placement_group_manager.has_job_placement_group:
             try:
                 self.scheduler.release_resources()
             except Exception as error:
@@ -2477,11 +2501,13 @@ class ControllerActor:
                 self.spmd_manager.stop_spmd,
                 spmd_id,
                 save_checkpoint=False,
-                release_driver_handle=False,
+                release_coordinator_handle=False,
             )
             if self._profiler_runtime.enabled:
-                async with self._profiler_runtime.recorder.spmd_manager_driver_stop(
-                    spmd_id=spmd_id,
+                async with (
+                    self._profiler_runtime.recorder.spmd_manager_coordinator_stop(
+                        spmd_id=spmd_id,
+                    )
                 ):
                     detail = await stop_spmd()
             else:
@@ -2553,7 +2579,7 @@ class ControllerActor:
                 await self._reclaim_all_spmds()
             except Exception as error:
                 cleanup_errors.append(error)
-        elif self.scheduler.pg_manager.has_job_pg:
+        elif self.scheduler.placement_group_manager.has_job_placement_group:
             try:
                 self.scheduler.release_resources()
             except Exception as error:
@@ -2588,8 +2614,8 @@ class ControllerActor:
             raise ExceptionGroup("terminal reclaim failed", cleanup_errors)
 
     def _release_stopped_spmd_handles(self) -> None:
-        """Release driver handles after terminal cleanup has fully completed."""
-        self.spmd_manager.release_all_driver_handles()
+        """Release coordinator handles after terminal cleanup has fully completed."""
+        self.spmd_manager.release_all_coordinator_handles()
 
     # =====================================================================
     # Lifecycle Control
@@ -2610,14 +2636,14 @@ class ControllerActor:
         Returns:
             Mapping of node name to status
         """
-        status = await self.heartbeat_manager.get_all_driver_status()
+        status = await self.heartbeat_manager.get_all_coordinator_status()
         return {spmd_id: s.value for spmd_id, s in status.items()}
 
     async def _sample_health(self) -> None:
         if not self.state_machine.is_running():
             return
         monitor = self._monitor
-        await monitor.evaluate_heartbeats(self._heartbeat_config.heartbeat_timeout)
+        await monitor.evaluate_heartbeats(self._heartbeat_config.heartbeat_timeout_s)
         progress = await self.get_async_step_progress()
         monitor.observe_credit_margins(
             self._flow_control_manager.credit_margins(progress)
@@ -2648,7 +2674,7 @@ class ControllerActor:
     async def get_spmd_telemetry(
         self, spmd_id: str | None = None, *, include_workers: bool = False
     ) -> Any:
-        from fluxway.monitoring.schema import SpmdTelemetryDetail, SpmdTelemetrySummary
+        from fluxway.monitoring.schema import SPMDTelemetryDetail, SPMDTelemetrySummary
 
         if spmd_id is not None:
             if include_workers:
@@ -2656,18 +2682,18 @@ class ControllerActor:
                 if retained is not None:
                     return retained
             if include_workers and self._spmd_manager is not None:
-                driver = self._spmd_manager.get_driver_handle(spmd_id)
-                if driver is not None:
-                    return await driver.get_telemetry.remote(include_workers=True)
+                coordinator = self._spmd_manager.get_coordinator_handle(spmd_id)
+                if coordinator is not None:
+                    return await coordinator.get_telemetry.remote(include_workers=True)
             summary = self._monitor.get_spmd_summary(spmd_id)
             if summary is None:
-                summary = SpmdTelemetrySummary(
+                summary = SPMDTelemetrySummary(
                     spmd_id=spmd_id,
                     timestamp=time.time(),
                     worker_count=0,
                     reporting_workers=0,
                 )
-            return SpmdTelemetryDetail(summary=summary, workers={})
+            return SPMDTelemetryDetail(summary=summary, workers={})
 
         spmd_ids = (
             list(self._spmd_manager.get_all_spmd_ids())
@@ -2727,6 +2753,3 @@ class ControllerActor:
         if state == ControllerState.FAILED:
             raise ExecutionFailedError(self.state_machine.get_failures())
         raise RuntimeError(f"Unexpected terminal state: {state}")
-
-
-Controller = ControllerActor

@@ -13,7 +13,7 @@ from fluxway.common.runtime.transport import validate_non_negative_int
 from fluxway.common.tensor.dlpack import normalize_device_str
 from fluxway.common.tensor.dtype import DLDeviceType
 from fluxway.common.tensor.protocol import dlpack_device
-from fluxway.transport.manifest import TransportFrameHeader
+from fluxway.transport.frame import TransportFrameHeader
 
 
 class PayloadDeviceClass(StrEnum):
@@ -43,8 +43,8 @@ def validated_transport_header(header: TransportFrameHeader) -> TransportFrameHe
     return header
 
 
-def payload_device_class(payload_iov: Any) -> PayloadDeviceClass:
-    device_type, _ = dlpack_device(payload_iov, name="Payload iov")
+def payload_device_class(payload_segment: Any) -> PayloadDeviceClass:
+    device_type, _ = dlpack_device(payload_segment, name="Payload segment")
     if device_type == int(DLDeviceType.CPU):
         return PayloadDeviceClass.CPU
     if device_type == int(DLDeviceType.CUDA):
@@ -52,8 +52,8 @@ def payload_device_class(payload_iov: Any) -> PayloadDeviceClass:
     raise TypeError(f"Unsupported DLPack device type {device_type} for Payload iov.")
 
 
-def validate_payload_iov_device_class(
-    payload_iovs: tuple[Any, ...],
+def validate_payload_segments_device_class(
+    payload_segments: tuple[Any, ...],
     *,
     expected_device_class: PayloadDeviceClass | str | None = None,
 ) -> PayloadDeviceClass | None:
@@ -63,19 +63,19 @@ def validate_payload_iov_device_class(
         else coerce_payload_device_class(expected_device_class)
     )
     actual: PayloadDeviceClass | None = None
-    for index, payload_iov in enumerate(payload_iovs):
-        current = payload_device_class(payload_iov)
+    for index, payload_segment in enumerate(payload_segments):
+        current = payload_device_class(payload_segment)
         if actual is None:
             actual = current
         elif current is not actual:
             raise ValueError(
-                "Payload iovs must share one device class; "
+                "Payload segments must share one device class; "
                 f"payload 0 is {actual.value}, payload {index} is {current.value}."
             )
 
     if expected is not None and actual is not None and actual is not expected:
         raise ValueError(
-            "Payload iov source device class does not match destination "
+            "Payload segment source device class does not match destination "
             f"device class: source={actual.value} destination={expected.value}."
         )
     return expected if actual is None else actual
@@ -213,7 +213,7 @@ class ReservedTargetSlice:
 
 
 @runtime_checkable
-class TargetPlacementProvider(Protocol):
+class TargetBufferReservationProvider(Protocol):
     """Receiver-side OCP hook reserving direct-write slices from frame headers."""
 
     def reserve_for_frame(
@@ -239,7 +239,7 @@ class WorkerTransportContext:
     tensor_device: str
     control_handle: Any = None
     backend_name: str = "hybrid"
-    placement_provider: TargetPlacementProvider | None = None
+    placement_provider: TargetBufferReservationProvider | None = None
 
     @property
     def payload_device_class(self) -> PayloadDeviceClass:
@@ -251,7 +251,7 @@ class WorkerTransportContext:
         )
 
 
-class HlcClockBridge(Protocol):
+class HybridLogicalClockBridge(Protocol):
     """Protocol satisfied by profiler HLC clock adapters."""
 
     def receive_carrier(self, carrier: Any, result: Any) -> Any: ...
@@ -283,10 +283,10 @@ class TransportTelemetryAdapter:
         ]
         | None
     ) = None
-    clock_bridge_factory: Callable[[], HlcClockBridge] | None = None
+    clock_bridge_factory: Callable[[], HybridLogicalClockBridge] | None = None
 
 
-class DataPlaneCallable(ABC):
+class DataPlaneSender(ABC):
     """Decoupled sender-side data-plane interface (open for extension, closed for modification)."""
 
     preserve_host_payloads: bool = False
@@ -295,12 +295,12 @@ class DataPlaneCallable(ABC):
     def from_config(
         cls,
         handle: Any,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         *,
         object_store_threshold_bytes: int | None = None,
         transport_config: TransportConfig | None = None,
-    ) -> DataPlaneCallable:
-        del handle, sender_spmd_code, object_store_threshold_bytes, transport_config
+    ) -> DataPlaneSender:
+        del handle, sender_spmd_index, object_store_threshold_bytes, transport_config
         raise NotImplementedError(
             f"{cls.__name__} must implement from_config() for DataPlaneRegistry.create()."
         )
@@ -387,23 +387,23 @@ class DataPlaneTransportPlugin(ABC):
         local_endpoint: DataPlaneServerEndpoint | None,
         peer: PeerEndpointDescriptor,
         *,
-        sender_spmd_code: int,
+        sender_spmd_index: int,
         config: TransportConfig,
-    ) -> DataPlaneCallable:
+    ) -> DataPlaneSender:
         pass
 
 
 __all__ = [
-    "DataPlaneCallable",
+    "DataPlaneSender",
     "DataPlaneServerEndpoint",
     "DataPlaneTransportPlugin",
     "DeferredPayloadHandle",
-    "HlcClockBridge",
+    "HybridLogicalClockBridge",
     "PayloadDeviceClass",
     "PeerEndpointDescriptor",
     "ReceiverIngressCompletion",
     "ReservedTargetSlice",
-    "TargetPlacementProvider",
+    "TargetBufferReservationProvider",
     "TransportConfig",
     "TransportFrameEnvelope",
     "TransportMetricsObserver",
@@ -413,6 +413,6 @@ __all__ = [
     "coerce_str_enum",
     "extract_transport_options",
     "payload_device_class",
-    "validate_payload_iov_device_class",
+    "validate_payload_segments_device_class",
     "validated_transport_header",
 ]

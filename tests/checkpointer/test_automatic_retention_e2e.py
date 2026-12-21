@@ -8,19 +8,19 @@ from fluxway.common.types.checkpoint import (
     CheckpointAssembly,
     CheckpointRetentionPolicy,
     SaveCheckpointRequest,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     StepReference,
     TopologySnapshot,
 )
 from fluxway.common.types import DrainBoundary
-from fluxway.control_plane.checkpointer.component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponentRegistration,
     CheckpointComponentRegistry,
     CheckpointObjectCleanup,
 )
 from fluxway.control_plane.checkpointer.checkpoint import FluxwayCheckpointer
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
-from fluxway.control_plane.checkpointer import WorkerLocalCheckpointComponent
+from fluxway.control_plane.checkpointer import CloudpickleCheckpointComponent
 from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
 
 
@@ -41,8 +41,8 @@ class _FailOnceCleanuper(CheckpointObjectCleanup):
         await self._delegate.cleanup(reservation)
 
 
-def _component() -> WorkerLocalCheckpointComponent:
-    return WorkerLocalCheckpointComponent(
+def _component() -> CloudpickleCheckpointComponent:
+    return CloudpickleCheckpointComponent(
         "model",
         lambda owner, context: owner.state,
         lambda owner, state, context: setattr(owner, "state", state),
@@ -81,7 +81,7 @@ class _Controller:
             cut=cut,
             framework_state={},
             spmds={
-                "train": SpmdCheckpoint(
+                "train": SPMDCheckpoint(
                     source_topology=self.topology,
                     runtime_state={
                         "drain_boundary": DrainBoundary(
@@ -173,7 +173,7 @@ class _MultiRankController:
             cut=cut,
             framework_state={},
             spmds={
-                "train": SpmdCheckpoint(
+                "train": SPMDCheckpoint(
                     source_topology=self.topology,
                     runtime_state={
                         "drain_boundary": DrainBoundary(
@@ -221,7 +221,7 @@ def _checkpoint_object_path(manifest) -> Path:
     parsed = urlparse(checkpoint_object.storage_locator.decode("utf-8"))
     if parsed.scheme != "file":
         raise AssertionError(
-            "WorkerLocalCheckpointComponent returned a non-file storage_locator"
+            "CloudpickleCheckpointComponent returned a non-file storage_locator"
         )
     return Path(unquote(parsed.path))
 

@@ -35,7 +35,7 @@ from fluxway.spmd_runtime.worker.assembly import (
 from fluxway.spmd_runtime.worker.data_plane import CompiledTensorRoute
 from fluxway.spmd_runtime.worker.worker import SPMDWorker as RaySPMDWorker
 from fluxway.transport.communication import BaseDataDistributor
-from fluxway.transport.manifest import PayloadRole, TensorEntryKind
+from fluxway.transport.frame import PayloadRole, TensorEntryKind
 from fluxway.transport.routing import (
     RoutingSourceKind,
     SelectedRoutingSource,
@@ -64,7 +64,7 @@ def _assemble_plan(mode: str, *, world: int = 1, strategy=None):
         spec=TensorTransfer(OperatorPort("output"), OperatorPort("input")),
         transfer_code=7,
         dependency_code=1,
-        logical_tuuid=7,
+        logical_tensor_id=7,
         source_sharding=sharding,
         target_sharding=sharding,
     )
@@ -75,7 +75,7 @@ def _assemble_plan(mode: str, *, world: int = 1, strategy=None):
         dependency=Mock(code=1),
         transfer=transfer,
         logical_tensor=CompiledLogicalTensor(
-            logical_tuuid=7,
+            logical_tensor_id=7,
             producer=OperatorKey("src", "produce"),
             producer_port="output",
             producer_sharding=sharding,
@@ -422,7 +422,7 @@ def test_static_explicit_routing_indices_not_bypassed_by_identity_shortcut():
             output_index=0,
             transfer_code=1,
             dependency_code=1,
-            logical_tuuid=1,
+            logical_tensor_id=1,
             target_spmd_id="dst",
             target_op="consume",
             target_port="x",
@@ -529,7 +529,7 @@ def test_projection_retains_wide_indices_and_rejects_fractional_coordinates(stra
 
 @pytest.mark.parametrize("direct", [True, False])
 def test_host_payload_planning_on_cuda_worker(monkeypatch, direct):
-    from fluxway.rpc.transports.ray.plasma import RayActorDataPlane
+    from fluxway.rpc.transports.ray.plasma import RayPlasmaDataPlane
 
     with use_backend("hybrid"):
         backend = get_backend()
@@ -541,7 +541,7 @@ def test_host_payload_planning_on_cuda_worker(monkeypatch, direct):
         )
         monkeypatch.setattr(backend, "_default_device", "cuda")
         dist = BaseDataDistributor(
-            0, preserve_host_payloads=RayActorDataPlane.preserve_host_payloads
+            0, preserve_host_payloads=RayPlasmaDataPlane.preserve_host_payloads
         )
         dist.plan_and_shard(
             tt,
@@ -589,7 +589,7 @@ def test_normalize_and_cat_shards_rejects_ndim_mismatch_and_lossy_float_to_int()
                 global_shape=(4, 3),
                 op_name="op",
                 transfer_code=1,
-                logical_tuuid=1,
+                logical_tensor_id=1,
                 step=0,
                 backend=get_backend(),
             )
@@ -619,9 +619,9 @@ def test_dynamic_static_barrier_and_routing_miss_preservation_on_dynamic_sink():
     from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
     from fluxway.spmd_runtime.worker.assembly import (
         IndexedScatterSink,
-        TargetPlacementCoordinator,
+        TargetBufferAssembler,
     )
-    from fluxway.transport.manifest import (
+    from fluxway.transport.frame import (
         FrameFlag,
         TransportFrameBuilder,
     )
@@ -639,7 +639,7 @@ def test_dynamic_static_barrier_and_routing_miss_preservation_on_dynamic_sink():
             )
             b0 = TransportFrameBuilder(
                 step=0,
-                sender_spmd_code=0,
+                sender_spmd_index=0,
                 sender_rank=0,
                 sender_world_size=6,
                 flags=FrameFlag.TENSOR_TRANSFER,
@@ -659,7 +659,7 @@ def test_dynamic_static_barrier_and_routing_miss_preservation_on_dynamic_sink():
 
             b1_bad = TransportFrameBuilder(
                 step=0,
-                sender_spmd_code=0,
+                sender_spmd_index=0,
                 sender_rank=1,
                 sender_world_size=6,
                 flags=FrameFlag.TENSOR_TRANSFER,
@@ -683,7 +683,7 @@ def test_dynamic_static_barrier_and_routing_miss_preservation_on_dynamic_sink():
             op_mgr = Mock(spec=AssemblyRouteResolver)
             op_mgr.get_transfer_target_op = Mock(return_value="step")
             op_mgr.resolve_tensor_producers.return_value = [0, 1]
-            coord = TargetPlacementCoordinator(
+            coord = TargetBufferAssembler(
                 worker_rank=0,
                 device_str="cpu",
                 backend_name="hybrid",
@@ -697,7 +697,7 @@ def test_dynamic_static_barrier_and_routing_miss_preservation_on_dynamic_sink():
 
             f_data = TransportFrameBuilder(
                 step=0,
-                sender_spmd_code=0,
+                sender_spmd_index=0,
                 sender_rank=0,
                 sender_world_size=2,
                 flags=FrameFlag.TENSOR_TRANSFER,
@@ -719,7 +719,7 @@ def test_dynamic_static_barrier_and_routing_miss_preservation_on_dynamic_sink():
 
             f_miss = TransportFrameBuilder(
                 step=0,
-                sender_spmd_code=0,
+                sender_spmd_index=0,
                 sender_rank=1,
                 sender_world_size=2,
                 flags=FrameFlag.TENSOR_TRANSFER,
@@ -748,7 +748,7 @@ def test_dynamic_static_barrier_and_routing_miss_preservation_on_dynamic_sink():
             incomplete = IndexedScatterSink(
                 op_name="step",
                 transfer_code=7,
-                logical_tuuid=7,
+                logical_tensor_id=7,
                 step=1,
                 consumer_rank=0,
                 target_layout=dst_layout,
@@ -826,7 +826,7 @@ def test_e2e_6_to_2_canonical_and_unequal_origin_roundtrip_ray():
                     np.asarray(x.flat_values)[:, 0].tolist(),
                 )
 
-        ba = fw.Builder()
+        ba = fw.GraphBuilder()
         spec = {"x": fw.ShardingSpec.chunk(fw.P("data"))}
         ba.add_node(
             "p",
@@ -912,7 +912,7 @@ def test_e2e_6_to_2_canonical_and_unequal_origin_roundtrip_ray():
                     "latent": fw.TransportTensor(vals * 10.0, global_shape=(112, 2))
                 }
 
-        bb = fw.Builder()
+        bb = fw.GraphBuilder()
         bb.add_node(
             "student",
             fw.bind_spmd(

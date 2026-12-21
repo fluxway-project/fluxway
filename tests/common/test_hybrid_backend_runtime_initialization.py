@@ -148,7 +148,7 @@ def test_worker_runtime_initialization_compiles_all_fluxway_numba_helpers(
     assert calls == ["bincount", "weighted_bincount", "cumsum", "take"]
 
 
-def test_set_hybrid_device_initializes_before_publishing_backend(monkeypatch) -> None:
+def test_configure_worker_backend_initializes_before_publishing(monkeypatch) -> None:
     published_before_initialization: list[bool] = []
     previous_backend = tensor_backend._BACKEND
 
@@ -159,15 +159,19 @@ def test_set_hybrid_device_initializes_before_publishing_backend(monkeypatch) ->
         def initialize_worker_runtime(self) -> None:
             published_before_initialization.append(tensor_backend._BACKEND is self)
 
-    monkeypatch.setattr(tensor_backend, "HybridBackend", _Backend)
+    monkeypatch.setattr(
+        tensor_backend.TensorBackendRegistry,
+        "create_for_worker",
+        classmethod(lambda cls, _name, _device: _Backend()),
+    )
     try:
-        tensor_backend.set_hybrid_device("cuda")
+        tensor_backend.configure_worker_backend("hybrid", "cuda")
         assert published_before_initialization == [False]
     finally:
         tensor_backend._BACKEND = previous_backend
 
 
-def test_set_hybrid_device_propagates_runtime_initialization_failure(
+def test_configure_worker_backend_propagates_runtime_initialization_failure(
     monkeypatch,
 ) -> None:
     previous_backend = tensor_backend._BACKEND
@@ -179,10 +183,14 @@ def test_set_hybrid_device_propagates_runtime_initialization_failure(
         def initialize_worker_runtime(self) -> None:
             raise RuntimeError("compiler setup failed")
 
-    monkeypatch.setattr(tensor_backend, "HybridBackend", _Backend)
+    monkeypatch.setattr(
+        tensor_backend.TensorBackendRegistry,
+        "create_for_worker",
+        classmethod(lambda cls, _name, _device: _Backend()),
+    )
     try:
         with pytest.raises(RuntimeError, match="compiler setup failed"):
-            tensor_backend.set_hybrid_device("cuda")
+            tensor_backend.configure_worker_backend("hybrid", "cuda")
         assert tensor_backend._BACKEND is previous_backend
     finally:
         tensor_backend._BACKEND = previous_backend

@@ -48,7 +48,7 @@ class Consumer:
         self.total = int(value.flat_values.sum())
 
 
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node(
     "producer",
     fw.bind_spmd(
@@ -107,7 +107,6 @@ from fluxway.common.graph.execution_layout import compile_execution_layout
 
 layout = compile_execution_layout(
     DeviceMesh(("data",), (8,)),
-    unit_size=2,
     groups=((0, 4), (1, 5), (2, 6), (3, 7)),
 )
 assert layout.group_for_step(0).physical_ranks == (0, 4)
@@ -121,13 +120,44 @@ With a two-consumer identity relation `(0, 1)`, the first step sends Reader 0
 to Input 0 and Reader 4 to Input 1. The next step uses Readers 1 and 5. Each
 Input receives four separate microbatches over the cycle, one per instance.
 
-Declare groups through `OperatorSpec.execution_groups` or the corresponding
-operator configuration. The compiler stores the result once in
-`CompiledOperator.execution_layout`. Groups must have equal size, cover every
-physical rank exactly once, and preserve the logical mesh's trailing dimensions.
-Without a declaration, groups are contiguous. Invalid rank lookups raise.
-Dispatcher, source planning, control-message leaders, send plans and placement
-all use this compiled layout.
+Declare source groups through `spmd_source(step_cycle_active_rank_groups=...)`,
+`bind_spmd(..., is_source=True, step_cycle_active_rank_groups=...)`, or
+`OperatorSpec.step_cycle_active_rank_groups`. The compiler stores the layout in
+`CompiledOperator.execution_layout`. On step `s`, the graph schedules the
+physical ranks in `groups[s % len(groups)]`. Their order determines their
+logical rank within the group. Downstream operators follow their own compiled
+layouts. Direct eager calls execute the method when invoked, including inside
+`operator_context`.
+
+The groups must be the same size, cover each physical rank exactly once, and
+preserve the trailing mesh dimensions. With a single group, every rank
+participates on each step and group order can change the logical ranks. With
+no declaration, all ranks form one group in physical rank order.
+
+The helpers generate contiguous or strided groups. Explicit tuples let you
+choose the order of physical ranks within each group.
+
+```python
+from fluxway import (
+    contiguous_step_cycle_groups,
+    spmd_source,
+    strided_step_cycle_groups,
+)
+
+# 1) Contiguous cycle: step 0 -> (0, 1), step 1 -> (2, 3)
+@spmd_source(step_cycle_active_rank_groups=contiguous_step_cycle_groups(4, 2))
+class ContiguousSource: ...
+
+# 2) Strided cycle: step 0 -> (0, 2), step 1 -> (1, 3)
+@spmd_source(step_cycle_active_rank_groups=strided_step_cycle_groups(4, 2))
+class StridedSource: ...
+
+# 3) Custom physical rank order: step 0 -> (3, 0), step 1 -> (2, 1)
+@spmd_source(step_cycle_active_rank_groups=((3, 0), (2, 1)))
+class CustomSource: ...
+```
+
+Invalid rank lookups raise. Dispatcher, source planning, control-message leaders, send plans and placement all use this compiled layout.
 
 For Reader/Input affinity, the placement engine derives the target node from
 the compiled unit relation and cycle. Conflicting user placement constraints
@@ -270,9 +300,9 @@ The following CPU example resolves the callable through a resource handle:
 import numpy as np
 from fluxway import (
     FunctionPartition,
-    ResourceHandle,
-    ResourceRegistry,
-    bind_resource_registry,
+    SharedObjectHandle,
+    SharedObjectRegistry,
+    bind_shared_object_registry,
     use_backend,
 )
 
@@ -281,13 +311,13 @@ def route(values, *, partition_count, domain_size, offset):
     return (values + domain_size + offset) % partition_count
 
 
-registry = ResourceRegistry()
+registry = SharedObjectRegistry()
 registry.register("routing", "offset", route)
 partition = FunctionPartition(
-    target=ResourceHandle(namespace="routing", resource_id="offset"),
+    target=SharedObjectHandle(namespace="routing", resource_id="offset"),
     arguments={"offset": 1},
 )
-with use_backend("numba_cpu"), bind_resource_registry(registry):
+with use_backend("numba_cpu"), bind_shared_object_registry(registry):
     destinations = partition(np.array([0, 1, 2, 3]), dim_size=8, num_workers=2)
     assert destinations.tolist() == [1, 0, 1, 0]
 ```

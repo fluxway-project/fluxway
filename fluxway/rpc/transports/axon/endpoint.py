@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 import logging
 from typing import Any
 
-from fluxway.common.runtime.async_utils import consume_task_exception
+from fluxway.common.runtime.periodic_loop import consume_task_exception
 from fluxway.common.tensor.dlpack import resolve_visible_cuda_device_index
 from fluxway.rpc.contracts import (
     DataPlaneServerEndpoint,
@@ -23,7 +23,7 @@ from fluxway.rpc.transports.axon.codec import (
     decode_batch_from_axon_raw,
 )
 from fluxway.rpc.transports.axon.config import AxonTransportConfig
-from fluxway.rpc.transports.axon.memory_policy import AxonDirectPlacementMemoryPolicy
+from fluxway.rpc.transports.axon.memory_policy import AxonDirectBufferMemoryPolicy
 from fluxway.rpc.transports.axon.peer_handle import AxonNativePeerHandle
 from fluxway.rpc.transports.axon.runtime import (
     _ensure_cuda_context_for_axon,
@@ -121,7 +121,7 @@ class AxonServerEndpoint(DataPlaneServerEndpoint):
             if self._config.memory_policy_factory is not None:
                 memory_policy = self._config.memory_policy_factory(self._worker_ctx)
             elif self._worker_ctx.placement_provider is not None:
-                memory_policy = AxonDirectPlacementMemoryPolicy(self._worker_ctx)
+                memory_policy = AxonDirectBufferMemoryPolicy(self._worker_ctx)
             else:
                 memory_policy = None
             retention_strategy = self._config.retention_strategy

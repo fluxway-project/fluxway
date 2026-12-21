@@ -67,7 +67,7 @@ CoherenceDependency = CoherenceInstance
 logger = logging.getLogger(__name__)
 
 
-class _ChildDeliveryReceipts:
+class _ChildDeliveryAcks:
     __slots__ = ("_completed", "_directory", "_tokens")
 
     def __init__(self, directory: CoherenceDirectory) -> None:
@@ -149,7 +149,7 @@ class CoherenceBatchRetireRuntime:
 
         async def admitted_delivery() -> Any:
             self._inflight_publications += 1
-            receipts = _ChildDeliveryReceipts(self._directory)
+            receipts = _ChildDeliveryAcks(self._directory)
             try:
                 await self._delegate_publication_reads(
                     compiled_plan,
@@ -210,7 +210,7 @@ class CoherenceBatchRetireRuntime:
         self,
         compiled_plan: CompiledSendPlan,
         batches: tuple[TransportFrameBatch, ...],
-        receipts: _ChildDeliveryReceipts,
+        receipts: _ChildDeliveryAcks,
     ) -> None:
         seen: set[tuple[CoherenceSubject, int, int]] = set()
         delegation_tasks: list[Coroutine[Any, Any, None]] = []
@@ -231,7 +231,7 @@ class CoherenceBatchRetireRuntime:
         subject: CoherenceSubject,
         epoch: int,
         child_slot: int,
-        receipts: _ChildDeliveryReceipts,
+        receipts: _ChildDeliveryAcks,
     ) -> None:
         result = self._directory.delegate_local_payload(subject, epoch, child_slot)
         if isinstance(result, GrantReady):

@@ -204,7 +204,7 @@ sequenceDiagram
     participant I as Adapter I/O thread
     participant C as Compiler process pool
     participant L as LogicalWorkLedger
-    participant W as Drivers and reader<br/>Workers
+    participant W as Coordinators and reader<br/>Workers
     S->>P: Plan next window after startup or event wakeup
     loop Bounded scans until complete steps, idle, or terminal
         P->>I: scan_next(cursor, budget)
@@ -249,7 +249,7 @@ declared tail policy once.
 logical steps and publishes windows. The compiler fixes step contents before
 assigning physical quotas. The following control-plane integration function uses
 an existing planner, source-control component and session binding. `deliver` must
-await delivery through the existing driver activation component. The first window
+await delivery through the existing coordinator activation component. The first window
 uses `epoch=0, start_step=0`; later calls use the next contiguous window boundary.
 
 ```python
@@ -419,7 +419,7 @@ credits and local arrival counts cannot manufacture a durable source bookmark.
 The controller component registry saves the planner's cut-aligned consumption
 bookmark and source constraints, plus the source-control component's logical
 progress. Worker components save model and optimizer state at the same cut.
-Driver components save their own state; the ingestion activation component's
+Coordinator components save their own state; the ingestion activation component's
 image is empty and delivery is rebuilt.
 
 The following shows component restore hooks for integration authors. Supply
@@ -460,7 +460,7 @@ operators still save every state value that affects future output.
 
 Durable cuts reclaim completed controller windows, ledger bindings and scan
 observations while retaining a continuity anchor. Worker-installed windows and
-driver activation digests remain retained. Scan and window budgets therefore do
+coordinator activation digests remain retained. Scan and window budgets therefore do
 not prove bounded memory across a long run, even with regular checkpoints.
 Arbitrary graph recovery and external side effects also need application-level
 evidence and an appropriate transaction or idempotency contract.

@@ -17,7 +17,7 @@ from fluxway.common.graph import (
 from fluxway.common.tensor.backend import get_backend
 from fluxway.common.tensor.dlpack import device_str_of
 from fluxway.common.tensor.dtype import DTypeRegistry
-from fluxway.common.tensor.execution import compile
+from fluxway.common.tensor.jit import jit_compile
 from fluxway.common.tensor.index_descriptor import ContinuousIndex
 from fluxway.common.tensor.ragged import ragged_level_count
 from fluxway.common.tensor.sharding import PhysicalLayout
@@ -59,10 +59,10 @@ from fluxway.spmd_runtime.worker.assembly.shard_ops import (
 )
 from fluxway.spmd_runtime.worker.assembly.sinks import (
     IndexedScatterSink,
-    PlacementSink,
+    TargetBufferSink,
 )
 from fluxway.transport.coherence import LAYOUT_FLAG_NON_CANONICAL_PLACEMENT
-from fluxway.transport.manifest import PayloadRole, TensorEntryKind
+from fluxway.transport.frame import PayloadRole, TensorEntryKind
 
 if TYPE_CHECKING:
     from fluxway.spmd_runtime.worker.operator_manager.operator_manager import (
@@ -118,7 +118,7 @@ class CompiledAssemblePlan:
     def tensor_identity(self) -> str:
         return (
             f"logical_tensor={self.logical_tensor.name!r} "
-            f"logical_tuuid={self.logical_tensor.logical_tuuid}"
+            f"logical_tensor_id={self.logical_tensor.logical_tensor_id}"
         )
 
     @property
@@ -248,7 +248,7 @@ def _detail_span(
     spec: Any,
     op_name: str,
     transfer_code: int,
-    logical_tuuid: int,
+    logical_tensor_id: int,
     step: int,
     first_count: int,
     second_count: int = 0,
@@ -259,14 +259,14 @@ def _detail_span(
         spec=spec,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         first_count=first_count,
         second_count=second_count,
     )
 
 
-@compile(static_argnums=())
+@jit_compile(static_argnums=())
 def _jit_sort_fused(values, origin_indices, routing_indices, receipt_tags):
     backend = get_backend()
     sort_idx = backend.argsort(origin_indices)
@@ -300,7 +300,7 @@ def _filter_shards_traced(
     profiler_recorder: Any | None,
     op_name: str,
     transfer_code: int,
-    logical_tuuid: int,
+    logical_tensor_id: int,
     step: int,
     shards: dict[Any, list[Any]],
     collect_fn: Callable[[], list[Any]],
@@ -315,7 +315,7 @@ def _filter_shards_traced(
         spec=WORKER_ASSEMBLE_FILTER_SHARDS,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         first_count=len(shards),
         second_count=shard_count,
@@ -351,7 +351,7 @@ def _scatter_shards_via_sink(
     shard_list: list[Any],
     op_name: str,
     transfer_code: int,
-    logical_tuuid: int,
+    logical_tensor_id: int,
     step: int,
     worker_rank: int,
     shards: dict[Any, list[Any]],
@@ -366,7 +366,7 @@ def _scatter_shards_via_sink(
     sink = IndexedScatterSink(
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         consumer_rank=worker_rank,
         target_layout=input_layout,
@@ -378,7 +378,7 @@ def _scatter_shards_via_sink(
         spec=WORKER_ASSEMBLE_SCATTER,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         first_count=len(shard_list),
     ):
@@ -567,7 +567,7 @@ def assemble_static_to_static(
     op_manager: AssemblyRouteResolver,
     profiler_recorder: Any | None = None,
 ) -> TransportTensor:
-    logical_tuuid = assemble_plan.transfer.logical_tuuid
+    logical_tensor_id = assemble_plan.transfer.logical_tensor_id
     consensus = validate_assembly_metadata(
         op_name=op_name,
         transfer_code=transfer_code,
@@ -605,7 +605,7 @@ def assemble_static_to_static(
         profiler_recorder=profiler_recorder,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         shards=shards,
         collect_fn=lambda: assemble_plan.filter_shards(
@@ -633,7 +633,7 @@ def assemble_static_to_static(
         raise ValueError(
             f"[Fluxway Assembly Error] Static-to-static assembly for op "
             f"'{op_name}' (transfer_code={transfer_code}, "
-            f"logical_tuuid={logical_tuuid}, rank {worker_rank}, step {step}) "
+            f"logical_tensor_id={logical_tensor_id}, rank {worker_rank}, step {step}) "
             f"received no routed shards. Flow detail: {flow_detail}"
         )
 
@@ -648,7 +648,7 @@ def assemble_static_to_static(
             shard_list=shard_list,
             op_name=op_name,
             transfer_code=transfer_code,
-            logical_tuuid=logical_tuuid,
+            logical_tensor_id=logical_tensor_id,
             step=step,
             worker_rank=worker_rank,
             shards=shards,
@@ -670,7 +670,7 @@ def assemble_static_to_static(
         spec=WORKER_ASSEMBLE_CAT_VALUES,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         first_count=len(flat_values),
     ):
@@ -680,7 +680,7 @@ def assemble_static_to_static(
         spec=WORKER_ASSEMBLE_MERGE_METADATA,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         first_count=len(shard_list),
     ):
@@ -713,7 +713,7 @@ def assemble_dynamic_to_static(
     profiler_recorder: Any | None = None,
 ) -> TransportTensor:
     backend = get_backend()
-    logical_tuuid = assemble_plan.transfer.logical_tuuid
+    logical_tensor_id = assemble_plan.transfer.logical_tensor_id
 
     consensus = validate_assembly_metadata(
         op_name=op_name,
@@ -738,7 +738,7 @@ def assemble_dynamic_to_static(
         profiler_recorder=profiler_recorder,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         shards=shards,
         collect_fn=lambda: assemble_plan.filter_shards(
@@ -754,7 +754,7 @@ def assemble_dynamic_to_static(
         shard_list=filtered_shards,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         worker_rank=worker_rank,
         shards=shards,
@@ -788,7 +788,7 @@ def _collect_consistent_routing_indices(
     *,
     op_name: str,
     transfer_code: int,
-    logical_tuuid: int,
+    logical_tensor_id: int,
 ) -> list[Any] | None:
     if not any(
         get_shard_routing_indices(shard) is not None for shard in filtered_shards
@@ -801,7 +801,7 @@ def _collect_consistent_routing_indices(
             raise ValueError(
                 f"[Fluxway Protocol Error] Dynamic assembly for op "
                 f"'{op_name}' (transfer_code={transfer_code}, "
-                f"logical_tuuid={logical_tuuid}) received an inconsistent "
+                f"logical_tensor_id={logical_tensor_id}) received an inconsistent "
                 f"set of shards: some carry routing_indices and some "
                 f"do not.  routing_indices encode per-row *global* "
                 f"positions; producers must agree on whether to emit "
@@ -820,7 +820,7 @@ def fused_sorted_gather_to_dynamic(
     global_shape: tuple[int, ...] | None,
     op_name: str,
     transfer_code: int,
-    logical_tuuid: int,
+    logical_tensor_id: int,
     step: int,
     backend: Any,
     profiler_recorder: Any | None = None,
@@ -841,7 +841,7 @@ def fused_sorted_gather_to_dynamic(
         raise ValueError(
             f"[Fluxway Assembly Error] To-dynamic origin_indices length {origin_len} "
             f"disagrees with total shard rows {actual_len} for op '{op_name}' "
-            f"(transfer_code={transfer_code}, logical_tuuid={logical_tuuid}, step={step})."
+            f"(transfer_code={transfer_code}, logical_tensor_id={logical_tensor_id}, step={step})."
         )
 
     proto_tensor, proto_shape, proto_dtype = _select_cat_prototype(
@@ -862,7 +862,7 @@ def fused_sorted_gather_to_dynamic(
         filtered_shards,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
     )
 
     raw_receipts = [shard.receipt for shard in filtered_shards]
@@ -904,7 +904,7 @@ def fused_sorted_gather_to_dynamic(
         spec=WORKER_ASSEMBLE_SORT,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         first_count=actual_len,
         second_count=len(filtered_shards),
@@ -1012,13 +1012,13 @@ def assemble_to_dynamic(
     monitor_accumulator: Any | None = None,
 ) -> TransportTensor:
     backend = get_backend()
-    logical_tuuid = assemble_plan.transfer.logical_tuuid
+    logical_tensor_id = assemble_plan.transfer.logical_tensor_id
 
     filtered_shards = _filter_shards_traced(
         profiler_recorder=profiler_recorder,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         shards=shards,
         collect_fn=lambda: assemble_plan.collect_arrived_shards(shards, flatten_shards),
@@ -1055,7 +1055,7 @@ def assemble_to_dynamic(
         )
         raise ValueError(
             f"[Fluxway Assembly Error] Dynamic assembly for op '{op_name}' "
-            f"(transfer_code={transfer_code}, logical_tuuid={logical_tuuid}, "
+            f"(transfer_code={transfer_code}, logical_tensor_id={logical_tensor_id}, "
             f"rank {worker_rank}, step {step}) received no "
             "arrived shards. Dynamic inputs require an explicit empty or "
             "non-empty packet from every expected sender; synthesizing an "
@@ -1068,7 +1068,7 @@ def assemble_to_dynamic(
         spec=WORKER_ASSEMBLE_MERGE_METADATA,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         first_count=len(filtered_shards),
     ):
@@ -1096,7 +1096,7 @@ def assemble_to_dynamic(
             if not origin_is_identity_sorted:
                 raise ValueError(
                     f"[Fluxway Assembly Error] To-dynamic assembly for op '{op_name}' "
-                    f"(transfer_code={transfer_code}, logical_tuuid={logical_tuuid}, step={step}) "
+                    f"(transfer_code={transfer_code}, logical_tensor_id={logical_tensor_id}, step={step}) "
                     "received ragged shards with unsorted origin_indices; flat value sorting "
                     "cannot preserve ragged nested_splits boundaries."
                 )
@@ -1119,7 +1119,7 @@ def assemble_to_dynamic(
             global_shape=consensus.global_shape,
             op_name=op_name,
             transfer_code=transfer_code,
-            logical_tuuid=logical_tuuid,
+            logical_tensor_id=logical_tensor_id,
             step=step,
             backend=backend,
             profiler_recorder=profiler_recorder,
@@ -1131,7 +1131,7 @@ def assemble_to_dynamic(
         spec=WORKER_ASSEMBLE_CAT_VALUES,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         first_count=len(all_values_list),
     ):
@@ -1141,7 +1141,7 @@ def assemble_to_dynamic(
         spec=WORKER_ASSEMBLE_MERGE_METADATA,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         first_count=len(filtered_shards),
     ):
@@ -1152,7 +1152,7 @@ def assemble_to_dynamic(
         filtered_shards,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
     )
     if indices_list is not None:
         with _detail_span(
@@ -1160,7 +1160,7 @@ def assemble_to_dynamic(
             spec=WORKER_ASSEMBLE_MERGE_METADATA,
             op_name=op_name,
             transfer_code=transfer_code,
-            logical_tuuid=logical_tuuid,
+            logical_tensor_id=logical_tensor_id,
             step=step,
             first_count=len(indices_list),
         ):
@@ -1171,7 +1171,7 @@ def assemble_to_dynamic(
         spec=WORKER_ASSEMBLE_MERGE_METADATA,
         op_name=op_name,
         transfer_code=transfer_code,
-        logical_tuuid=logical_tuuid,
+        logical_tensor_id=logical_tensor_id,
         step=step,
         first_count=len(filtered_shards),
     ):
@@ -1222,7 +1222,7 @@ def assemble_to_dynamic(
                     spec=WORKER_ASSEMBLE_SORT,
                     op_name=op_name,
                     transfer_code=transfer_code,
-                    logical_tuuid=logical_tuuid,
+                    logical_tensor_id=logical_tensor_id,
                     step=step,
                     first_count=actual_len,
                     second_count=cap,
@@ -1252,7 +1252,7 @@ def assemble_to_dynamic(
                     spec=WORKER_ASSEMBLE_SORT,
                     op_name=op_name,
                     transfer_code=transfer_code,
-                    logical_tuuid=logical_tuuid,
+                    logical_tensor_id=logical_tensor_id,
                     step=step,
                     first_count=actual_len,
                     second_count=actual_len,
@@ -1295,7 +1295,7 @@ def assemble_tensor_sync(
     assemble_plan: CompiledAssemblePlan,
     op_manager: AssemblyRouteResolver,
     profiler_recorder: Any | None = None,
-    placement_sink: PlacementSink | None = None,
+    placement_sink: TargetBufferSink | None = None,
     monitor_accumulator: Any | None = None,
 ) -> TransportTensor:
     if placement_sink is not None:

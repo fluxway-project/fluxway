@@ -214,12 +214,12 @@ def test_recommendation_dense_runtime_env_matches_gpu_request():
 
 def test_recommendation_checkpoint_clear_is_idempotent(tmp_path):
     from fluxway.example.recommendation.train import _clear_checkpoint_dir
-    from fluxway.control_plane.checkpointer.directory import CheckpointDirectory
+    from fluxway.control_plane.checkpointer.directory import ManagedCheckpointDir
 
     checkpoint_dir = tmp_path / "checkpoint"
     _clear_checkpoint_dir(checkpoint_dir)
 
-    CheckpointDirectory.open(checkpoint_dir)
+    ManagedCheckpointDir.open(checkpoint_dir)
     (checkpoint_dir / "state").write_text("checkpoint")
     _clear_checkpoint_dir(checkpoint_dir)
 

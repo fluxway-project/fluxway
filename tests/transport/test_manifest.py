@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_EXPECTED_COUNT,
     ENTRY_ROUTE_CODE,
     ENTRY_AUX,
@@ -33,7 +33,7 @@ def test_transport_route_abi_tag_matches_runtime_manifest_abi():
 def test_ordering_frame_is_header_only_and_retentions_entry_width():
     builder = TransportFrameBuilder(
         step=5,
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         sender_rank=2,
         sender_world_size=8,
         flags=FrameFlag.ORDERING_COMPLETION,
@@ -74,7 +74,7 @@ def test_transport_frame_builder_rejects_invalid_sender_rank_domain(
     with pytest.raises(ValueError, match="sender rank domain"):
         TransportFrameBuilder(
             step=0,
-            sender_spmd_code=0,
+            sender_spmd_index=0,
             sender_rank=sender_rank,
             sender_world_size=sender_world_size,
         )
@@ -83,7 +83,7 @@ def test_transport_frame_builder_rejects_invalid_sender_rank_domain(
 def test_manifest_uses_i32_metadata_and_preserves_u64_payload_and_i64_shape():
     ids = np.array([2**40, 2**40 + 1], dtype=np.uint64)
     builder = TransportFrameBuilder(
-        step=1, sender_spmd_code=0, sender_rank=0, sender_world_size=4
+        step=1, sender_spmd_index=0, sender_rank=0, sender_world_size=4
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=9,
@@ -109,7 +109,7 @@ def test_manifest_uses_i32_metadata_and_preserves_u64_payload_and_i64_shape():
 def test_transport_frame_header_round_trips_without_payload_copy():
     values = np.array([1.0, 2.0], dtype=np.float32)
     builder = TransportFrameBuilder(
-        step=2, sender_spmd_code=1, sender_rank=0, sender_world_size=1
+        step=2, sender_spmd_index=1, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=7,
@@ -131,7 +131,7 @@ def test_transport_frame_header_round_trips_without_payload_copy():
 def test_transport_frame_header_rejects_payload_shape_mismatch():
     values = np.array([1.0, 2.0], dtype=np.float32)
     builder = TransportFrameBuilder(
-        step=2, sender_spmd_code=1, sender_rank=0, sender_world_size=1
+        step=2, sender_spmd_index=1, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=7,
@@ -150,7 +150,7 @@ def test_transport_frame_header_rejects_payload_shape_mismatch():
 def test_transport_frame_template_preserves_route_code_without_payload_copy():
     values = np.array([1.0, 2.0], dtype=np.float32)
     builder = TransportFrameBuilder(
-        step=2, sender_spmd_code=1, sender_rank=0, sender_world_size=1
+        step=2, sender_spmd_index=1, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=31,
@@ -190,7 +190,7 @@ def test_transport_frame_header_rejects_non_numpy_metadata():
 
 def test_manifest_rejects_i32_shape_overflow():
     builder = TransportFrameBuilder(
-        step=1, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=1, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=1,
@@ -211,7 +211,7 @@ def test_manifest_rejects_i32_shape_overflow():
 
 def test_manifest_validate_rejects_negative_metadata():
     builder = TransportFrameBuilder(
-        step=1, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=1, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=1,
@@ -233,7 +233,7 @@ def test_manifest_validate_rejects_negative_metadata():
 def test_manifest_rejects_unknown_abi_tag_without_fallback():
     builder = TransportFrameBuilder(
         step=1,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=0,
         sender_world_size=1,
         flags=FrameFlag.ORDERING_COMPLETION,
@@ -251,7 +251,7 @@ def test_manifest_rejects_unknown_abi_tag_without_fallback():
 
 def test_manifest_rejects_non_dlpack_payload():
     builder = TransportFrameBuilder(
-        step=1, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=1, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=1,
@@ -272,7 +272,7 @@ def test_manifest_rejects_non_dlpack_payload():
 
 def test_manifest_validate_rejects_dtype_mismatch():
     builder = TransportFrameBuilder(
-        step=1, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=1, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=1,
@@ -293,7 +293,7 @@ def test_manifest_validate_rejects_dtype_mismatch():
 
 def test_tensor_transfer_rejects_non_bus_rd_action():
     builder = TransportFrameBuilder(
-        step=1, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+        step=1, sender_spmd_index=0, sender_rank=0, sender_world_size=1
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=1,
@@ -309,17 +309,17 @@ def test_tensor_transfer_rejects_non_bus_rd_action():
     frame.entry_i32[0, ENTRY_STATE_FLAGS] = pack_entry_state_flags(
         0,
         int(TensorEntryKind.TENSOR),
-        CoherenceAction.RFO,
+        CoherenceAction.WRITE_OWNERSHIP_REQUEST,
     )
 
-    with pytest.raises(ValueError, match="BUS_RD"):
+    with pytest.raises(ValueError, match="READ_REQUEST"):
         frame.validate()
 
 
 def test_frame_flag_rejects_route_kind_mismatch():
     tensor_builder = TransportFrameBuilder(
         step=1,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=0,
         sender_world_size=1,
     )
@@ -331,7 +331,7 @@ def test_frame_flag_rejects_route_kind_mismatch():
 
     ordering_builder = TransportFrameBuilder(
         step=1,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=0,
         sender_world_size=1,
         flags=FrameFlag.ORDERING_COMPLETION,
@@ -356,7 +356,7 @@ def test_frame_flag_rejects_route_kind_mismatch():
 def test_absent_tensor_entry_rejects_nonzero_payload_count(tensor_kind):
     builder = TransportFrameBuilder(
         step=1,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=0,
         sender_world_size=1,
     )
@@ -420,7 +420,7 @@ def test_manifest_frame_and_template_roundtrip_all_dlpack_dtypes(dtype_name):
     assert dtype_from_code(int(spec.wire_code)) == dt
 
     builder = TransportFrameBuilder(
-        step=2, sender_spmd_code=1, sender_rank=0, sender_world_size=2
+        step=2, sender_spmd_index=1, sender_rank=0, sender_world_size=2
     )
     entry_index = builder.add_tensor_transfer_entry(
         transfer_code=7,
@@ -451,7 +451,7 @@ def test_manifest_accepts_torch_tensors_and_rejects_unsupported_dtypes():
     for td in (torch.uint8, torch.int8, torch.complex64, torch.bfloat16):
         segment = torch.ones((2,), dtype=td)
         builder = TransportFrameBuilder(
-            step=1, sender_spmd_code=0, sender_rank=0, sender_world_size=1
+            step=1, sender_spmd_index=0, sender_rank=0, sender_world_size=1
         )
         entry_index = builder.add_tensor_transfer_entry(
             transfer_code=9,

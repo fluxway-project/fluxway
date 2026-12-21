@@ -111,11 +111,11 @@ _EXCLUDED_STEADY_STATE_EVENTS = frozenset(
         "controller.initialize",
         "controller.completion",
         "controller.reclaim",
-        "driver.initialize",
-        "driver.start_workers",
+        "coordinator.initialize",
+        "coordinator.start_workers",
         "spmd_manager.placement_group_create",
-        "spmd_manager.driver_start",
-        "spmd_manager.driver_stop",
+        "spmd_manager.coordinator_start",
+        "spmd_manager.coordinator_stop",
     }
 )
 

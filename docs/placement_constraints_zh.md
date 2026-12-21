@@ -96,7 +96,7 @@ TaskSPMD = fw.bind_spmd(
     mesh_axis_shapes=(2,),
     run={},
 )
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node("left", TaskSPMD)
 builder.add_node("right", TaskSPMD)
 builder.add_func_edge("left", "run", "right", "run")
@@ -215,6 +215,6 @@ assert profile.placement_resources_at(1)["CPU"] == Decimal("2.25")
 
 ## 五、求解器原理与严格失败语义
 
-- 求解器为每个 `(worker, node)` 建立 0-1 决策变量 `x[w, n]`，强制每个进程恰好落在一台节点上（`sum_n x[w, n] = 1`），且每台节点上每种资源（含 Driver 预留量与 `ray_component_limits`）总分配量不超过节点容量。
+- 求解器为每个 `(worker, node)` 建立 0-1 决策变量 `x[w, n]`，强制每个进程恰好落在一台节点上（`sum_n x[w, n] = 1`），且每台节点上每种资源（含 Coordinator 预留量与 `ray_component_limits`）总分配量不超过节点容量。
 - 求解完成后，独立的求值器会再次逐条核验全部硬约束。
 - 遇到非法表达式、未知类或实例、越界 rank、无解（`PlacementInfeasibleError`）或超时（`PlacementSolveTimeoutError`）均会直接抛出异常，**不会静默放宽约束或降级为默认放置**。

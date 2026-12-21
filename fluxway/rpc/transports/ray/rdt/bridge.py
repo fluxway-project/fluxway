@@ -9,13 +9,12 @@ import functools
 import logging
 from typing import Any, cast
 
-import numpy as np
 import ray
 
 from fluxway.common.runtime.transport import (
     DEFAULT_RAY_RDT_BACKEND,
     DEFAULT_RAY_RDT_WAIT_FREED_TIMEOUT_S,
-    validate_positive_timeout_s,
+    validate_rdt_backend_name,
 )
 from fluxway.common.tensor.protocol import is_transport_tensor
 from fluxway.common.tensor.transport_tensor import TransportTensor
@@ -32,37 +31,56 @@ from fluxway.rpc.transports.ray.rdt.codec import (
     to_rdt_torch_tensor,
 )
 from fluxway.rpc.transports.ray.rdt.config import (
+    NIXL_FETCH_EXECUTOR,
     get_rdt_backend_capabilities,
     import_rdt_util,
     validate_one_sided_rdt_backend,
 )
+from fluxway.rpc.transports.ray.resolver import ExclusiveThreadExecutor
 
 logger = logging.getLogger(__name__)
 
 
-def _adapt_received_tensor(tensor: Any, target_framework: str | None) -> Any:
-    if target_framework is None:
-        return tensor
-    if target_framework == "numpy" and not hasattr(tensor, "detach"):
-        if is_gpu_payload(tensor):
-            raise ValueError(
-                "RdtIngressAdapter received a GPU payload for target_framework='numpy'; "
-                "silent D2H copy fallback is forbidden."
-            )
-        return np.asarray(tensor)
-    return decode_rdt_tensor(tensor, target_framework, placed=False)
+def _pair_target_buffers(
+    ref_list: list[ray.ObjectRef],
+    single: bool,
+    target_buffers: Any | None,
+) -> list[tuple[ray.ObjectRef, list[Any]]] | None:
+    if target_buffers is None:
+        return None
+    if single:
+        dst_list = (
+            list(target_buffers)
+            if isinstance(target_buffers, (list, tuple))
+            else [target_buffers]
+        )
+        return [(ref_list[0], dst_list)]
+    if not isinstance(target_buffers, (list, tuple)):
+        raise TypeError(
+            "target_buffers must be a sequence matching refs when fetching multiple ObjectRefs."
+        )
+    buf_list = list(target_buffers)
+    if len(buf_list) != len(ref_list):
+        raise ValueError(
+            f"target_buffers count ({len(buf_list)}) must match refs count ({len(ref_list)})."
+        )
+    return [
+        (ref, list(dst) if isinstance(dst, (list, tuple)) else [dst])
+        for ref, dst in zip(ref_list, buf_list, strict=True)
+    ]
 
 
 class RdtIngressAdapter:
     """Ingests external Ray RDT ObjectRefs into local memory / Fluxway TransportTensors."""
 
-    __slots__ = ("_target_device", "_target_framework")
+    __slots__ = ("_target_device", "_target_framework", "_rdt_backend")
 
     def __init__(
         self,
         *,
         target_device: str | None = None,
         target_framework: str | None = None,
+        rdt_backend: str | None = None,
     ) -> None:
         if (
             target_framework is not None
@@ -73,15 +91,24 @@ class RdtIngressAdapter:
             )
         self._target_device = target_device
         self._target_framework = target_framework
+        self._rdt_backend = (
+            None if rdt_backend is None else validate_rdt_backend_name(rdt_backend)
+        )
 
-    def fetch_sync(
+    def _get_fetch_executor(self) -> ExclusiveThreadExecutor | None:
+        if self._rdt_backend is None:
+            return NIXL_FETCH_EXECUTOR
+        return get_rdt_backend_capabilities(self._rdt_backend).fetch_executor
+
+    def _parse_fetch_inputs(
         self,
         refs: ray.ObjectRef | Sequence[ray.ObjectRef],
-        *,
-        target_buffers: Any | None = None,
-        wrap_transport_tensor: bool = False,
-        source_step: int | None = None,
-    ) -> Any:
+        target_buffers: Any | None,
+    ) -> tuple[
+        bool,
+        list[ray.ObjectRef],
+        list[tuple[ray.ObjectRef, list[Any]]] | None,
+    ]:
         single = isinstance(refs, ray.ObjectRef)
         ref_list = [refs] if single else list(refs)
         if not ref_list:
@@ -91,45 +118,65 @@ class RdtIngressAdapter:
                 "RdtIngressAdapter.fetch requires ray.ObjectRef inputs; for top-level "
                 "Ray-dereferenced tensors use RdtIngressAdapter.adopt()."
             )
+        bindings = _pair_target_buffers(ref_list, single, target_buffers)
+        return single, ref_list, bindings
 
-        if target_buffers is not None:
+    def _apply_targets_and_get(
+        self,
+        ref_list: list[ray.ObjectRef],
+        bindings: list[tuple[ray.ObjectRef, list[Any]]] | None,
+    ) -> list[Any]:
+        if bindings is not None:
             from ray.experimental.rdt import set_target_for_ref
 
-            if single:
-                dst_list = (
-                    list(target_buffers)
-                    if isinstance(target_buffers, (list, tuple))
-                    else [target_buffers]
-                )
-                set_target_for_ref(ref_list[0], dst_list)
-            else:
-                if not isinstance(target_buffers, (list, tuple)):
-                    raise TypeError(
-                        "target_buffers must be a sequence matching refs when fetching multiple ObjectRefs."
-                    )
-                buf_list = list(target_buffers)
-                if len(buf_list) != len(ref_list):
-                    raise ValueError(
-                        f"target_buffers count ({len(buf_list)}) must match refs count ({len(ref_list)})."
-                    )
-                for ref, dst in zip(ref_list, buf_list, strict=True):
-                    set_target_for_ref(
-                        ref, list(dst) if isinstance(dst, (list, tuple)) else [dst]
-                    )
+            for ref, dst_list in bindings:
+                set_target_for_ref(ref, dst_list)
         elif self._target_device is not None:
             from ray.experimental.rdt import set_target_device_for_ref
 
             for ref in ref_list:
                 set_target_device_for_ref(ref, self._target_device)
+        return ray.get(ref_list)
 
-        fetched = ray.get(ref_list)
-        ref_list.clear()
-
+    def _convert_fetched(
+        self,
+        fetched: list[Any],
+        *,
+        single: bool,
+        wrap_transport_tensor: bool,
+        source_step: int | None,
+    ) -> Any:
         converted = [
             self._convert_item(item, wrap_transport_tensor, source_step)
             for item in fetched
         ]
         return converted[0] if single else converted
+
+    def fetch_sync(
+        self,
+        refs: ray.ObjectRef | Sequence[ray.ObjectRef],
+        *,
+        target_buffers: Any | None = None,
+        wrap_transport_tensor: bool = False,
+        source_step: int | None = None,
+    ) -> Any:
+        single, ref_list, bindings = self._parse_fetch_inputs(refs, target_buffers)
+        executor = self._get_fetch_executor()
+        try:
+            if executor is not None:
+                fetched = executor.run_sync(
+                    lambda: self._apply_targets_and_get(ref_list, bindings)
+                )
+            else:
+                fetched = self._apply_targets_and_get(ref_list, bindings)
+        finally:
+            ref_list.clear()
+        return self._convert_fetched(
+            fetched,
+            single=single,
+            wrap_transport_tensor=wrap_transport_tensor,
+            source_step=source_step,
+        )
 
     def _convert_item(
         self,
@@ -143,7 +190,11 @@ class RdtIngressAdapter:
                 for sub in item
             ]
             return tuple(converted) if isinstance(item, tuple) else converted
-        adapted = _adapt_received_tensor(item, self._target_framework)
+        adapted = (
+            item
+            if self._target_framework is None
+            else decode_rdt_tensor(item, self._target_framework, placed=False)
+        )
         if wrap_transport_tensor:
             return TransportTensor(
                 adapted,
@@ -170,21 +221,37 @@ class RdtIngressAdapter:
         wrap_transport_tensor: bool = False,
         source_step: int | None = None,
     ) -> Any:
-        coro = asyncio.to_thread(
-            self.fetch_sync,
-            refs,
-            target_buffers=target_buffers,
+        single, ref_list, bindings = self._parse_fetch_inputs(refs, target_buffers)
+        executor = self._get_fetch_executor()
+        try:
+            if executor is not None:
+                fetched = await executor.run_async(
+                    lambda: self._apply_targets_and_get(ref_list, bindings),
+                    pinned=target_buffers,
+                    owner="RdtIngressAdapter",
+                    method_name="fetch",
+                )
+            else:
+                coro = asyncio.to_thread(
+                    self._apply_targets_and_get, ref_list, bindings
+                )
+                if target_buffers is not None:
+                    fetched = await await_future_pinned(
+                        coro,
+                        pinned=target_buffers,
+                        owner="RdtIngressAdapter",
+                        method_name="fetch",
+                    )
+                else:
+                    fetched = await coro
+        finally:
+            ref_list.clear()
+        return self._convert_fetched(
+            fetched,
+            single=single,
             wrap_transport_tensor=wrap_transport_tensor,
             source_step=source_step,
         )
-        if target_buffers is not None:
-            return await await_future_pinned(
-                coro,
-                pinned=target_buffers,
-                owner="RdtIngressAdapter",
-                method_name="fetch",
-            )
-        return await coro
 
 
 @dataclass(slots=True)
@@ -252,11 +319,8 @@ class RdtEgressAdapter:
         strict_wait_freed: bool = True,
     ) -> None:
         self._backend = validate_one_sided_rdt_backend(rdt_backend)
-        timeout = validate_positive_timeout_s(
-            wait_freed_timeout_s, field_name="wait_freed_timeout_s"
-        )
         self._retention_guard = ProducerRetentionGuard(
-            wait_freed_timeout_s=timeout,
+            wait_freed_timeout_s=wait_freed_timeout_s,
             strict_wait_freed=strict_wait_freed,
         )
 

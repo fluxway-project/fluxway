@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum
 import gc
 import subprocess
 import sys
-from threading import get_ident
+from threading import Event, get_ident
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 import weakref
@@ -20,9 +21,9 @@ import ray
 from fluxway.common.tensor.transport_tensor import TransportTensor
 from fluxway.profiler.config import ProfilerConfig
 from fluxway.profiler.runtime import ProfilerRuntimeFactory
-from fluxway.profiler.wrappers import TracingDataPlaneCallable
+from fluxway.profiler.wrappers import TracingDataPlaneSender
 from fluxway.rpc.contracts import (
-    DataPlaneCallable,
+    DataPlaneSender,
     DeferredPayloadHandle,
     PayloadDeviceClass,
     PeerEndpointDescriptor,
@@ -50,7 +51,7 @@ from fluxway.rpc.transports.axon import (
 from fluxway.rpc.transports.ray.plasma import RayObjectRefSegment
 from fluxway.rpc.transports.ray.rdt.config import RayRdtConfig
 from fluxway.rpc.transports.ray.resolver import DEFAULT_EXTERNAL_SEGMENT_RESOLVER
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     FrameFlag,
     PayloadRole,
     TensorEntryKind,
@@ -64,11 +65,11 @@ def _make_header(
     *,
     roles: tuple[PayloadRole, ...] | None = None,
     step: int = 0,
-    sender_spmd_code: int = 0,
+    sender_spmd_index: int = 0,
 ) -> TransportFrameHeader:
     builder = TransportFrameBuilder(
         step=step,
-        sender_spmd_code=sender_spmd_code,
+        sender_spmd_index=sender_spmd_index,
         sender_rank=0,
         sender_world_size=1,
         flags=FrameFlag.TENSOR_TRANSFER,
@@ -338,10 +339,10 @@ def test_heterogeneous_axon_raw_wire_roundtrip_zero_pickle():
         segs1,
         roles=(PayloadRole.VALUES, PayloadRole.RAGGED_LENGTHS, PayloadRole.ORIGIN),
         step=3,
-        sender_spmd_code=5,
+        sender_spmd_index=5,
     )
     cuda_vals2 = _FakeCudaArray(np.ones((2, 3), dtype=np.float32))
-    hdr2 = _make_header((cuda_vals2,), step=4, sender_spmd_code=5)
+    hdr2 = _make_header((cuda_vals2,), step=4, sender_spmd_index=5)
 
     frames = (
         TransportFrameEnvelope(header=hdr1, payload_segments=segs1),
@@ -355,7 +356,7 @@ def test_heterogeneous_axon_raw_wire_roundtrip_zero_pickle():
     assert len(packed.bulk_tensors) == 2
     assert len(packed.host_inline_segments) == 2
 
-    wire_vecs = encode_batch_for_axon_raw(frames, packed, sender_spmd_code=5)
+    wire_vecs = encode_batch_for_axon_raw(frames, packed, sender_spmd_index=5)
     sender_code, decoded = decode_batch_from_axon_raw(*wire_vecs, packed.bulk_tensors)
 
     assert sender_code == 5
@@ -453,14 +454,14 @@ async def test_axon_two_phase_endpoint_exchange_memory_policy_and_hive_anchor():
         assert desc.endpoint_meta["ucp_address"].startswith(b"ucp://")
 
         sender = await plugin.connect_peer(
-            cli_ep, desc, sender_spmd_code=3, config=cli_cfg
+            cli_ep, desc, sender_spmd_index=3, config=cli_cfg
         )
         assert isinstance(sender, AxonDataPlane)
 
         arr1 = np.array([1.0, 2.0, 3.0], dtype=np.float32)
         arr2 = np.array([4.0, 5.0], dtype=np.float32)
         env = TransportFrameEnvelope(
-            header=_make_header((arr1, arr2), step=7, sender_spmd_code=3),
+            header=_make_header((arr1, arr2), step=7, sender_spmd_index=3),
             payload_segments=(arr1, arr2),
         )
         completion = await sender.receive_transport_frames((env,))
@@ -555,13 +556,13 @@ async def test_device_fence_provider_supports_jax_gpu_and_cpu_noop():
 
 @pytest.mark.asyncio
 async def test_profiler_ocp_custom_transport_telemetry_without_isinstance():
-    """TracingDataPlaneCallable dispatches via telemetry_adapter() with zero isinstance."""
+    """TracingDataPlaneSender dispatches via telemetry_adapter() with zero isinstance."""
     profiled_calls = 0
 
-    class _CustomPluginSender(DataPlaneCallable):
-        def __init__(self, handle: Any, sender_spmd_code: int) -> None:
+    class _CustomPluginSender(DataPlaneSender):
+        def __init__(self, handle: Any, sender_spmd_index: int) -> None:
             self._handle = handle
-            self._code = sender_spmd_code
+            self._code = sender_spmd_index
 
         def telemetry_adapter(self) -> TransportTelemetryAdapter:
             return TransportTelemetryAdapter(
@@ -589,7 +590,7 @@ async def test_profiler_ocp_custom_transport_telemetry_without_isinstance():
         ProfilerConfig(trace_dir=".", run_id="ocp-test", record_on_start=True),
         process_name="worker/0",
     )
-    wrapped = TracingDataPlaneCallable(
+    wrapped = TracingDataPlaneSender(
         _CustomPluginSender(None, 0),
         factory.recorder,
         remote_spmd_id="dst",
@@ -670,7 +671,7 @@ async def test_ray_rdt_topology_validates_runtime_on_both_ends(monkeypatch):
 
     with pytest.raises(RuntimeError, match=r"NIXL.*sender to peer.*rank=2") as send:
         await DataPlaneRegistry.connect_peer(
-            None, peer, sender_spmd_code=1, config=config
+            None, peer, sender_spmd_index=1, config=config
         )
     assert send.value.__cause__ is failure
     assert initialize.call_count == 2
@@ -682,7 +683,7 @@ async def test_ray_rdt_topology_validates_runtime_on_both_ends(monkeypatch):
     links = await asyncio.gather(
         *(
             DataPlaneRegistry.connect_peer(
-                None, peer, sender_spmd_code=code, config=config
+                None, peer, sender_spmd_index=code, config=config
             )
             for code in range(8)
         )
@@ -709,6 +710,246 @@ async def test_ray_rdt_cuda_ipc_requires_a_ray_gpu(monkeypatch):
     with pytest.raises(RuntimeError, match="CUDA_IPC.*receiver") as error:
         await endpoint.start(on_raw_frames=AsyncMock(), on_control=AsyncMock())
     assert "requires a CUDA device assigned by Ray" in str(error.value.__cause__)
+
+
+@pytest.mark.asyncio
+async def test_rdt_get_serializes_across_resolvers_and_bridge(monkeypatch):
+    from ray.experimental import rdt
+
+    from fluxway.rpc.transports.ray.rdt import RdtIngressAdapter, RayRdtSegmentSlice
+    from fluxway.rpc.transports.ray.resolver import UnifiedExternalSegmentResolver
+
+    first, second, third = (ray.ObjectRef.from_random() for _ in range(3))
+    data = np.array([7], dtype=np.uint8)
+    header = _make_header((data,))
+    native = asyncio.get_running_loop().create_future()
+    native.set_result(data)
+    plasma = RayObjectRefSegment(cast(Any, native), "uint8", (1,), 1)
+
+    def segment(ref):
+        return RayRdtSegmentSlice(ref, 0, "numpy", "uint8", (1,), target_device="cpu")
+
+    entered, release, overlap = Event(), Event(), Event()
+    targets = []
+
+    def set_target(ref, device):
+        assert device == "cpu"
+        if entered.is_set() and not release.is_set():
+            overlap.set()
+        targets.append(ref)
+
+    def get(refs):
+        (ref,) = refs
+        assert targets[-1] == ref
+        if ref == first:
+            entered.set()
+            assert release.wait(5)
+            raise RuntimeError("failed RDT get")
+        if not release.is_set():
+            overlap.set()
+        return [data]
+
+    monkeypatch.setattr(rdt, "set_target_device_for_ref", set_target)
+    monkeypatch.setattr(ray, "get", get)
+    mixed = (TransportFrameEnvelope(header, (plasma, segment(first))),)
+    blocked = asyncio.create_task(DEFAULT_EXTERNAL_SEGMENT_RESOLVER.resolve(mixed))
+    assert await asyncio.to_thread(entered.wait, 5)
+    resolver = UnifiedExternalSegmentResolver()
+    pending = asyncio.gather(
+        asyncio.to_thread(
+            resolver.resolve_sync, (TransportFrameEnvelope(header, (segment(second),)),)
+        ),
+        RdtIngressAdapter(target_device="cpu").fetch(third),
+    )
+    try:
+        plain = (TransportFrameEnvelope(header, (plasma,)),)
+        resolved = await asyncio.wait_for(
+            resolver.resolve(plain, batch_get=lambda refs: [data]), timeout=2
+        )
+        np.testing.assert_array_equal(resolved[0].payload_segments[0], data)
+        assert not await asyncio.to_thread(overlap.wait, 0.1)
+    finally:
+        release.set()
+    with pytest.raises(RuntimeError, match="failed RDT get"):
+        await blocked
+    frames, fetched = await asyncio.wait_for(pending, timeout=5)
+    assert set(targets) == {first, second, third}
+    np.testing.assert_array_equal(frames[0].payload_segments[0], data)
+    np.testing.assert_array_equal(fetched, data)
+
+
+@pytest.mark.asyncio
+async def test_cuda_ipc_and_stateless_backends_bypass_nixl_fetch_executor(monkeypatch):
+    from fluxway.rpc.transports.ray.rdt import RayRdtSegmentSlice, RdtIngressAdapter
+    from fluxway.rpc.transports.ray.resolver import UnifiedExternalSegmentResolver
+
+    nixl_ref, ipc_ref, bridge_ipc_ref = (ray.ObjectRef.from_random() for _ in range(3))
+    data = np.array([9], dtype=np.uint8)
+    header = _make_header((data,))
+    entered, release = Event(), Event()
+
+    def get(refs):
+        (ref,) = refs
+        if ref == nixl_ref:
+            entered.set()
+            assert release.wait(5)
+        return [data]
+
+    monkeypatch.setattr(ray, "get", get)
+    resolver = UnifiedExternalSegmentResolver()
+    nixl_env = (
+        TransportFrameEnvelope(
+            header,
+            (
+                RayRdtSegmentSlice(
+                    nixl_ref, 0, "numpy", "uint8", (1,), rdt_backend="nixl"
+                ),
+            ),
+        ),
+    )
+    ipc_env = (
+        TransportFrameEnvelope(
+            header,
+            (
+                RayRdtSegmentSlice(
+                    ipc_ref, 0, "numpy", "uint8", (1,), rdt_backend="cuda_ipc"
+                ),
+            ),
+        ),
+    )
+    blocked = asyncio.create_task(resolver.resolve(nixl_env))
+    assert await asyncio.to_thread(entered.wait, 5)
+    try:
+        ipc_resolved, bridge_fetched = await asyncio.wait_for(
+            asyncio.gather(
+                resolver.resolve(ipc_env),
+                RdtIngressAdapter(rdt_backend="cuda_ipc").fetch(bridge_ipc_ref),
+            ),
+            timeout=2,
+        )
+        np.testing.assert_array_equal(ipc_resolved[0].payload_segments[0], data)
+        np.testing.assert_array_equal(bridge_fetched, data)
+        with pytest.raises(ValueError, match="target_buffers count"):
+            await asyncio.wait_for(
+                RdtIngressAdapter().fetch([nixl_ref, ipc_ref], target_buffers=[data]),
+                timeout=1,
+            )
+    finally:
+        release.set()
+    nixl_resolved = await asyncio.wait_for(blocked, timeout=5)
+    np.testing.assert_array_equal(nixl_resolved[0].payload_segments[0], data)
+
+
+@pytest.mark.asyncio
+async def test_rdt_fetch_executor_dedicated_thread_and_cancellation_rollback(
+    monkeypatch,
+):
+    torch = pytest.importorskip("torch")
+    from fluxway.rpc.contracts import ReservedTargetSlice
+    from fluxway.rpc.transports.ray.rdt import RayRdtSegmentSlice
+    from fluxway.rpc.transports.ray.rdt import codec as rdt_codec
+    from fluxway.rpc.transports.ray.resolver import UnifiedExternalSegmentResolver
+
+    first, second = (ray.ObjectRef.from_random() for _ in range(2))
+    buf = torch.zeros((2,), dtype=torch.float32)
+    header = _make_header((np.zeros((2,), dtype=np.float32),))
+    entered, release = Event(), Event()
+    released_reservations: list[Any] = []
+    seen_threads: set[int] = set()
+    executed_refs: list[Any] = []
+
+    class _Provider:
+        def reserve_for_frame(
+            self,
+            header: TransportFrameHeader,
+            *,
+            prefer_torch_tensor: bool = False,
+        ) -> dict[int, ReservedTargetSlice]:
+            del header, prefer_torch_tensor
+            return {
+                0: ReservedTargetSlice(
+                    payload_segment_index=0,
+                    buffer=buf,
+                    storage_owner=buf,
+                    transfer_code=1,
+                    step=0,
+                    sender_rank=0,
+                )
+            }
+
+        def release_reservations(
+            self, reservations: Mapping[int, ReservedTargetSlice]
+        ) -> None:
+            released_reservations.append(dict(reservations))
+
+    monkeypatch.setattr(rdt_codec, "_set_rdt_target_for_ref", lambda ref, targets: None)
+
+    def fake_get(refs):
+        (ref,) = refs
+        seen_threads.add(get_ident())
+        executed_refs.append(ref)
+        if ref == first:
+            entered.set()
+            assert release.wait(5)
+        return [[buf]]
+
+    resolver = UnifiedExternalSegmentResolver()
+    first_env = (
+        TransportFrameEnvelope(
+            header,
+            (
+                RayRdtSegmentSlice(
+                    first,
+                    0,
+                    "torch",
+                    "float32",
+                    (2,),
+                    supports_direct_target_buffers=True,
+                    rdt_backend="nixl",
+                ),
+            ),
+        ),
+    )
+    second_env = (
+        TransportFrameEnvelope(
+            header,
+            (
+                RayRdtSegmentSlice(
+                    second,
+                    0,
+                    "torch",
+                    "float32",
+                    (2,),
+                    supports_direct_target_buffers=True,
+                    rdt_backend="nixl",
+                ),
+            ),
+        ),
+    )
+    provider = _Provider()
+    inflight = asyncio.create_task(
+        resolver.resolve(first_env, batch_get=fake_get, placement_provider=provider)
+    )
+    assert await asyncio.to_thread(entered.wait, 5)
+    queued = asyncio.create_task(
+        resolver.resolve(second_env, batch_get=fake_get, placement_provider=provider)
+    )
+    await asyncio.sleep(0.02)
+    queued.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(queued, timeout=1)
+
+    inflight.cancel()
+    await asyncio.sleep(0.02)
+    assert not inflight.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(inflight, timeout=5)
+
+    assert executed_refs == [first]
+    assert len(seen_threads) == 1
+    assert len(released_reservations) == 1
+    assert 0 in released_reservations[0]
 
 
 def test_unified_resolver_batches_plasma_and_rdt_in_single_get():
@@ -922,7 +1163,7 @@ def test_real_ray_async_actor_batched_rdt_and_boundary_bridge_e2e():
                 dp = DataPlaneRegistry.create(
                     "ray_rdt",
                     peer_handle,
-                    sender_spmd_code=1,
+                    sender_spmd_index=1,
                     transport_config=cfg,
                 )
                 t_torch = torch.arange(16, dtype=torch.float32)  # 64B -> RDT
@@ -936,7 +1177,7 @@ def test_real_ray_async_actor_batched_rdt_and_boundary_bridge_e2e():
                 ) -> TransportFrameHeader:
                     b = TransportFrameBuilder(
                         step=step,
-                        sender_spmd_code=1,
+                        sender_spmd_index=1,
                         sender_rank=0,
                         sender_world_size=1,
                         flags=FrameFlag.TENSOR_TRANSFER,
@@ -1123,7 +1364,7 @@ def test_transport_host_policies_and_rdt_numpy_cuda_placed():
         SimpleNamespace(
             receive_transport_frames=lambda x: x, receive_control=lambda *a: None
         ),
-        sender_spmd_code=0,
+        sender_spmd_index=0,
     )
     assert local_dp.preserve_host_payloads is True
 
@@ -1133,7 +1374,7 @@ def test_transport_host_policies_and_rdt_numpy_cuda_placed():
             completion_mode="receiver_success",
             invoke_transport_frames=lambda *a: None,
         ),
-        sender_spmd_code=0,
+        sender_spmd_index=0,
     )
     axon_cuda = AxonDataPlane(
         SimpleNamespace(
@@ -1141,7 +1382,7 @@ def test_transport_host_policies_and_rdt_numpy_cuda_placed():
             completion_mode="receiver_success",
             invoke_transport_frames=lambda *a: None,
         ),
-        sender_spmd_code=0,
+        sender_spmd_index=0,
     )
     assert axon_cpu.preserve_host_payloads is True
     assert axon_cuda.preserve_host_payloads is False
@@ -1163,7 +1404,7 @@ def test_transport_host_policies_and_rdt_numpy_cuda_placed():
         dtype_name="float32",
         shape=(2, 2),
         batch_size=1,
-        supports_target_buffers=True,
+        supports_direct_target_buffers=True,
     )
     with patch(
         "fluxway.rpc.transports.ray.rdt.codec.is_torch_tensor", return_value=True
@@ -1191,7 +1432,7 @@ def test_torch_backend_host_scope_and_rdt_cpu_placed():
         dtype_name="float32",
         shape=(2, 2),
         batch_size=1,
-        supports_target_buffers=True,
+        supports_direct_target_buffers=True,
     )
     cpu_buf = torch.arange(4, dtype=torch.float32).reshape(2, 2)
     decoded_cpu = _decode_rdt_placed_slice(seg, [cpu_buf])
@@ -1216,7 +1457,7 @@ def test_top_level_fluxway_public_api_exports():
 
     import fluxway as fw
     import fluxway.control_plane
-    import fluxway.spmd_runtime.driver
+    import fluxway.spmd_runtime.coordinator
     import fluxway.spmd_runtime.worker
     from fluxway.common.graph import (
         decorators as graph_decorators,
@@ -1256,17 +1497,19 @@ def test_top_level_fluxway_public_api_exports():
         "AsyncPolicy",
         "SchedulePolicy",
         "StatePolicy",
-        "BarrierConfig",
-        "StandardBarrierConfig",
-        "PeriodicBarrierConfig",
+        "InputBarrierConfig",
+        "StandardInputBarrierConfig",
+        "PeriodicInputBarrierConfig",
         "AsyncStepConfig",
         "CheckpointConfig",
         "HeartbeatConfig",
         "RestoreOptions",
         "SourceControlConfig",
+        "TensorBackendRegistration",
+        "TensorBackendRegistry",
+        "configure_worker_backend",
         "get_backend",
         "set_backend",
-        "set_hybrid_device",
         "use_backend",
         "get_logger",
         "checkpoint",
@@ -1280,9 +1523,9 @@ def test_top_level_fluxway_public_api_exports():
         "AsyncPolicy",
         "SchedulePolicy",
         "StatePolicy",
-        "BarrierConfig",
-        "StandardBarrierConfig",
-        "PeriodicBarrierConfig",
+        "InputBarrierConfig",
+        "StandardInputBarrierConfig",
+        "PeriodicInputBarrierConfig",
     ):
         assert getattr(fw, policy_attr) is getattr(graph_policy, policy_attr)
 
@@ -1314,7 +1557,7 @@ def test_top_level_fluxway_public_api_exports():
     ]
     assert not init_imports, (
         "fluxway/spmd_runtime/__init__.py must stay import-free to preserve "
-        "unidirectional driver -> worker layering"
+        "unidirectional coordinator -> worker layering"
     )
 
     monkeypatch = pytest.MonkeyPatch()
@@ -1325,7 +1568,7 @@ def test_top_level_fluxway_public_api_exports():
             "fluxway.spmd_runtime.worker.worker.OperatorManager", sentinel_op_mgr
         )
         monkeypatch.setattr(
-            "fluxway.spmd_runtime.driver.executor.ray_executor.SPMDWorker",
+            "fluxway.spmd_runtime.coordinator.executor.ray_executor.SPMDWorker",
             sentinel_worker,
         )
         assert fw.spmd is graph_decorators.spmd

@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from fluxway.common.ingestion import (
-    CompiledSegment,
+    CompiledWorkSpan,
     SourceScanBudget,
     SourceWorkAcknowledgement,
     SourceWorkLease,
@@ -16,7 +16,7 @@ from fluxway.common.types import ControllerState
 from fluxway.common.types.checkpoint import CheckpointCommitPermit, CheckpointCut
 from fluxway.common.types.configs import SourceControlConfig
 from fluxway.control_plane.checkpoint_transaction import PreparedCheckpointTransaction
-from fluxway.control_plane.components import ComponentState
+from fluxway.common.runtime.components import ComponentState
 from fluxway.control_plane.logical_work_ledger import (
     LogicalWorkEpoch,
     LogicalWorkLedger,
@@ -79,7 +79,7 @@ class SourceControlRuntime:
         await self._work_ledger.publish(epoch, bindings)
 
     async def acquire_work(
-        self, epoch: int, segments: Sequence[CompiledSegment]
+        self, epoch: int, segments: Sequence[CompiledWorkSpan]
     ) -> tuple[SourceWorkLease, ...]:
         return await self._work_ledger.acquire_available(epoch, segments)
 

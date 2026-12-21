@@ -124,3 +124,9 @@ def test_jax_pytree_unflatten_restores_mutable_mesh_state():
 
     assert restored.is_frozen is False
     assert restored.frozen_copy().is_frozen is True
+
+
+@pytest.mark.parametrize("size", [0, -1, True, 1.5])
+def test_device_mesh_requires_positive_integer_dimensions(size):
+    with pytest.raises(ValueError, match="positive integers"):
+        DeviceMesh(("dp",), (size,))

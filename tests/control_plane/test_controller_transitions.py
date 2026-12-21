@@ -26,7 +26,7 @@ def test_resume_transition_does_not_encode_runtime_side_effects() -> None:
 
 def test_terminal_transition_has_cleanup_effect() -> None:
     transition = plan_controller_transition(
-        ControllerState.RUNNING, ControllerEvent.ALL_DRIVERS_COMPLETED
+        ControllerState.RUNNING, ControllerEvent.ALL_COORDINATORS_COMPLETED
     )
 
     assert transition is not None

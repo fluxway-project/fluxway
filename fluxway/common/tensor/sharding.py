@@ -31,9 +31,9 @@ from fluxway.common.tensor.index_descriptor import (
 )
 from fluxway.common.core.schema import FluxwayBaseSchema
 from fluxway.common.core.frozen_mapping import FrozenMap
-from fluxway.common.runtime.resource_registry import (
-    ResourceHandle,
-    get_active_resource_registry,
+from fluxway.common.runtime.shared_object_registry import (
+    SharedObjectHandle,
+    get_active_shared_object_registry,
 )
 
 logger = logging.getLogger(__name__)
@@ -106,7 +106,7 @@ class ReferentialRouting(Routing):
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
     path: str
-    tuuid: int | None = None
+    logical_tensor_id: int | None = None
     # Map: Target Dimension -> Source Dimension
     dim_map: dict[int, int] = Field(default_factory=lambda: {0: 0})
 
@@ -118,7 +118,7 @@ class ReferentialRouting(Routing):
     def routing_dim(self) -> int | tuple[int, ...]:
         raise RuntimeError(
             f"[Fluxway Referential Error] Unresolved 'mirror/follow' routing at path '{self.path}'.\n"
-            f"  Status: Unresolved (TUUID: {self.tuuid})\n"
+            f"  Status: Unresolved (TUUID: {self.logical_tensor_id})\n"
             f"  Fix: Ensure this strategy is resolved via Controller/Planner before the first step execution."
         )
 
@@ -141,20 +141,20 @@ class ReferentialRouting(Routing):
         *,
         required: bool,
     ) -> ReferentialRouting:
-        if self.tuuid is not None:
+        if self.logical_tensor_id is not None:
             return self
-        tuuid = resolver_fn(self.path)
-        if tuuid is None:
+        logical_tensor_id = resolver_fn(self.path)
+        if logical_tensor_id is None:
             if required:
                 raise ValueError(
                     f"referential routing path {self.path!r} does not resolve to a TUUID"
                 )
             return self
-        return self.model_copy(update={"tuuid": tuuid})
+        return self.model_copy(update={"logical_tensor_id": logical_tensor_id})
 
     def __hash__(self):
         items = tuple(sorted(self.dim_map.items())) if self.dim_map else ()
-        return hash((self.path, self.tuuid, items))
+        return hash((self.path, self.logical_tensor_id, items))
 
 
 # ============================================================
@@ -354,6 +354,8 @@ class PartitionStrategy(FluxwayBaseSchema):
         dim_size: int,
         num_workers: int,
         index_desc: IndexDescriptor | None = None,
+        *,
+        device: str | None = None,
     ) -> tuple[Any, Any]:
         raise NotImplementedError(
             f"{self.name} must implement ranks_for_indices_spec for "
@@ -366,9 +368,11 @@ class PartitionStrategy(FluxwayBaseSchema):
         dim_size: int,
         num_workers: int,
         index_desc: IndexDescriptor | None = None,
+        *,
+        device: str | None = None,
     ) -> tuple[Any, Any, Any | None]:
         ranks, valid = self.ranks_for_indices_spec(
-            spec, dim_size, num_workers, index_desc=index_desc
+            spec, dim_size, num_workers, index_desc=index_desc, device=device
         )
         return ranks, valid, None
 
@@ -439,9 +443,13 @@ class ChunkPartition(PartitionStrategy):
         dim_size: int,
         num_workers: int,
         index_desc: IndexDescriptor | None = None,
+        *,
+        device: str | None = None,
     ) -> tuple[Any, Any, Any]:
         backend = get_backend()
-        return _chunk_plan_indices_spec(spec, dim_size, num_workers, backend)
+        return _chunk_plan_indices_spec(
+            spec, dim_size, num_workers, backend, device=device
+        )
 
     def ranks_for_indices_spec(
         self,
@@ -449,9 +457,11 @@ class ChunkPartition(PartitionStrategy):
         dim_size: int,
         num_workers: int,
         index_desc: IndexDescriptor | None = None,
+        *,
+        device: str | None = None,
     ) -> tuple[Any, Any]:
         ranks, valid, _ = self.plan_indices_spec(
-            spec, dim_size, num_workers, index_desc=index_desc
+            spec, dim_size, num_workers, index_desc=index_desc, device=device
         )
         return ranks, valid
 
@@ -525,9 +535,13 @@ class CyclicPartition(PartitionStrategy):
         dim_size: int,
         num_workers: int,
         index_desc: IndexDescriptor | None = None,
+        *,
+        device: str | None = None,
     ) -> tuple[Any, Any, Any]:
         backend = get_backend()
-        return _cyclic_plan_indices_spec(spec, dim_size, num_workers, backend)
+        return _cyclic_plan_indices_spec(
+            spec, dim_size, num_workers, backend, device=device
+        )
 
     def ranks_for_indices_spec(
         self,
@@ -535,9 +549,11 @@ class CyclicPartition(PartitionStrategy):
         dim_size: int,
         num_workers: int,
         index_desc: IndexDescriptor | None = None,
+        *,
+        device: str | None = None,
     ) -> tuple[Any, Any]:
         ranks, valid, _ = self.plan_indices_spec(
-            spec, dim_size, num_workers, index_desc=index_desc
+            spec, dim_size, num_workers, index_desc=index_desc, device=device
         )
         return ranks, valid
 
@@ -606,9 +622,11 @@ class _IndexValuePartition(PartitionStrategy):
         dim_size: int,
         num_workers: int,
         index_desc: IndexDescriptor | None = None,
+        *,
+        device: str | None = None,
     ) -> tuple[Any, Any]:
         backend = get_backend()
-        indices, valid = _values_for_indices_spec(spec, backend)
+        indices, valid = _values_for_indices_spec(spec, backend, device=device)
         ranks = self(indices, dim_size, num_workers, index_desc=index_desc)
         return ranks, valid
 
@@ -625,20 +643,15 @@ class IndexedChunkPartition(_IndexValuePartition):
         values = _dynamic_routing_values(indices, index_desc, backend)
 
         if num_workers <= 1:
-            return backend.zeros(backend.shape(values), dtype=backend.int32())
+            return backend.zeros(
+                backend.shape(values),
+                dtype=backend.int32(),
+                device=backend.device_of(values),
+            )
 
         chunk_size = ceil_chunk_size(dim_size, num_workers)
         ranks = backend.cast(values // chunk_size, backend.int32())
-        ranks = backend.where(
-            ranks < 0,
-            backend.zeros(backend.shape(ranks), dtype=backend.int32()),
-            ranks,
-        )
-        return backend.where(
-            ranks >= num_workers,
-            backend.full(backend.shape(ranks), num_workers - 1, dtype=backend.int32()),
-            ranks,
-        )
+        return backend.clip(ranks, 0, num_workers - 1)
 
 
 class IndexedModuloPartition(_IndexValuePartition):
@@ -681,7 +694,8 @@ class GreedyPartition(_IndexValuePartition):
             assigned.append(best)
             heapq.heappush(heap, (load + int(length), best))
 
-        return backend.tensor(assigned, dtype=backend.int32())
+        target_dev = backend.device_of(indices) if backend.is_tensor(indices) else "cpu"
+        return backend.tensor(assigned, dtype=backend.int32(), device=target_dev)
 
 
 def _validate_routing_arguments(value: Any) -> Mapping[str, Any]:
@@ -703,24 +717,24 @@ def _validate_routing_arguments(value: Any) -> Mapping[str, Any]:
 class FunctionPartition(_IndexValuePartition):
     type: Literal["function"] = "function"
     routing_paradigm: RoutingParadigm = RoutingParadigm.DYNAMIC
-    target: Callable[..., Any] | ResourceHandle
+    target: Callable[..., Any] | SharedObjectHandle
     arguments: Mapping[str, Any] = Field(default_factory=lambda: FrozenMap({}))
 
     @field_validator("target", mode="before")
     @classmethod
-    def validate_target(cls, value: Any) -> Callable[..., Any] | ResourceHandle:
-        if isinstance(value, ResourceHandle):
+    def validate_target(cls, value: Any) -> Callable[..., Any] | SharedObjectHandle:
+        if isinstance(value, SharedObjectHandle):
             return value
         if (
             isinstance(value, Mapping)
             and "namespace" in value
             and "resource_id" in value
         ):
-            return ResourceHandle.model_validate(value)
+            return SharedObjectHandle.model_validate(value)
         if callable(value):
             return value
         raise TypeError(
-            f"function partition target must be callable or ResourceHandle, got {type(value).__name__}"
+            f"function partition target must be callable or SharedObjectHandle, got {type(value).__name__}"
         )
 
     @field_validator("arguments")
@@ -729,7 +743,7 @@ class FunctionPartition(_IndexValuePartition):
         return _validate_routing_arguments(value)
 
     def validate_contract(self) -> None:
-        if isinstance(self.target, ResourceHandle):
+        if isinstance(self.target, SharedObjectHandle):
             return
         if callable(self.target):
             _resolve_and_validate_callable(self.target, self.arguments)
@@ -740,8 +754,8 @@ class FunctionPartition(_IndexValuePartition):
 
     def resolve_callable(self) -> Callable[..., Any]:
         registry = (
-            get_active_resource_registry()
-            if isinstance(self.target, ResourceHandle)
+            get_active_shared_object_registry()
+            if isinstance(self.target, SharedObjectHandle)
             else None
         )
         return _resolve_and_validate_callable(self.target, self.arguments, registry)
@@ -756,21 +770,21 @@ class FunctionPartition(_IndexValuePartition):
             domain_size=dim_size,
             **self.arguments,
         )
-        return backend.asarray(result, copy=False, device=backend.default_device)
+        return backend.asarray(result, copy=False, device=backend.device_of(values))
 
 
 @functools.lru_cache(maxsize=256)
 def _resolve_and_validate_callable(
-    target: Callable[..., Any] | ResourceHandle,
+    target: Callable[..., Any] | SharedObjectHandle,
     arguments: Mapping[str, Any],
     registry: Any = None,
 ) -> Callable[..., Any]:
     if callable(target):
         provider = target
-    elif isinstance(target, ResourceHandle):
+    elif isinstance(target, SharedObjectHandle):
         if registry is None:
             raise RuntimeError(
-                "No active ResourceRegistry bound to resolve ResourceHandle"
+                "No active SharedObjectRegistry bound to resolve SharedObjectHandle"
             )
         provider = registry.resolve(target.namespace, target.resource_id)
         if not callable(provider):
@@ -817,8 +831,10 @@ def _dynamic_routing_values(indices: Any, index_desc: Any, backend: Any) -> Any:
     return indices
 
 
-def _values_for_indices_spec(spec: IndicesSpec, backend: Any) -> tuple[Any, Any]:
-    values, valid = _closed_form_indices_for_static_spec(spec, backend)
+def _values_for_indices_spec(
+    spec: IndicesSpec, backend: Any, *, device: str | None = None
+) -> tuple[Any, Any]:
+    values, valid = _closed_form_indices_for_static_spec(spec, backend, device=device)
     return values, valid
 
 
@@ -834,31 +850,39 @@ def _valid_mask_for_length(
     return backend.cast(iota < valid_length, backend.int32())
 
 
-def _literal_values_and_valid(spec: LiteralIndices, backend: Any) -> tuple[Any, Any]:
+def _literal_values_and_valid(
+    spec: LiteralIndices, backend: Any, *, device: str | None = None
+) -> tuple[Any, Any]:
     values = spec.values
     val_device = backend.device_of(values)
+    if device is not None and val_device != device:
+        values = backend.as_tensor(values, device=device)
+        val_device = device
     valid = _valid_mask_for_length(spec, spec.length, backend, device=val_device)
     return values, valid
 
 
-def _range_iota(length: int, backend: Any) -> Any:
-    return backend.arange(0, length, dtype=backend.int32(), device="cpu")
+def _range_iota(length: int, backend: Any, *, device: str = "cpu") -> Any:
+    return backend.arange(0, length, dtype=backend.int32(), device=device)
 
 
 def _static_indices_values_and_invalid(
     spec: IndicesSpec,
     dim_size: int,
     backend: Any,
+    *,
+    device: str | None = None,
 ) -> tuple[Any, Any, Any]:
     length = spec.length
+    target_device = device or "cpu"
     if isinstance(spec, LiteralIndices):
-        values, valid = _literal_values_and_valid(spec, backend)
+        values, valid = _literal_values_and_valid(spec, backend, device=device)
     elif isinstance(spec, IdentityIndices):
-        values = _range_iota(length, backend)
-        valid = _valid_mask_for_length(spec, length, backend)
+        values = _range_iota(length, backend, device=target_device)
+        valid = _valid_mask_for_length(spec, length, backend, device=target_device)
     elif isinstance(spec, RangeIndices):
-        iota = _range_iota(length, backend)
-        valid = _valid_mask_for_length(spec, length, backend)
+        iota = _range_iota(length, backend, device=target_device)
+        valid = _valid_mask_for_length(spec, length, backend, device=target_device)
         values = spec.start + iota * spec.stride
     else:
         raise TypeError(f"Static strategy cannot route {type(spec).__name__}.")
@@ -876,10 +900,12 @@ def _chunk_plan_indices_spec(
     dim_size: int,
     num_workers: int,
     backend: Any,
+    *,
+    device: str | None = None,
 ) -> tuple[Any, Any, Any]:
     chunk_size = ceil_chunk_size(dim_size, num_workers)
     safe_values, valid, invalid_count = _static_indices_values_and_invalid(
-        spec, dim_size, backend
+        spec, dim_size, backend, device=device
     )
     ranks = backend.cast(backend.floor_divide(safe_values, chunk_size), backend.int32())
     return ranks, valid, invalid_count
@@ -890,31 +916,38 @@ def _cyclic_plan_indices_spec(
     dim_size: int,
     num_workers: int,
     backend: Any,
+    *,
+    device: str | None = None,
 ) -> tuple[Any, Any, Any]:
     worker_count = _require_positive_worker_count(num_workers)
     safe_values, valid, invalid_count = _static_indices_values_and_invalid(
-        spec, dim_size, backend
+        spec, dim_size, backend, device=device
     )
     ranks = backend.cast(backend.mod(safe_values, worker_count), backend.int32())
     return ranks, valid, invalid_count
 
 
 def _closed_form_indices_for_static_spec(
-    spec: IndicesSpec, backend: Any
+    spec: IndicesSpec, backend: Any, *, device: str | None = None
 ) -> tuple[Any, Any]:
     length = spec.length
+    target_device = device or "cpu"
     if isinstance(spec, LiteralIndices):
         values = spec.values
+        if device is not None and backend.device_of(values) != device:
+            values = backend.as_tensor(values, device=device)
     elif isinstance(spec, IdentityIndices):
-        values = backend.arange(0, length, dtype=backend.int32(), device="cpu")
+        values = backend.arange(0, length, dtype=backend.int32(), device=target_device)
     elif isinstance(spec, RangeIndices):
-        iota = backend.arange(0, length, dtype=backend.int32(), device="cpu")
+        iota = backend.arange(0, length, dtype=backend.int32(), device=target_device)
         values = spec.start + iota * spec.stride
     elif isinstance(spec, ConstantIndices):
         if length <= 0:
-            values = backend.zeros((0,), dtype=backend.int32(), device="cpu")
+            values = backend.zeros((0,), dtype=backend.int32(), device=target_device)
         else:
-            values = backend.tensor([spec.value], dtype=backend.int32(), device="cpu")
+            values = backend.tensor(
+                [spec.value], dtype=backend.int32(), device=target_device
+            )
     else:
         raise TypeError(f"Unsupported IndicesSpec type {type(spec).__name__}.")
 
@@ -1047,7 +1080,7 @@ class ShardingSpec(FluxwayBaseSchema):
             return self.routing.strategy
 
         raise RuntimeError(
-            f"Sharding strategy accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.tuuid}). "
+            f"Sharding strategy accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.logical_tensor_id}). "
             "Referential sharding (mirror/follow) MUST be resolved against its source producer before use."
         )
 
@@ -1057,7 +1090,7 @@ class ShardingSpec(FluxwayBaseSchema):
             return self.routing.partition
 
         raise RuntimeError(
-            f"Partition spec accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.tuuid})"
+            f"Partition spec accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.logical_tensor_id})"
         )
 
     @property
@@ -1066,7 +1099,7 @@ class ShardingSpec(FluxwayBaseSchema):
             return self.routing.routing_dim
 
         raise RuntimeError(
-            f"Routing dim accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.tuuid})"
+            f"Routing dim accessed on unresolved referential routing: {self.routing.path} (TUUID {self.routing.logical_tensor_id})"
         )
 
     @property
@@ -1174,17 +1207,18 @@ class ShardingSpec(FluxwayBaseSchema):
 
     @staticmethod
     def derive_from(
-        driver_spec: PhysicalLayout,
-        driver_data_shape: tuple[int, ...] | None = None,
-        driver_index_desc: Any = None,
+        reference_layout: PhysicalLayout,
+        reference_data_shape: tuple[int, ...] | None = None,
+        reference_index_desc: Any = None,
         follow_dim: int = 0,
     ) -> ShardingSpec:
         """One-liner for routing_indices distribution. Follows the same strategy but for a different tensor."""
+        del reference_data_shape
         return ShardingSpec(
             routing=AlgebraicRouting(
-                strategy=driver_spec.spec.strategy,
-                partition=driver_spec.spec.partition,
-                index_descriptor=driver_index_desc,
+                strategy=reference_layout.spec.strategy,
+                partition=reference_layout.spec.partition,
+                index_descriptor=reference_index_desc,
                 routing_dim=follow_dim,
             )
         )
@@ -1192,7 +1226,7 @@ class ShardingSpec(FluxwayBaseSchema):
     def __repr__(self) -> str:
         if isinstance(self.routing, AlgebraicRouting):
             return f"ShardingSpec(algebraic, strategy={self.strategy.name}, partition={self.partition!r})"
-        return f"ShardingSpec(referential, path={self.routing.path}, tuuid={self.routing.tuuid})"
+        return f"ShardingSpec(referential, path={self.routing.path}, logical_tensor_id={self.routing.logical_tensor_id})"
 
 
 class PhysicalLayout(FluxwayBaseSchema):
@@ -1393,6 +1427,12 @@ class PhysicalLayout(FluxwayBaseSchema):
         effective_rank = self.get_shard_rank(rank, dim)
         world_size = self.shard_size(dim)
 
+        target_dev = (
+            backend.device_of(index_desc.indices)
+            if isinstance(index_desc, ExplicitIndex)
+            else None
+        )
+
         # Standard full replication or not partitioned on this dim
         if (
             world_size == 1
@@ -1403,7 +1443,7 @@ class PhysicalLayout(FluxwayBaseSchema):
                 raise ValueError(
                     f"dim_size must be provided and >= 0 for unpartitioned dimension {dim}."
                 )
-            return backend.arange(0, dim_size, dtype=backend.int32())
+            return backend.arange(0, dim_size, dtype=backend.int32(), device=target_dev)
 
         fn = self.spec.strategy
         if isinstance(fn, ChunkPartition):
@@ -1413,8 +1453,8 @@ class PhysicalLayout(FluxwayBaseSchema):
                 )
             start, end = chunk_bounds(effective_rank, world_size, dim_size)
             if start >= end:
-                return backend.arange(0, 0, dtype=backend.int32())
-            return backend.arange(start, end, dtype=backend.int32())
+                return backend.arange(0, 0, dtype=backend.int32(), device=target_dev)
+            return backend.arange(start, end, dtype=backend.int32(), device=target_dev)
 
         elif isinstance(fn, CyclicPartition):
             if dim_size is None or dim_size < 0:
@@ -1422,34 +1462,29 @@ class PhysicalLayout(FluxwayBaseSchema):
                     f"dim_size must be provided and >= 0 for cyclic partitioned dimension {dim}."
                 )
             return backend.arange(
-                effective_rank, dim_size, step=world_size, dtype=backend.int32()
+                effective_rank,
+                dim_size,
+                step=world_size,
+                dtype=backend.int32(),
+                device=target_dev,
             )
 
         # Fallback: materialize and filter
         if dim_size is None or dim_size < 0:
             if self.spec.is_content_addressable:
-                return backend.zeros((0,), dtype=backend.int32())
+                return backend.zeros((0,), dtype=backend.int32(), device=target_dev)
             else:
                 raise ValueError(
                     f"dim_size must be provided and >= 0 for static sharding fallback dimension {dim}."
                 )
 
-        indices = backend.arange(0, dim_size, dtype=backend.int32())
+        indices = backend.arange(0, dim_size, dtype=backend.int32(), device=target_dev)
         if index_desc is None and not self.spec.is_content_addressable:
             index_desc = ContinuousIndex.chunk(0, dim_size)
 
         target_ranks = fn(indices, dim_size, world_size, index_desc=index_desc)
         mask = target_ranks == effective_rank
-
-        # Static shape required for JIT only if provided.
-        is_jax = backend.is_jax
-
-        if is_jax:
-            nz = backend.nonzero(mask, size=dim_size, fill_value=-1)
-        else:
-            nz = backend.nonzero(mask)
-        idx = nz[0] if isinstance(nz, list | tuple) else nz
-        return backend.reshape(idx, (-1,))
+        return backend.nonzero_1d(mask, static_size=dim_size, fill_value=-1)
 
     def infer_global_shape(self, local_shape: tuple[int, ...]) -> tuple[int, ...]:
         if self.spec.is_dynamic or not local_shape:

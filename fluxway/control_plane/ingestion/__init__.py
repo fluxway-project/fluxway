@@ -2,7 +2,7 @@
 
 from fluxway.common.ingestion import (
     CanonicalWorkInterval,
-    CompiledSegment,
+    CompiledWorkSpan,
     EncodedWorkerLayoutDescriptor,
     SourceLayoutCompletion,
     IngestionLayoutActivation,
@@ -43,7 +43,7 @@ __all__ = [
     "AlgebraicLayoutCompiler",
     "CanonicalWorkInterval",
     "CompiledIngestionLayout",
-    "CompiledSegment",
+    "CompiledWorkSpan",
     "TailLayoutMode",
     "DirectIngestionSourceDescriptor",
     "EncodedWorkerLayoutDescriptor",

@@ -2,6 +2,8 @@ import pytest
 import numpy as np
 from fluxway.common.tensor.backend import (
     JaxBackend,
+    TensorBackendRegistration,
+    TensorBackendRegistry,
     as_native_zerocopy,
     get_backend,
     prepare_dlpack_input,
@@ -153,7 +155,7 @@ def test_jax_dlpack_slice_multidim():
     except ImportError:
         pytest.skip("JAX not available")
 
-    from fluxway.common.tensor.backend import JAXViewWrapper
+    from fluxway.common.tensor.backend import JaxViewWrapper
 
     with use_backend("jax"):
         backend = get_backend()
@@ -175,7 +177,7 @@ def test_jax_dlpack_slice_multidim():
             np.testing.assert_array_equal(
                 backend.to_numpy(view_jnp), backend.to_numpy(arr[1:3, 1:3])
             )
-        elif isinstance(dlpack, JAXViewWrapper):
+        elif isinstance(dlpack, JaxViewWrapper):
             assert dlpack.arr is arr
             assert dlpack.slices == cursor
             # Zero-copy verification via __array_interface__
@@ -201,7 +203,7 @@ def test_jax_dlpack_slice_multidim():
             np.testing.assert_array_equal(
                 backend.to_numpy(view_jnp), backend.to_numpy(arr[::2, ::2])
             )
-        elif isinstance(dlpack, JAXViewWrapper):
+        elif isinstance(dlpack, JaxViewWrapper):
             view_np = np.asarray(dlpack)
             np.testing.assert_array_equal(view_np, backend.to_numpy(arr[::2, ::2]))
 
@@ -220,7 +222,7 @@ def test_jax_dlpack_slice_multidim():
             np.testing.assert_array_equal(
                 backend.to_numpy(view_jnp), backend.to_numpy(arr[1, :])
             )
-        elif isinstance(dlpack, JAXViewWrapper):
+        elif isinstance(dlpack, JaxViewWrapper):
             view_np = np.asarray(dlpack)
             np.testing.assert_array_equal(view_np, backend.to_numpy(arr[1, :]))
 
@@ -268,10 +270,10 @@ def test_contiguous_view_default_backend():
 
 
 def test_contiguous_view_jax_returns_wrapper():
-    """JaxBackend.get_contiguous_view returns a JAXViewWrapper with the
+    """JaxBackend.get_contiguous_view returns a JaxViewWrapper with the
     original array reference and the correct slice (zero-copy guarantee)."""
     try:
-        from fluxway.common.tensor.backend import JaxBackend, JAXViewWrapper
+        from fluxway.common.tensor.backend import JaxBackend, JaxViewWrapper
         import jax.numpy as jnp
     except ImportError:
         pytest.skip("JAX not available")
@@ -283,23 +285,23 @@ def test_contiguous_view_jax_returns_wrapper():
     arr = jnp.arange(100, dtype=jnp.float32)
     for offset, count in [(0, 10), (5, 20), (50, 50), (99, 1)]:
         view = b.get_contiguous_view(arr, offset, count)
-        assert isinstance(view, JAXViewWrapper), (
-            f"Expected JAXViewWrapper, got {type(view)}"
+        assert isinstance(view, JaxViewWrapper), (
+            f"Expected JaxViewWrapper, got {type(view)}"
         )
-        assert view.arr is arr, "JAXViewWrapper must reference the original array"
+        assert view.arr is arr, "JaxViewWrapper must reference the original array"
         assert view.slices == slice(offset, offset + count)
 
 
 def test_contiguous_view_jax_wrapper_array_interface():
-    """JAXViewWrapper.__array_interface__ exposes the correct shape and dtype."""
+    """JaxViewWrapper.__array_interface__ exposes the correct shape and dtype."""
     try:
-        from fluxway.common.tensor.backend import JAXViewWrapper
+        from fluxway.common.tensor.backend import JaxViewWrapper
     except ImportError:
         pytest.skip("JAX not available")
         return  # unreachable, but informs pyrefly that imports are always bound
 
     arr = np.arange(100, dtype=np.float32)
-    wrapper = JAXViewWrapper(arr, slice(5, 25))
+    wrapper = JaxViewWrapper(arr, slice(5, 25))
     iface = wrapper.__array_interface__
     assert iface["shape"] == (20,), iface["shape"]
     assert iface["typestr"] == arr.dtype.str
@@ -373,7 +375,7 @@ def test_jax_backend_x64_preservation_wrapper_slicing_and_argsort():
     import pickle
 
     jax = pytest.importorskip("jax")
-    from fluxway.common.tensor.backend import JAXViewWrapper, JaxBackend
+    from fluxway.common.tensor.backend import JaxViewWrapper, JaxBackend
 
     backend = JaxBackend()
 
@@ -395,16 +397,16 @@ def test_jax_backend_x64_preservation_wrapper_slicing_and_argsort():
             assert taken.dtype == np.dtype(dt)
             assert selected.dtype == np.dtype(dt)
 
-            wrapper = JAXViewWrapper(arr, slice(0, 2))
+            wrapper = JaxViewWrapper(arr, slice(0, 2))
             restored = pickle.loads(pickle.dumps(wrapper))
             assert restored.dtype == np.dtype(dt)
     finally:
         jax.config.update("jax_enable_x64", prev_x64)
 
-    # JAXViewWrapper slicing works for bfloat16, uint8, complex64, float8_e4m3fn.
+    # JaxViewWrapper slicing works for bfloat16, uint8, complex64, float8_e4m3fn.
     for dt_name in ("uint8", "int8", "bfloat16", "complex64", "float8_e4m3fn"):
         arr = backend.tensor([1, 2, 3, 4], dtype=dt_name)
-        wrapper = JAXViewWrapper(arr, slice(1, 3))
+        wrapper = JaxViewWrapper(arr, slice(1, 3))
         iface = wrapper.__array_interface__
         assert iface["shape"] == (2,)
         assert wrapper.dtype == arr.dtype
@@ -516,3 +518,33 @@ def test_backend_asarray_tree():
         assert isinstance(res["b"][0], jax.Array)
         assert isinstance(res["b"][1], jax.Array)
         assert isinstance(res["c"][0], jax.Array)
+
+
+def test_backend_registration_owns_all_names_atomically():
+    class Registry(TensorBackendRegistry):
+        _REGISTRATIONS = {}
+
+    def plugin(name, *aliases):
+        return TensorBackendRegistration(name, name, JaxBackend, JaxBackend, aliases)
+
+    Registry.register(plugin("foo", "bar"))
+    Registry.register(plugin("foo_fast", "legacy"))
+    assert Registry.normalize_family("foo_fast_cpu") == "foo_fast"
+    for conflict in (
+        plugin("bar"),
+        plugin("foo_fast", "BAR"),
+        plugin("foo_fast", "foo"),
+    ):
+        with pytest.raises(ValueError, match="already registered"):
+            Registry.register(conflict, overwrite=True)
+    assert Registry.normalize_name("legacy") == "foo_fast"
+    assert Registry.normalize_name("bar") == "foo"
+    Registry.register(plugin("foo_fast", "new"), overwrite=True)
+    assert Registry.normalize_name("NEW") == "foo_fast"
+    with pytest.raises(ValueError, match="Unknown"):
+        Registry.normalize_name("legacy")
+    Registry.unregister("foo_fast")
+    for name in ("new", "legacy", "foo_fast"):
+        with pytest.raises(ValueError, match="Unknown"):
+            Registry.create(name)
+    assert Registry.supported_worker_backends() == ("foo",)

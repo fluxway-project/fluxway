@@ -163,7 +163,7 @@ Profiler 采集分为四个等级：
 sequenceDiagram
     participant A as 应用
     participant C as 控制器完成清理
-    participant D as 驱动器组
+    participant D as 协调器组
     participant W as 工作进程记录器
     participant F as 轨迹文件
     Note over C,W: 执行期间在各进程固定缓冲区记录事件
@@ -223,7 +223,7 @@ Controller/<subsystem>/<leaf>
 
 `CompiledGraph` 保存算子函数、已声明的数据端口、控制端口、静态端口名称、签名，
 以及显式的参数到字段路径。trace 只重复函数名以方便阅读；静态端口和参数细节在 Model Explorer 中查看。
-`transfer_code` 标识从源端口到目标端口的一次传输，`logical_tuuid` 标识生产者输出。
+`transfer_code` 标识从源端口到目标端口的一次传输，`logical_tensor_id` 标识生产者输出。
 同一个输出可以供给多个目标端口：它们共享逻辑张量标识，但具有各自的传输编码。
 
 记录器在热路径上保存定宽整数记录，图名称在导出时通过冻结的符号投影统一解析。
@@ -252,7 +252,7 @@ config = ProfilerConfig(
 ```
 
 进入 `FAILING` 或 `CANCELLING` 清理流程时，控制器会在
-`failure_export_timeout_s`（默认 `10.0` 秒）超时上限内对存活的 Driver/Worker
+`failure_export_timeout_s`（默认 `10.0` 秒）超时上限内对存活的 Coordinator/Worker
 执行尽力快照采集与导出；采集期间跳过工作进程出站排空等待和 `steady_state_only`
 过滤，若无可用记录则仅记录告警并跳过写出。导出异常不会阻塞清理，也不会掩盖原始
 `ExecutionFailure`。活动区间在进入时即写入记录，因此快照时刻仍在运行或阻塞的操作会以
@@ -360,7 +360,7 @@ print(window.summary())
 - 每个进程独立标记采集起点，在退出时截取本地快照。只纳入在该进程窗口内开始的事件，尚未结束的计时记录可在 `open_slices` 中查看。不同主机之间的时间关联仍依赖时钟同步。
 - 默认保留历史记录，`window.trace` 和可选输出文件仅包含本次采集。分析参数只缩小报告范围，毫秒偏移相对本次轨迹起点。需要查看完整缓冲区时调用 `capture_profiler_trace()`。
 - `clear_buffer=True` 会清空旧记录，即使部分节点切换失败也无法恢复已清空的数据。退出时默认恢复原录制状态，也可用 `stop_recording_on_exit` 显式指定。同一作业同时只允许一个采集窗口。
-- 全局 scope 覆盖所有进程，Driver scope 覆盖所属 SPMD，Worker scope 只覆盖所属 rank。气泡统计排除不连续 scope 之间的空档。
+- 全局 scope 覆盖所有进程，Coordinator scope 覆盖所属 SPMD，Worker scope 只覆盖所属 rank。气泡统计排除不连续 scope 之间的空档。
 - 如需从首个事件开始覆盖邮箱等初始化时安装的探针，启动时传入 `ProfilerConfig(..., record_on_start=False)`。整个作业未采集到记录时，自动导出会跳过空缓冲区。
 
 `TraceAnalysisReport` 输出以下分析结果：

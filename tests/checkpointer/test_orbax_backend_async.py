@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from fluxway.common.types.checkpoint import (
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CheckpointCommitPermit,
     SaveSession,
@@ -71,7 +71,9 @@ async def test_orbax_component_commits_and_restores_nested_pytree_state(tmp_path
     )
     component = OrbaxCheckpointComponent("orbax", save, restore, layout)
     await component.open(
-        CheckpointRuntime(CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0)
+        CheckpointRuntimeContext(
+            CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0
+        )
     )
     await component.prepare_save(context)
     prepared = await component.save(context)
@@ -181,7 +183,7 @@ async def test_orbax_global_state_uses_one_collective_shared_checkpoint_object(
     )
     for rank, component in enumerate(components):
         await component.open(
-            CheckpointRuntime(
+            CheckpointRuntimeContext(
                 CheckpointRuntimeRole.WORKER, str(tmp_path), "train", rank
             )
         )
@@ -301,7 +303,9 @@ async def test_orbax_model_output_contains_model_state_only(tmp_path, monkeypatc
         "model", save, restore, layout, output_path="model"
     )
     await component.open(
-        CheckpointRuntime(CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0)
+        CheckpointRuntimeContext(
+            CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0
+        )
     )
     await component.save(session)
     assert len(saved) == 2

@@ -18,7 +18,7 @@ from fluxway.spmd_runtime.worker.user_callable_executor import (
 )
 
 
-class LocalStepNodeKind(IntEnum):
+class LocalStepStageKind(IntEnum):
     # CALL invokes the user operator through UserCallableExecutor.
     CALL = 1
     # SEND registers output frame build/split/transport in the worker runtime.
@@ -65,7 +65,7 @@ class LocalStepPlan:
         if not callable_id:
             raise ValueError("callable_id must be non-empty.")
         return cls(
-            node_kinds=(int(LocalStepNodeKind.CALL),),
+            node_kinds=(int(LocalStepStageKind.CALL),),
             callable_ids=(callable_id,),
             lock_keys=(lock_keys,),
             dependency_offsets=(0, 0),
@@ -105,7 +105,7 @@ class LocalStepPlan:
             )
         for index, raw_kind in enumerate(self.node_kinds):
             try:
-                LocalStepNodeKind(raw_kind)
+                LocalStepStageKind(raw_kind)
             except ValueError as exc:
                 raise ValueError(
                     f"node {index} has unsupported kind {raw_kind}."
@@ -147,7 +147,7 @@ class LocalStepContext:
 
 
 @dataclass(frozen=True, slots=True)
-class LocalNodeSpec:
+class LocalStepStageSpec:
     callable_id: str
     fn: Callable[..., Any] | None = None
     user_callable: UserCallableSpec | None = None
@@ -173,10 +173,10 @@ class LocalNodeSpec:
 class LocalCallableRegistry(Protocol):
     def spec_for(
         self,
-        kind: LocalStepNodeKind,
+        kind: LocalStepStageKind,
         callable_id: str,
         step_context: LocalStepContext,
-    ) -> LocalNodeSpec: ...
+    ) -> LocalStepStageSpec: ...
 
 
 class MappingCallableRegistry:
@@ -185,18 +185,18 @@ class MappingCallableRegistry:
 
     def spec_for(
         self,
-        kind: LocalStepNodeKind,
+        kind: LocalStepStageKind,
         callable_id: str,
         step_context: LocalStepContext = LocalStepContext(),
-    ) -> LocalNodeSpec:
+    ) -> LocalStepStageSpec:
         del step_context
         fn = self._callables.get(callable_id)
         if fn is None:
             raise KeyError(f"Unknown local callable_id {callable_id!r}.")
         user_factory = None
-        if kind is LocalStepNodeKind.CALL:
+        if kind is LocalStepStageKind.CALL:
             user_factory = self._user_callable_factory(callable_id, fn)
-        return LocalNodeSpec(
+        return LocalStepStageSpec(
             callable_id=callable_id,
             fn=fn,
             user_callable_factory=user_factory,
@@ -323,14 +323,14 @@ class LocalStepPlanExecutor:
         node_index: int,
     ) -> None:
         dependency_indexes = plan.dependencies_for(node_index)
-        kind = LocalStepNodeKind(plan.node_kinds[node_index])
+        kind = LocalStepStageKind(plan.node_kinds[node_index])
         keys = plan.lock_keys[node_index]
         spec = registry.spec_for(kind, plan.callable_ids[node_index], step_context)
         inputs = tuple(node_results[index] for index in dependency_indexes)
         if not keys:
             node_results[node_index] = await self._execute_node(kind, spec, inputs)
             return
-        trace = self._state_lock_span if kind is LocalStepNodeKind.CALL else None
+        trace = self._state_lock_span if kind is LocalStepStageKind.CALL else None
         if len(keys) > 1:
             async with AsyncExitStack() as stack:
                 for key in keys:
@@ -376,11 +376,11 @@ class LocalStepPlanExecutor:
 
     async def _execute_node(
         self,
-        kind: LocalStepNodeKind,
-        spec: LocalNodeSpec,
+        kind: LocalStepStageKind,
+        spec: LocalStepStageSpec,
         dependency_results: tuple[Any, ...],
     ) -> Any:
-        if kind is LocalStepNodeKind.CALL:
+        if kind is LocalStepStageKind.CALL:
             if spec.user_runner is not None:
                 result = spec.user_runner(dependency_results)
                 if inspect.isawaitable(result):
@@ -393,10 +393,10 @@ class LocalStepPlanExecutor:
                 )
             return await self._user_callable_executor.execute(user_callable)
         if kind in (
-            LocalStepNodeKind.WAIT,
-            LocalStepNodeKind.SEND,
-            LocalStepNodeKind.BARRIER,
-            LocalStepNodeKind.AWAIT_SEND,
+            LocalStepStageKind.WAIT,
+            LocalStepStageKind.SEND,
+            LocalStepStageKind.BARRIER,
+            LocalStepStageKind.AWAIT_SEND,
         ):
             # Runtime nodes fail by propagating their callable exception. SEND
             # returns a worker-owned token; BARRIER observes token registration,

@@ -649,7 +649,7 @@ def _fill_nested_dense_inv_kernel(
         )
 
 
-def fill_nested_dense_inv_kernel(
+def fill_nested_dense_inverse_index_kernel(
     flat_to_unique_local: np.ndarray,
     nested_splits: tuple[np.ndarray, ...],
     strides: np.ndarray,
@@ -703,7 +703,7 @@ def _fill_nested_dense_inv_with_pad_kernel(
         )
 
 
-def fill_nested_dense_inv_with_pad_kernel(
+def fill_nested_dense_inverse_index_with_pad_kernel(
     flat_to_unique_local: np.ndarray,
     nested_splits: tuple[np.ndarray, ...],
     strides: np.ndarray,
@@ -727,7 +727,7 @@ def fill_nested_dense_inv_with_pad_kernel(
 
 
 @_numba_kernel(parallel=True, nogil=True, cache=True)
-def fill_single_level_dense_inv_with_pad_kernel(
+def fill_single_level_dense_inverse_index_with_pad_kernel(
     flat_to_unique_local: np.ndarray,
     splits: np.ndarray,
     pad_index: int,
@@ -746,7 +746,7 @@ def fill_single_level_dense_inv_with_pad_kernel(
                 out[row, slot] = pad_index
 
 
-def fill_nested_dense_inv_with_pad(
+def fill_nested_dense_inverse_index_with_pad(
     flat_to_unique_local: np.ndarray,
     nested_splits: tuple[np.ndarray, ...],
     strides: np.ndarray,
@@ -775,14 +775,14 @@ def fill_nested_dense_inv_with_pad(
                 f"single-level sparse row width {int(lengths.max())} exceeds "
                 f"dense width {out.shape[1]}."
             )
-        fill_single_level_dense_inv_with_pad_kernel(
+        fill_single_level_dense_inverse_index_with_pad_kernel(
             flat_to_unique_local,
             splits,
             pad_index,
             out,
         )
         return
-    fill_nested_dense_inv_with_pad_kernel(
+    fill_nested_dense_inverse_index_with_pad_kernel(
         flat_to_unique_local,
         nested_splits,
         strides,

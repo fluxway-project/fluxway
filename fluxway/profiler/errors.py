@@ -38,7 +38,7 @@ class ProfilerBufferExhausted(ProfilerError):
         )
 
 
-class MissingAxonNativeHlc(ProfilerError):
+class MissingAxonNativeHybridLogicalClockError(ProfilerError):
     code = "missing_axon_native_hlc"
 
     def __init__(self, *, result_type: str, has_metadata: bool) -> None:

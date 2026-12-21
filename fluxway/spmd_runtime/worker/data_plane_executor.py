@@ -9,8 +9,8 @@ import heapq
 import time
 from typing import Any
 
-from fluxway.common.runtime.async_utils import consume_task_exception
-from fluxway.rpc.contracts import DataPlaneCallable, TransportFrameEnvelope
+from fluxway.common.runtime.periodic_loop import consume_task_exception
+from fluxway.rpc.contracts import DataPlaneSender, TransportFrameEnvelope
 from fluxway.rpc.primitives import capture_payload_metadata
 from fluxway.spmd_runtime.worker.data_plane import (
     CompiledSendPlan,
@@ -37,7 +37,7 @@ BatchSubmit = Callable[
 
 @dataclass(slots=True)
 class _QueuedBatch:
-    handler: DataPlaneCallable
+    handler: DataPlaneSender
     frames: tuple[TransportFrameEnvelope, ...]
     future: asyncio.Future[Any]
     compiled_plan: CompiledSendPlan
@@ -72,7 +72,7 @@ class _TargetBatchQueue:
     async def enqueue(
         self,
         *,
-        handler: DataPlaneCallable,
+        handler: DataPlaneSender,
         frames: tuple[TransportFrameEnvelope, ...],
         compiled_plan: CompiledSendPlan,
         output_step: int,
@@ -350,7 +350,7 @@ async def _build_and_send_frame_groups(
         async with profiler_recorder.data_plane_enqueue_batch(
             op_name=compiled_plan.op_name,
             step=exec_step,
-            source_spmd_code=compiled_plan.sender_spmd_code,
+            source_spmd_code=compiled_plan.sender_spmd_index,
             source_rank=compiled_plan.rank,
             target_spmd_id=target_spmd_id,
             target_rank=batch.target_rank,
@@ -393,7 +393,7 @@ def _handler_for_batch(
     source_spmd_id: str,
     source_rank: int,
     output_step: int,
-) -> DataPlaneCallable:
+) -> DataPlaneSender:
     handlers = successor_handlers[batch.context_index]
     handler = handlers.get(batch.target_rank)
     if handler is None:
@@ -403,9 +403,9 @@ def _handler_for_batch(
             f"step={output_step}."
         )
     effective_handler = getattr(handler, "delegate", handler)
-    if not isinstance(effective_handler, DataPlaneCallable):
+    if not isinstance(effective_handler, DataPlaneSender):
         raise TypeError(
-            "Batching data-plane executor requires DataPlaneCallable handlers, "
+            "Batching data-plane executor requires DataPlaneSender handlers, "
             f"got {type(handler).__name__} for context_index={batch.context_index} "
             f"target_rank={batch.target_rank}."
         )
@@ -428,7 +428,7 @@ def _validate_local_only_batch(
 
 
 def _send_transport_frame_batch_to_handler(
-    handler: DataPlaneCallable,
+    handler: DataPlaneSender,
     frames: tuple[TransportFrameEnvelope, ...],
     *,
     compiled_plan: CompiledSendPlan,
@@ -490,7 +490,7 @@ async def _measure_delivery(
 
 
 async def _send_transport_frame_batch_profiled(
-    handler: DataPlaneCallable,
+    handler: DataPlaneSender,
     frames: tuple[TransportFrameEnvelope, ...],
     *,
     compiled_plan: CompiledSendPlan,
@@ -503,7 +503,7 @@ async def _send_transport_frame_batch_profiled(
     async with profiler_recorder.data_plane_batch_rpc(
         op_name=compiled_plan.op_name,
         step=output_step,
-        source_spmd_code=compiled_plan.sender_spmd_code,
+        source_spmd_code=compiled_plan.sender_spmd_index,
         source_rank=compiled_plan.rank,
         target_spmd_id=target_spmd_id,
         target_rank=target_rank,
@@ -692,7 +692,7 @@ class BatchingDataPlaneExecutor:
     async def _enqueue_batch_delivery(
         self,
         *,
-        handler: DataPlaneCallable,
+        handler: DataPlaneSender,
         frames: tuple[TransportFrameEnvelope, ...],
         compiled_plan: CompiledSendPlan,
         output_step: int,

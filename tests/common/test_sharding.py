@@ -228,9 +228,9 @@ def test_derive_from():
     mesh = DeviceMesh(device_shape=(2,), axis_names=("x",))
     index_desc = ExplicitIndex(indices=key_data)
     val_spec = ShardingSpec.derive_from(
-        driver_spec=ShardingSpec.hash(P("x")).bind(mesh),
-        driver_data_shape=(4,),
-        driver_index_desc=index_desc,
+        reference_layout=ShardingSpec.hash(P("x")).bind(mesh),
+        reference_data_shape=(4,),
+        reference_index_desc=index_desc,
         follow_dim=0,
     ).bind(mesh)
     data_shape = (4, 16)

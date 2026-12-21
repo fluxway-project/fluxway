@@ -21,7 +21,7 @@ from fluxway.spmd_runtime.worker.data_plane import (
     build_step_frame_groups,
 )
 from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.transport.manifest import ENTRY_EXPECTED_COUNT
+from fluxway.transport.frame import ENTRY_EXPECTED_COUNT
 from tests.compiled_graph_fixtures import compile_test_graph, spmd_config_from_graph
 
 
@@ -104,7 +104,7 @@ async def test_ordinary_operator_whole_unit_frames(numba_cpu_backend):
                 source_op_id="produce",
                 rank=rank,
                 successor_contexts=(SuccessorRouteContext(0, view.outgoing, rank),),
-                sender_spmd_code=1,
+                sender_spmd_index=1,
                 interleave_unit_size=None,
             )
             frames = build_step_frame_groups(

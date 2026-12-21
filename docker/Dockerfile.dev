@@ -32,6 +32,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 RUN --mount=type=bind,source=.,target=/tmp/fluxway-src,rw \
     --mount=type=cache,target=/root/.cache/pip \
+    PIP_CONSTRAINT=/tmp/fluxway-src/docker/constraints-cpu.txt \
     /usr/local/lib/fluxway-docker/install-fluxway.sh \
         --src /tmp/fluxway-src \
         --extras "${FLUXWAY_EXTRAS}" \
@@ -58,4 +59,4 @@ RUN --mount=type=bind,source=.,target=/tmp/fluxway-src \
         --tag "${SPARSE_EMBEDDING_TAG}" \
         --wheel-url "${SPARSE_EMBEDDING_WHEEL_URL}" \
         --extras pylance && \
-    python3 -m pip check && python3 -I -c "import lance, pyarrow"
+    python3 -m pip check && python3 -I -c "import lance, pyarrow; from flax import nnx"

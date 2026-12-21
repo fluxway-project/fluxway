@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
 
-from fluxway.common.types import DriverHeartbeat
+from fluxway.common.types import CoordinatorHeartbeat
 from fluxway.profiler.recorder import TraceRecorder
 
 
@@ -10,8 +10,8 @@ class HeartbeatProfilerObserver:
     def __init__(self, recorder: TraceRecorder) -> None:
         self._recorder = recorder
 
-    def receive_driver_heartbeat(
-        self, heartbeat: DriverHeartbeat
+    def receive_coordinator_heartbeat(
+        self, heartbeat: CoordinatorHeartbeat
     ) -> AbstractAsyncContextManager[None]:
         return self._recorder.heartbeat_receive(
             spmd_id=heartbeat.spmd_id,

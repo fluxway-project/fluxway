@@ -58,7 +58,7 @@ WriterSPMD = fw.bind_spmd(
 
 
 def build_writer_graph(output_path: str) -> fw.Graph:
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("writer", WriterSPMD, output_path=output_path)
     builder.add_func_edge(
         "writer",
@@ -409,17 +409,17 @@ Tailored for modern distributed deep learning. `AsyncPolicy.pipelined(depth=K)` 
 
 ```mermaid
 sequenceDiagram
-    participant Driver as Ingestion / Driver
+    participant Coordinator as Ingestion / Coordinator
     participant Gate as PhaseGate Barrier
     participant FWD as Forward Operator (fwd)
     participant BWD as Backward Operator (bwd)
 
-    Driver->>Gate: Microbatch 0 Ingress
+    Coordinator->>Gate: Microbatch 0 Ingress
     Gate->>FWD: Admit Step 0 Forward
     FWD-->>Gate: Step 0 Forward Committed
     Gate->>BWD: Admit Step 0 Backward
     par Pipelined Overlap (1F1B)
-        Driver->>Gate: Microbatch 1 Ingress
+        Coordinator->>Gate: Microbatch 1 Ingress
         Gate->>FWD: Admit Step 1 Forward
     and
         BWD-->>Gate: Step 0 Backward Committed
@@ -503,7 +503,7 @@ flowchart TD
 
         subgraph WorkerProcessRuntime["WorkerProcessCallRuntime (Managed Bounded Lanes)"]
             ComputeLane["'compute' Lane\n(Sync compute operators, matrix math, transformations)"]
-            IOLane["'io' Lane\n(BaseReader operators, is_source=True, ingestion I/O)"]
+            AsyncIOThreadLoop["'io' Lane\n(BaseReader operators, is_source=True, ingestion I/O)"]
         end
 
         subgraph PriorityQueue["Min-Heap Cooperative Priority Queue"]
@@ -515,12 +515,12 @@ flowchart TD
 
     EventLoop -. "Stays fully responsive to heartbeats" .-> Heartbeat
     PriorityQueue --> ComputeLane
-    PriorityQueue --> IOLane
+    PriorityQueue --> AsyncIOThreadLoop
 ```
 
 ### 1. Canonical lane classification rules
 
-During graph compilation (`Builder.build`), the framework resolves operator execution traits and infers canonical lanes based on static operator metadata (`fluxway.common.graph.canonical_lanes`):
+During graph compilation (`GraphBuilder.build`), the framework resolves operator execution traits and infers canonical lanes based on static operator metadata (`fluxway.common.graph.canonical_lanes`):
 
 * **I/O source (`is_io_operator`)**: Synchronous operators marked with `is_source=True`, declaring a `source` descriptor, or belonging to a class inheriting from `BaseReader` default to the `"io"` lane (their execution trait is `OperatorExecutionTrait.SYNC_COMPUTE`).
 * **`OperatorExecutionTrait.SYNC_COMPUTE` (non-I/O)**: Regular synchronous compute operators (`def` methods) default to the `"compute"` lane and run on bounded worker thread pools where C extensions release the GIL without blocking the event loop.
@@ -531,11 +531,11 @@ flowchart TD
     Op["@operator Definition"] --> Resolve["resolve_operator_execution_trait()"]
     Resolve --> Trait{"OperatorExecutionTrait"}
     Trait -->|SYNC_COMPUTE| IOCheck{"is_io_operator()"}
-    IOCheck -->|True| IOLane["Canonical 'io' Lane"]
+    IOCheck -->|True| AsyncIOThreadLoop["Canonical 'io' Lane"]
     IOCheck -->|False| CompLane["Canonical 'compute' Lane"]
     Trait -->|ASYNC_COROUTINE| Loop["Asyncio Event Loop (lane=None)"]
 
-    IOLane --> Sched["compute_lane_priority(policy, lane)"]
+    AsyncIOThreadLoop --> Sched["compute_lane_priority(policy, lane)"]
     CompLane --> Sched
     Sched --> PriQueue["Cooperative Priority Dispatcher"]
 ```
@@ -643,7 +643,7 @@ examples and the complete capability contract.
 
 ## Compile-time lane lock and HOL diagnostics
 
-During graph compilation (`Builder.build`, `FunctionalGraph.build`, or
+During graph compilation (`GraphBuilder.build`, `FunctionalGraph.build`, or
 `compile_graph`), Fluxway checks each SPMD and records structured
 `GraphCompileDiagnostic` entries (fields: `code`, `spmd_id`, `operators`,
 `lock_key`, `message`, `warning_cls`) on `CompiledGraph.diagnostics` while
@@ -674,7 +674,7 @@ and `compute(t)`) or in downstream SPMDs can still overlap across steps.
 
 For whole-graph single-step serial execution (debugging or serial baselines),
 pass `execution_mode=fw.GraphExecutionMode.STRICT_SYNC` (default
-`GraphExecutionMode.PIPELINED`) to `Builder.build(...)`,
+`GraphExecutionMode.PIPELINED`) to `GraphBuilder.build(...)`,
 `FunctionalGraph.build(...)`, or `compile_graph(...)`:
 
 - Converts every operator to `AsyncPolicy.sync()` (preserving state and lane
@@ -686,14 +686,14 @@ pass `execution_mode=fw.GraphExecutionMode.STRICT_SYNC` (default
   watermark across all SPMDs' last operators so step `t+1` starts only after
   every operator finishes step `t`.
 
-`STRICT_SYNC` rejects `PeriodicBarrierConfig(n > 1)`, cyclic same-step
+`STRICT_SYNC` rejects `PeriodicInputBarrierConfig(n > 1)`, cyclic same-step
 dependencies, non-uniform per-SPMD `max_steps` in `AsyncStepConfig`, and
 checkpoint restores whose SPMD positions are incomplete or non-uniform.
 
 ## Worker process environment variables (`WorkerEnvMode`)
 
-`@spmd`, `@spmd_source`, `bind_spmd`, `Builder.add_node(...)`, and
-`Builder.add_reader(...)` accept `worker_env_mode` (a `fw.WorkerEnvMode` value
+`@spmd`, `@spmd_source`, `bind_spmd`, `GraphBuilder.add_node(...)`, and
+`GraphBuilder.add_reader(...)` accept `worker_env_mode` (a `fw.WorkerEnvMode` value
 or string `"fluxway_only"`, `"torch_compat"`, `"none"`; default
 `WorkerEnvMode.FLUXWAY_ONLY`). Rank and topology variables are injected before
 actor spawn via Ray `runtime_env["env_vars"]` (when placement topology is

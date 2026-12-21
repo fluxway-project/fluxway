@@ -3,7 +3,7 @@ from typing import Any
 import pytest
 
 from fluxway.common.graph.decorators import operator, spmd
-from fluxway.control_plane.graph.builder import Builder
+from fluxway.control_plane.graph.builder import GraphBuilder
 from fluxway.control_plane.graph.functional import FunctionalGraph
 from fluxway.control_plane.scheduler import build_topology
 from fluxway.resources import ResourceProfile
@@ -55,7 +55,7 @@ def test_functional_graph_local_edge_marks_metadata_and_skips_global_topology():
 
 
 def test_builder_rejects_cross_node_local_only_edges():
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node("A", _LocalOnlySPMD)
     builder.add_node("B", _LocalOnlySPMD)
 
@@ -72,7 +72,7 @@ def test_builder_rejects_cross_node_local_only_edges():
 
 
 def test_builder_preserves_independent_locality_for_exact_dependencies():
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node("A", _LocalOnlySPMD)
     builder.add_func_edge(
         "A",

@@ -4,6 +4,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from fluxway.common.core.frozen_mapping import freeze_mapping
+from fluxway.common.graph.context import is_reader_class
 from fluxway.common.graph.spec import OperatorExecutionTrait, OperatorSpec
 
 if TYPE_CHECKING:
@@ -14,18 +15,6 @@ CANONICAL_LANE_COMPUTE: str = "compute"
 CANONICAL_LANE_IO: str = "io"
 CANONICAL_LANE_ORDER: tuple[str, ...] = (CANONICAL_LANE_COMPUTE, CANONICAL_LANE_IO)
 DEFAULT_EXECUTION_LANE: str = "__default__"
-
-
-_BASE_READER_CLS: type | None = None
-
-
-def _get_base_reader() -> type:
-    global _BASE_READER_CLS
-    if _BASE_READER_CLS is None:
-        from fluxway.reader.base_reader import BaseReader
-
-        _BASE_READER_CLS = BaseReader
-    return _BASE_READER_CLS
 
 
 def uses_lane_aware_phase_priority(policy: SchedulePolicy) -> bool:
@@ -102,11 +91,7 @@ def is_io_operator(spec: OperatorSpec, spmd_class: type | None = None) -> bool:
     if spec.is_source is True or spec.source is not None:
         return True
     owner = spec.owner or spmd_class
-    if (
-        owner is not None
-        and isinstance(owner, type)
-        and issubclass(owner, _get_base_reader())
-    ):
+    if is_reader_class(owner):
         return True
     return False
 

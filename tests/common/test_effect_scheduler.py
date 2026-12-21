@@ -61,7 +61,7 @@ async def test_different_ordering_keys_run_concurrently() -> None:
         LifecycleEffectSubmission(operation, ordering_key="controller")
     )
     second = scheduler.submit(
-        LifecycleEffectSubmission(operation, ordering_key="driver")
+        LifecycleEffectSubmission(operation, ordering_key="coordinator")
     )
     assert (await first).error is None
     assert (await second).error is None

@@ -47,7 +47,7 @@ physical quotas. `SourceWorkAssignment` describes an interval in one step;
 `SourceWorkKey(epoch, step, assignment_id)` identifies it. The assignment model
 computes the canonical MessagePack digest once.
 
-`CompiledSegment` assigns part of a logical assignment to a worker and carries
+`CompiledWorkSpan` assigns part of a logical assignment to a worker and carries
 its step and assignment identifier. `WorkerLayoutDescriptor` is the shared wire
 codec. A single assignment can span several workers; publication validates exact
 coverage without gaps or overlaps. Acquisitions must match those published

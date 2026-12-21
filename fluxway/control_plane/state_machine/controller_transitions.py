@@ -28,11 +28,11 @@ _TRANSITIONS: dict[tuple[ControllerState, ControllerEvent], ControllerState] = {
     ): ControllerState.PENDING,
     (
         ControllerState.INITIALIZING,
-        ControllerEvent.DRIVER_ERROR,
+        ControllerEvent.COORDINATOR_ERROR,
     ): ControllerState.FAILING,
     (
         ControllerState.PENDING,
-        ControllerEvent.ALL_DRIVERS_READY,
+        ControllerEvent.ALL_COORDINATORS_READY,
     ): ControllerState.TOPOLOGY_REGISTERING,
     (
         ControllerState.TOPOLOGY_REGISTERING,
@@ -48,17 +48,29 @@ _TRANSITIONS: dict[tuple[ControllerState, ControllerEvent], ControllerState] = {
         ControllerState.RESUMING,
         ControllerEvent.ACTIVATION_COMPLETE,
     ): ControllerState.RUNNING,
-    (ControllerState.ACTIVATING, ControllerEvent.DRIVER_ERROR): ControllerState.FAILING,
-    (ControllerState.RESUMING, ControllerEvent.DRIVER_ERROR): ControllerState.FAILING,
-    (ControllerState.COMPLETING, ControllerEvent.DRIVER_ERROR): ControllerState.FAILING,
-    (ControllerState.RUNNING, ControllerEvent.DRIVER_ERROR): ControllerState.FAILING,
+    (
+        ControllerState.ACTIVATING,
+        ControllerEvent.COORDINATOR_ERROR,
+    ): ControllerState.FAILING,
+    (
+        ControllerState.RESUMING,
+        ControllerEvent.COORDINATOR_ERROR,
+    ): ControllerState.FAILING,
+    (
+        ControllerState.COMPLETING,
+        ControllerEvent.COORDINATOR_ERROR,
+    ): ControllerState.FAILING,
     (
         ControllerState.RUNNING,
-        ControllerEvent.ALL_DRIVERS_COMPLETED,
+        ControllerEvent.COORDINATOR_ERROR,
+    ): ControllerState.FAILING,
+    (
+        ControllerState.RUNNING,
+        ControllerEvent.ALL_COORDINATORS_COMPLETED,
     ): ControllerState.COMPLETING,
     (
         ControllerState.TOPOLOGY_REGISTERING,
-        ControllerEvent.ALL_DRIVERS_COMPLETED,
+        ControllerEvent.ALL_COORDINATORS_COMPLETED,
     ): ControllerState.COMPLETING,
     (
         ControllerState.COMPLETING,
@@ -78,12 +90,15 @@ _TRANSITIONS: dict[tuple[ControllerState, ControllerEvent], ControllerState] = {
         ControllerState.CANCELLING,
         ControllerEvent.CLEANUP_FAILED,
     ): ControllerState.FAILED,
-    (ControllerState.PENDING, ControllerEvent.DRIVER_ERROR): ControllerState.FAILING,
+    (
+        ControllerState.PENDING,
+        ControllerEvent.COORDINATOR_ERROR,
+    ): ControllerState.FAILING,
     (
         ControllerState.TOPOLOGY_REGISTERING,
-        ControllerEvent.DRIVER_ERROR,
+        ControllerEvent.COORDINATOR_ERROR,
     ): ControllerState.FAILING,
-    (ControllerState.READY, ControllerEvent.DRIVER_ERROR): ControllerState.FAILING,
+    (ControllerState.READY, ControllerEvent.COORDINATOR_ERROR): ControllerState.FAILING,
 }
 
 for _state in (

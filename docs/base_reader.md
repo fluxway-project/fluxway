@@ -189,8 +189,8 @@ checkpoint replay nor ownership across topology changes.
 
 ## Read a compiled layout
 
-`IngestionReadSession.read` accepts a `ScheduledSegmentRead` and an explicit
-`batch_size`, then yields `SegmentReadChunk` values. Each chunk reports its actual row count,
+`IngestionSpanReader.read` accepts a `ScheduledSpanRead` and an explicit
+`batch_size`, then yields `SpanReadChunk` values. Each chunk reports its actual row count,
 physical bytes and whether it opened the object. `IngestionLayoutSession` moves
 blocking iteration to a thread and verifies the total count.
 
@@ -206,12 +206,12 @@ from fluxway.common.ingestion import (
     IngestionLayoutActivation,
     SourceLayoutCompletion,
 )
-from fluxway.reader import IngestionLayoutSession, IngestionReadSession
+from fluxway.reader import IngestionLayoutSession, IngestionSpanReader
 
 
 async def consume_layout(
     activation: IngestionLayoutActivation,
-    reader: IngestionReadSession,
+    reader: IngestionSpanReader,
     consume: Callable[[Any], Awaitable[None]],
     *,
     batch_size: int,
@@ -237,13 +237,13 @@ sequenceDiagram
     participant A as Async consumer
     participant S as IngestionLayoutSession
     participant T as Reader thread
-    participant R as IngestionReadSession
+    participant R as IngestionSpanReader
     loop Until complete exhaustion
         A->>S: await read()
         S->>S: Acquire session async lock
         S->>T: to_thread(next)
         T->>R: Advance blocking interval iterator
-        R-->>T: SegmentReadChunk
+        R-->>T: SpanReadChunk
         T->>T: Validate actual cardinality and interval<br/>coverage
         T-->>S: Batch or end of stream
         alt Batch available
@@ -274,7 +274,7 @@ the reader topology, adapter, tail policy, and initial opaque cursor together.
 The planner owns adapter closure after successful binding, even if a caller stops
 waiting before the first scan. Construction, initial-cursor, scan, and close
 callbacks may return awaitables and run on the dedicated adapter lane; cursor
-advancement remains synchronous. The Worker's `IngestionReadSession.close()` is
+advancement remains synchronous. The Worker's `IngestionSpanReader.close()` is
 a separate synchronous read-session contract and does not close the control-side
 scan adapter. See executable scanning and lifecycle examples in
 [source coordination](source_coordination.md), and the
@@ -297,7 +297,7 @@ complete refill, drain or recovery loop; those boundaries are defined by
 flowchart LR
     subgraph ControlLane["Control Lane (AsyncIO Loop)"]
         direction TB
-        Sched["Step Admission Scheduler"]
+        Sched["Step Admission ClusterPlacementScheduler"]
         Mailbox["Data Plane Mailbox & Network"]
     end
 

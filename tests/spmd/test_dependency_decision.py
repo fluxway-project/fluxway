@@ -16,7 +16,7 @@ from fluxway.common.graph import (
 from fluxway.common.tensor.mesh import DeviceMesh
 from fluxway.common.coherence import ExecutionFenceState
 from fluxway.common.graph.spec import OperatorSpec
-from fluxway.common.graph.policy import PeriodicBarrierConfig
+from fluxway.common.graph.policy import PeriodicInputBarrierConfig
 from fluxway.common.tensor.sharding import PartitionSpec, ShardingSpec
 from fluxway.common.types import DrainBoundary
 from fluxway.spmd_runtime.worker.data_plane import (
@@ -31,15 +31,18 @@ from fluxway.spmd_runtime.worker.data_plane import (
     evaluate_dependency_decisions,
     skipped_dependency_decisions,
 )
-from fluxway.spmd_runtime.worker.mailbox.mailbox import StepBarrier, WorkerMailbox
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.mailbox.mailbox import (
+    OperatorInputBarrier,
+    WorkerMailbox,
+)
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionResult,
     ExecutionStatus,
 )
 from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.rpc import TransportFrameEnvelope
 from fluxway.transport.coherence import entry_layout_state, entry_tensor_kind
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_AUX,
     ENTRY_EXPECTED_COUNT,
     ENTRY_STATE_FLAGS,
@@ -60,7 +63,7 @@ def _compiled_condition_plan(
     condition: Callable[[ExecutionResult], bool | Awaitable[bool]] | None,
     *,
     rank: int = 0,
-    sender_spmd_code: int = 3,
+    sender_spmd_index: int = 3,
 ):
     replicated = ShardingSpec.chunk(PartitionSpec())
     source_mesh = DeviceMesh(("data",), (2,))
@@ -97,15 +100,15 @@ def _compiled_condition_plan(
         successor_contexts=(
             SuccessorRouteContext(0, source_view.outgoing, effective_rank=rank),
         ),
-        sender_spmd_code=sender_spmd_code,
+        sender_spmd_index=sender_spmd_index,
         interleave_unit_size=None,
     )
 
 
 def test_send_plan_accepts_zero_based_spmd_code():
-    plan = _compiled_condition_plan(None, sender_spmd_code=0)
+    plan = _compiled_condition_plan(None, sender_spmd_index=0)
 
-    assert plan.sender_spmd_code == 0
+    assert plan.sender_spmd_index == 0
 
 
 def _compiled_ordering_condition_plan(
@@ -147,7 +150,7 @@ def _compiled_ordering_condition_plan(
                 effective_rank=0,
             ),
         ),
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         interleave_unit_size=None,
     )
     return plan, compiled_dependency
@@ -187,7 +190,7 @@ def _compiled_local_ordering_plan():
                 effective_rank=0,
             ),
         ),
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         interleave_unit_size=None,
     )
     return plan, compiled_dependency
@@ -196,7 +199,7 @@ def _compiled_local_ordering_plan():
 def _tensor_frame(*, transfer_code: int, step: int):
     builder = TransportFrameBuilder(
         step=step,
-        sender_spmd_code=4,
+        sender_spmd_index=4,
         sender_rank=0,
         sender_world_size=1,
     )
@@ -216,7 +219,7 @@ def _tensor_frame(*, transfer_code: int, step: int):
 def test_condition_frame_is_header_only_dependency_outcome():
     builder = TransportFrameBuilder(
         step=7,
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         sender_rank=1,
         sender_world_size=2,
         flags=FrameFlag.DEPENDENCY_DECISION,
@@ -254,7 +257,7 @@ def test_compiled_send_plan_rejects_condition_without_decision_route():
             op_name="produce",
             source_spmd_id="source",
             rank=0,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_world_size=1,
             successor_routes=(),
             output_count=0,
@@ -350,7 +353,7 @@ async def test_independent_async_conditions_are_evaluated_concurrently():
         op_name="source",
         source_spmd_id="source",
         rank=0,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_world_size=1,
         successor_routes=(
             CompiledSuccessorRoute(
@@ -554,7 +557,7 @@ def test_decision_only_barrier_completes_without_tensor(
     decision: DependencyDecision,
     expected_skipped: bool,
 ):
-    barrier = StepBarrier(
+    barrier = OperatorInputBarrier(
         "after",
         6,
         expected_transfers={},
@@ -651,7 +654,7 @@ async def test_periodic_proceed_waits_for_tensor_before_completing_virtual_step(
         0,
         expected_transfers={11: 1},
         expected_states=[],
-        barrier_config=PeriodicBarrierConfig(n=1),
+        barrier_config=PeriodicInputBarrierConfig(n=1),
         transfer_dependencies={11: 101},
         expected_dependency_decisions={101: 1},
     )
@@ -690,7 +693,7 @@ async def test_periodic_skip_completes_each_virtual_step_without_tensor():
         0,
         expected_transfers={11: 1},
         expected_states=[],
-        barrier_config=PeriodicBarrierConfig(n=1),
+        barrier_config=PeriodicInputBarrierConfig(n=1),
         transfer_dependencies={11: 101},
         expected_dependency_decisions={101: 1},
     )
@@ -811,7 +814,7 @@ async def test_worker_receives_multi_sender_condition_completion_through_batch_a
     for sender_rank in range(2):
         builder = TransportFrameBuilder(
             step=6,
-            sender_spmd_code=3,
+            sender_spmd_index=3,
             sender_rank=sender_rank,
             sender_world_size=2,
             flags=FrameFlag.DEPENDENCY_DECISION,

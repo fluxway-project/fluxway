@@ -18,7 +18,7 @@ from fluxway.common.types import (
 from fluxway.control_plane.state_machine.controller_fsm import ControllerStateMachine
 from fluxway.monitoring import (
     ControllerMonitorRuntime,
-    DriverMonitorRuntime,
+    CoordinatorMonitorRuntime,
     JsonlSpoolConfig,
     MonitorConfig,
     OverflowPolicy,
@@ -69,12 +69,12 @@ async def test_cross_thread_wake_and_inflight_close(manual_flush: bool):
 
     exporter = HeldExporter()
     queue = AsyncBatchDispatcher(
-        [exporter], source="driver", batch_max_records=1, flush_interval_s=60
+        [exporter], source="coordinator", batch_max_records=1, flush_interval_s=60
     )
     if not manual_flush:
         queue.start()
         await asyncio.sleep(0)
-    record = TelemetryRecord("event", 1, "driver")
+    record = TelemetryRecord("event", 1, "coordinator")
     await asyncio.to_thread(queue.enqueue_nowait, record)
     caller = asyncio.create_task(queue.flush()) if manual_flush else None
     await asyncio.wait_for(entered.wait(), 2)
@@ -149,7 +149,7 @@ async def test_worker_sampling_releases_loop_and_reports_errors(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_driver_hook_and_read_only_queries():
+async def test_coordinator_hook_and_read_only_queries():
     loop = asyncio.get_running_loop()
     seen = asyncio.Event()
 
@@ -158,7 +158,7 @@ async def test_driver_hook_and_read_only_queries():
             assert asyncio.get_running_loop() is loop
             seen.set()
 
-    runtime = DriverMonitorRuntime(
+    runtime = CoordinatorMonitorRuntime(
         MonitorConfig(metric_sinks=("memory",), event_sinks=()),
         spmd_id="g",
         num_workers=1,
@@ -170,7 +170,7 @@ async def test_driver_hook_and_read_only_queries():
             status=status, rank=0, timestamp=1, committed_progress_age_s=300
         )
         summary = await asyncio.to_thread(
-            runtime.build_driver_summary,
+            runtime.build_coordinator_summary,
             worker_heartbeats={0: heartbeat},
             worker_steps_by_rank={},
         )
@@ -216,7 +216,7 @@ async def test_delivery_errors_are_not_flush_success():
         KafkaExporterConfig("test"), producer_factory=lambda _: Producer()
     )
     with pytest.raises(MonitorExportError, match="delivery timeout"):
-        await exporter.export_batch([TelemetryRecord("event", 1, "driver")])
+        await exporter.export_batch([TelemetryRecord("event", 1, "coordinator")])
 
 
 @pytest.mark.asyncio
@@ -370,7 +370,7 @@ def test_template_windows_belong_to_each_cache():
 def test_summary_preserves_bytes_across_skipped_and_repeated_heartbeats():
     config = MonitorConfig(metric_sinks=(), event_sinks=())
     worker = WorkerMonitorRuntime(config, spmd_id="g", rank=0)
-    driver = DriverMonitorRuntime(config, spmd_id="g", num_workers=1)
+    coordinator = CoordinatorMonitorRuntime(config, spmd_id="g", num_workers=1)
 
     def sample(size):
         assert worker.accumulator is not None
@@ -381,8 +381,8 @@ def test_summary_preserves_bytes_across_skipped_and_repeated_heartbeats():
 
     def report(digest):
         heartbeat = SimpleNamespace(monitor_digest=digest)
-        driver.observe_worker_heartbeat(0, heartbeat)
-        summary = driver.build_driver_summary(
+        coordinator.observe_worker_heartbeat(0, heartbeat)
+        summary = coordinator.build_coordinator_summary(
             worker_heartbeats={}, worker_steps_by_rank={}
         )
         assert summary is not None

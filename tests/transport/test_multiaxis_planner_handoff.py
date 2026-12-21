@@ -24,7 +24,7 @@ from fluxway.transport.communication import (
     AsyncDataDistributor,
     TransportRoutingMode,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_STATE_FLAGS,
     TensorEntryKind,
     entry_tensor_kind,
@@ -77,7 +77,7 @@ def test_multiaxis_flatten_axis_ordering_permutations():
     )
     plan_a = TransportPlanner.compute_plan(src_local_rank=0, domain=domain_a)
     np.testing.assert_array_equal(
-        np.asarray(plan_a.dest_devices).ravel(),
+        np.asarray(plan_a.target_devices).ravel(),
         [0, 1, 2, 3, 4, 5],
     )
 
@@ -89,7 +89,7 @@ def test_multiaxis_flatten_axis_ordering_permutations():
     )
     plan_b = TransportPlanner.compute_plan(src_local_rank=0, domain=domain_b)
     np.testing.assert_array_equal(
-        np.asarray(plan_b.dest_devices).ravel(),
+        np.asarray(plan_b.target_devices).ravel(),
         [0, 3, 1, 4, 2, 5],
     )
 
@@ -109,7 +109,7 @@ def test_multiaxis_flatten_with_replica_fanout():
     plan = TransportPlanner.compute_plan(src_local_rank=0, domain=domain)
     assert plan.target_num_workers == 8
     assert plan.replication_factor == 2
-    assert plan.dest_devices.shape == (4, 2)
+    assert plan.target_devices.shape == (4, 2)
     assert plan.sort_indices.shape[0] == 4
     assert plan.send_counts.tolist() == [1, 0, 1, 0, 1, 0, 1, 0]
 
@@ -136,7 +136,7 @@ def test_multiaxis_dynamic_function_partition_handoff():
     plan = TransportPlanner.compute_plan(src_local_rank=0, domain=domain)
     assert plan.target_num_workers == 4
     np.testing.assert_array_equal(
-        np.asarray(plan.dest_devices).ravel(),
+        np.asarray(plan.target_devices).ravel(),
         [0, 1, 2, 3, 0, 1, 2, 3],
     )
     assert plan.send_counts.tolist() == [2, 2, 2, 2]
@@ -194,7 +194,7 @@ def test_multiaxis_physical_handoff_scheduling_noncontiguous_ranks():
                 send_fn=send_fn,
                 transfer_codes=[101, 102],
                 step=1,
-                sender_spmd_code=1,
+                sender_spmd_index=1,
                 sender_rank=src_rank,
                 sender_world_size=2,
             )
@@ -289,7 +289,7 @@ def test_multiaxis_bidirectional_flow_with_symmetry_receipt():
             send_fn=cpu_send_fn,
             transfer_codes=[99],
             step=1,
-            sender_spmd_code=2,
+            sender_spmd_index=2,
             sender_rank=0,
             sender_world_size=4,
             routing_mode=TransportRoutingMode.RECEIPT,
@@ -313,7 +313,7 @@ def test_multiaxis_bidirectional_flow_with_symmetry_receipt():
             send_fn=cpu_send_fn,
             transfer_codes=[99],
             step=1,
-            sender_spmd_code=2,
+            sender_spmd_index=2,
             sender_rank=2,
             sender_world_size=4,
             routing_mode=TransportRoutingMode.RECEIPT,
@@ -444,7 +444,7 @@ def test_multiaxis_e2e_training_flow_rule_embedding_convergence():
             send_fn=send_fn,
             transfer_codes=[100 + src_rank],
             step=1,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=src_rank,
             sender_world_size=2,
         )
@@ -535,7 +535,7 @@ def test_multiaxis_e2e_training_flow_rule_embedding_convergence():
             send_fn=send_fn,
             transfer_codes=[99],
             step=1,
-            sender_spmd_code=2,
+            sender_spmd_index=2,
             sender_rank=logical_rank,
             sender_world_size=4,
             routing_mode=TransportRoutingMode.RECEIPT,
@@ -718,7 +718,7 @@ def test_multiaxis_all_ranks_active_bidirectional_training_flow():
             send_fn=send_fn,
             transfer_codes=[100 + src_rank],
             step=1,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=src_rank,
             sender_world_size=2,
         )
@@ -825,7 +825,7 @@ def test_multiaxis_all_ranks_active_bidirectional_training_flow():
             send_fn=send_fn,
             transfer_codes=[99],
             step=1,
-            sender_spmd_code=2,
+            sender_spmd_index=2,
             sender_rank=logical_rank,
             sender_world_size=4,
             routing_mode=TransportRoutingMode.RECEIPT,

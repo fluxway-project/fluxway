@@ -28,7 +28,7 @@ def test_bound_inherited_operator_identity_uses_compiled_metadata():
         produce={"output_sharding": {"value": _REP}},
         consume={"input_sharding": {"item": _REP}},
     )
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("source", bound_spmd)
     builder.add_node("target", bound_spmd)
     builder.add_func_edge(

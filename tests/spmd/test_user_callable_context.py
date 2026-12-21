@@ -21,7 +21,7 @@ from fluxway.spmd_runtime.worker.user_callable_executor import (
     USER_CALLABLE_DEFAULT_OPERATOR_LANE,
     SPMDObjectScope,
     UserCallableExecutor,
-    UserCallableLane,
+    UserCallableDispatchMode,
     UserCallableSpec,
 )
 from fluxway.spmd_runtime.worker.runtime import WorkerProcessCallRuntime
@@ -141,7 +141,7 @@ def test_process_affine_stateful_coroutine_uses_coroutine_async_lane():
 
     assert "is_stateful" not in UserCallableSpec.__dataclass_fields__
     assert "process_affine" not in UserCallableSpec.__dataclass_fields__
-    assert executor.select(spec).lane is UserCallableLane.COROUTINE_ASYNC
+    assert executor.select(spec).lane is UserCallableDispatchMode.COROUTINE_ASYNC
     executor._worker_process_runtime.close()
 
 
@@ -157,7 +157,7 @@ def test_regular_function_uses_worker_process_lane_despite_coroutine_adapter():
     )
     executor = _make_executor()
 
-    assert executor.select(spec).lane is UserCallableLane.WORKER_PROCESS
+    assert executor.select(spec).lane is UserCallableDispatchMode.WORKER_PROCESS
 
 
 def test_coroutine_function_uses_coroutine_async_lane():
@@ -172,7 +172,7 @@ def test_coroutine_function_uses_coroutine_async_lane():
     )
     executor = _make_executor()
 
-    assert executor.select(spec).lane is UserCallableLane.COROUTINE_ASYNC
+    assert executor.select(spec).lane is UserCallableDispatchMode.COROUTINE_ASYNC
 
 
 def test_regular_function_pipeline_depth_sets_worker_process_capacity():

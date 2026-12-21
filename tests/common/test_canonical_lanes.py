@@ -142,7 +142,7 @@ def test_operator_classification():
 
 
 def test_builder_canonical_lane_integration():
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("reader", DummyReader)
     builder.add_node("trainer", DummyTrainer)
     builder.add_func_edge(
@@ -217,7 +217,7 @@ def test_builder_canonical_lane_integration():
 
 
 def test_builder_async_reader_integration():
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("async_reader", AsyncDummyReader)
     builder.add_node("trainer", DummyTrainer)
     builder.add_func_edge(
@@ -241,7 +241,7 @@ def test_builder_async_reader_integration():
 
 
 def test_canonical_lane_single_lane_no_ordering():
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("trainer", DummyTrainer)
     builder.add_func_edge(
         "trainer",
@@ -305,7 +305,7 @@ def test_compile_warns_on_same_spmd_cross_lane_shared_exclusive_lock():
         def compute(self, x: list[int]) -> int:
             return len(x)
 
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("worker", SharedLockSPMD)
     builder.add_func_edge("worker", "read", "worker", "compute", local_only=True)
     with warnings.catch_warnings(record=True) as caught:
@@ -344,7 +344,7 @@ def test_compile_warns_on_same_spmd_cross_lane_shared_exclusive_lock():
         def compute(self, x: list[int]) -> int:
             return len(x)
 
-    builder_split = fw.Builder()
+    builder_split = fw.GraphBuilder()
     builder_split.add_node("worker", SplitLockSPMD)
     builder_split.add_func_edge("worker", "read", "worker", "compute", local_only=True)
     with warnings.catch_warnings(record=True) as caught_split:
@@ -412,7 +412,7 @@ def test_compile_warns_on_phase_graph_hol_blocking_shared_lock(state):
         def compute(self, x: list[int]) -> int:
             return len(x)
 
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("worker", HOLSPMD)
     builder.add_func_edge("worker", "prefetch", "worker", "compute", local_only=True)
     with warnings.catch_warnings(record=True) as caught:
@@ -633,7 +633,7 @@ def test_canonical_lane_preset_preserves_phase_graph_priority_and_hol_diagnostic
         def eval(self, x: int) -> int:
             return x
 
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("m", ComputeOnlyModel)
     builder.add_func_edge("m", "train", "m", "eval", tensor_map={"x": "x"})
     with pytest.warns(PhaseGraphHOLBlockingWarning, match="gpu:0"):
@@ -652,7 +652,7 @@ def test_strict_sync_skips_diagnostics_rewrites_single_op_and_rejects_periodic_b
     from fluxway.common.graph.policy import (
         AsyncPolicy,
         GraphExecutionMode,
-        PeriodicBarrierConfig,
+        PeriodicInputBarrierConfig,
         SchedulePolicy,
     )
     from fluxway.common.tensor import DeviceMesh
@@ -660,7 +660,7 @@ def test_strict_sync_skips_diagnostics_rewrites_single_op_and_rejects_periodic_b
 
     invalid_n: int = 0
     with pytest.raises(ValueError):
-        PeriodicBarrierConfig(n=invalid_n)
+        PeriodicInputBarrierConfig(n=invalid_n)
 
     p = SchedulePolicy.fifo(lane="compute")
     updated = p.updated(lane_order=("compute", "io"))
@@ -696,9 +696,9 @@ def test_strict_sync_skips_diagnostics_rewrites_single_op_and_rejects_periodic_b
         name="step",
         owner=DummyTrainer,
         method_name="train",
-        barrier_config=PeriodicBarrierConfig(n=2),
+        barrier_config=PeriodicInputBarrierConfig(n=2),
     )
-    with pytest.raises(ValueError, match="PeriodicBarrierConfig"):
+    with pytest.raises(ValueError, match="PeriodicInputBarrierConfig"):
         GraphCompiler(graph_id="strict-periodic").compile(
             name="strict-periodic",
             spmds=(

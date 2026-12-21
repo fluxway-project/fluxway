@@ -172,7 +172,7 @@ timings.
 sequenceDiagram
     participant A as Application
     participant C as Controller completion<br/>cleanup
-    participant D as Drivers
+    participant D as Coordinators
     participant W as Worker recorders
     participant F as Trace file
     Note over C,W: Each process records events in a fixed buffer during execution
@@ -212,7 +212,7 @@ overlapping slices on one leaf without changing their duration. Lane allocation
 is deterministic and uses the minimum lanes needed for that leaf's maximum
 concurrency, rather than a new track for each step.
 
-Scheduler leaves are grouped under `scheduler/task`, `scheduler/queue`,
+ClusterPlacementScheduler leaves are grouped under `scheduler/task`, `scheduler/queue`,
 `scheduler/step`, and `scheduler/loop`. State lock contention and hold spans
 appear under `compute/state_lock` (`state_lock.wait` is recorded when a lock is
 contended; `state_lock.hold` records each hold). Checkpoint component work uses
@@ -244,7 +244,7 @@ The compiled graph owns operator functions, declared data/control/static port
 names, signatures, and explicit parameter-to-field paths. The trace repeats
 only the function name for readability; inspect static port and parameter
 details in Model Explorer. A `transfer_code` identifies one source-to-
-target port transfer; `logical_tuuid` identifies the producer output. One output
+target port transfer; `logical_tensor_id` identifies the producer output. One output
 may feed multiple target ports, sharing a logical tensor ID but using separate
 transfer codes.
 
@@ -278,7 +278,7 @@ config = ProfilerConfig(
 ```
 
 During `FAILING` or `CANCELLING` cleanup, the controller runs a best-effort
-snapshot capture across live drivers and workers bounded by
+snapshot capture across live coordinators and workers bounded by
 `failure_export_timeout_s` (default `10.0` seconds), skips worker outbound-drain
 waits and `steady_state_only` filtering, and skips writing with a warning if no
 records are available. Export errors are logged without blocking teardown or
@@ -390,7 +390,7 @@ print(window.summary())
 - Each process marks its own start and takes a local snapshot at exit. Events must start inside that local window. Unfinished duration records appear in `open_slices`. Correlating events across hosts still requires synchronized clocks.
 - The buffer retains earlier records by default. Both `window.trace` and the optional file contain only this capture. Analysis filters narrow the report, with millisecond offsets relative to the captured trace. Use `capture_profiler_trace()` to read the full buffer.
 - `clear_buffer=True` discards previous records. A failed transition cannot recover discarded data. On exit the previous recording state is restored unless you specify `stop_recording_on_exit`. Only one window can be active per execution.
-- Global scopes apply to all processes, driver scopes to their SPMD, and worker scopes to their rank. Bubble metrics exclude gaps between disjoint scopes.
+- Global scopes apply to all processes, coordinator scopes to their SPMD, and worker scopes to their rank. Bubble metrics exclude gaps between disjoint scopes.
 - To include probes installed at initialization, including mailbox events, pass `ProfilerConfig(..., record_on_start=False)` at startup. Automatic export skips an empty capture.
 
 `TraceAnalysisReport` computes:

@@ -11,7 +11,7 @@ from fluxway.common.types.checkpoint import (
 )
 from fluxway.control_plane.checkpointer.checkpoint import FluxwayCheckpointer
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
-from fluxway.control_plane.checkpointer.directory import CheckpointDirectory
+from fluxway.control_plane.checkpointer.directory import ManagedCheckpointDir
 
 
 def _intent(artifact_id: str) -> CheckpointCleanupIntent:
@@ -59,7 +59,7 @@ async def test_maintenance_lane_deduplicates_and_serializes_artifacts():
 
 def test_cleanup_intent_completion_is_idempotent_after_crash_repair(tmp_path):
     root = tmp_path / "repository"
-    CheckpointDirectory.open(root)
+    ManagedCheckpointDir.open(root)
     repository = CheckpointRepository(root)
     current = _intent("artifact-a")
     repository._atomic_write(

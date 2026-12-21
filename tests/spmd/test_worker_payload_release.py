@@ -8,12 +8,12 @@ import numpy as np
 import pytest
 
 from fluxway.spmd_runtime.worker.mailbox.mailbox import WorkerMailbox
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionResult,
     ExecutionStatus,
 )
 from fluxway.spmd_runtime.worker.worker import SPMDWorker
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     PayloadRole,
     TensorEntryKind,
     TransportFrameBuilder,
@@ -26,7 +26,7 @@ async def test_completed_step_releases_frame_payload_without_manual_cleanup():
     payload_ref = weakref.ref(payload)
     builder = TransportFrameBuilder(
         step=0,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=0,
         sender_world_size=1,
     )

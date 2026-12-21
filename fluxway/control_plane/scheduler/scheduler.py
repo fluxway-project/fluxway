@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 from decimal import Decimal
@@ -8,14 +10,15 @@ import ray
 
 from fluxway.common.graph import CompiledGraph
 from fluxway.common.types import Graph
-from fluxway.control_plane.scheduler.pg_manager import PGManager
+from fluxway.control_plane.scheduler.placement_group_manager import (
+    PlacementGroupManager,
+)
 from fluxway.placement import (
     AllocationReport,
     ClusterNode,
     ClusterSnapshot,
     PlacementAttestationError,
     PlacementContractError,
-    PlacementPlanner,
     PlacementRuntimeConfig,
     ResolvedPlacementPlan,
     PlacementRecipe,
@@ -24,6 +27,7 @@ from fluxway.placement.inventory import PlacementInventory
 
 if TYPE_CHECKING:
     from fluxway.control_plane.spmd_manager import SPMDManager
+    from fluxway.placement.planner import PlacementPlanner
 
 logger = logging.getLogger(__name__)
 
@@ -42,17 +46,17 @@ def build_topology(graph: CompiledGraph) -> dict[str, list[str]]:
     return topology
 
 
-class Scheduler:
+class ClusterPlacementScheduler:
     def __init__(
         self,
-        spmd_manager: "SPMDManager | None" = None,
+        spmd_manager: SPMDManager | None = None,
         *,
         graph: Graph,
         placement_recipe: PlacementRecipe,
         placement_runtime: PlacementRuntimeConfig | None = None,
     ):
         self._spmd_manager = spmd_manager
-        self._pg_manager = PGManager()
+        self._placement_group_manager = PlacementGroupManager()
         self._nodes = dict(graph.nodes)
         self._placement_inventory = PlacementInventory.from_compiled_graph(
             graph.require_compiled_graph()
@@ -67,16 +71,16 @@ class Scheduler:
         self._cluster_snapshot: ClusterSnapshot | None = None
         self._allocation_report: AllocationReport | None = None
 
-    def set_spmd_manager(self, spmd_manager: "SPMDManager") -> None:
+    def set_spmd_manager(self, spmd_manager: SPMDManager) -> None:
         self._spmd_manager = spmd_manager
 
     @property
-    def spmd_manager(self) -> "SPMDManager | None":
+    def spmd_manager(self) -> SPMDManager | None:
         return self._spmd_manager
 
     @property
-    def pg_manager(self) -> PGManager:
-        return self._pg_manager
+    def placement_group_manager(self) -> PlacementGroupManager:
+        return self._placement_group_manager
 
     @property
     def resolved_plan(self) -> ResolvedPlacementPlan | None:
@@ -112,10 +116,10 @@ class Scheduler:
             self._record_failure(snapshot_error, snapshot, plan)
             raise snapshot_error
         try:
-            pg = await self._pg_manager.create_job_pg(
+            pg = await self._placement_group_manager.create_job_placement_group(
                 plan=plan,
                 snapshot=snapshot,
-                timeout_s=self._placement_runtime.pg_timeout_s,
+                timeout_s=self._placement_runtime.placement_group_timeout_s,
             )
         except Exception as error:
             self._record_failure(error, snapshot, plan)
@@ -126,7 +130,7 @@ class Scheduler:
             plan,
             snapshot,
             status="PG_READY",
-            pg_id=str(pg.id),
+            placement_group_id=str(pg.id),
         )
 
     def _capture_snapshot(self) -> ClusterSnapshot:
@@ -155,7 +159,7 @@ class Scheduler:
     def _placement_snapshot(self, snapshot: ClusterSnapshot) -> ClusterSnapshot:
         requested_resources = {
             resource
-            for resource, quantity in self._placement_runtime.driver_resources.items()
+            for resource, quantity in self._placement_runtime.coordinator_resources.items()
             if quantity > 0
         }
         requested_resources.update(self._placement_inventory.resource_names)
@@ -187,7 +191,7 @@ class Scheduler:
             self._spmd_manager.start_spmd(
                 spmd_id=spmd_id,
                 config=node.spmd_config,
-                worker_group=self._pg_manager.get_worker_group(spmd_id),
+                worker_group=self._placement_group_manager.get_worker_group(spmd_id),
                 checkpoint_id=None,
             )
             for spmd_id, node in self._nodes.items()
@@ -198,8 +202,8 @@ class Scheduler:
         except Exception as error:
             if self._cluster_snapshot is not None:
                 self._record_failure(error, self._cluster_snapshot, self._resolved_plan)
-            if self._pg_manager.has_job_pg:
-                self._pg_manager.release_job_pg()
+            if self._placement_group_manager.has_job_placement_group:
+                self._placement_group_manager.release_job_placement_group()
             raise
         report = self._allocation_report
         if report is None:
@@ -213,7 +217,7 @@ class Scheduler:
                 self._require_snapshot(),
                 status="READY",
                 attested_node_ids=attested_node_ids,
-                pg_id=report.pg_id,
+                placement_group_id=report.placement_group_id,
             )
         )
 
@@ -227,8 +231,8 @@ class Scheduler:
                 self._cluster_snapshot,
                 self._resolved_plan,
             )
-        if self._pg_manager.has_job_pg:
-            self._pg_manager.release_job_pg()
+        if self._placement_group_manager.has_job_placement_group:
+            self._placement_group_manager.release_job_placement_group()
 
     def _attest_resolved_plan(
         self, handles: list[Any]
@@ -259,9 +263,11 @@ class Scheduler:
         )
 
     def _planner(self) -> PlacementPlanner:
+        from fluxway.placement.planner import PlacementPlanner
+
         return PlacementPlanner(
             solve_timeout_s=self._placement_runtime.solve_timeout_s,
-            driver_resources=self._placement_runtime.driver_resources,
+            coordinator_resources=self._placement_runtime.coordinator_resources,
             max_objective_components=self._placement_runtime.max_objective_components,
             max_sorting_comparators=self._placement_runtime.max_sorting_comparators,
             max_lexicographic_solves=self._placement_runtime.max_lexicographic_solves,
@@ -318,7 +324,7 @@ class Scheduler:
         self._spmd_manager.establish_topology(dict(topology))
 
     def release_resources(self) -> None:
-        self._pg_manager.release_job_pg()
+        self._placement_group_manager.release_job_placement_group()
         self._resolved_plan = None
         self._cluster_snapshot = None
         self._allocation_report = None

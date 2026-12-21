@@ -56,7 +56,7 @@ class Metrics:
     SPMD_HEALTHY_WORKERS = MetricSpec(
         name="fluxway_spmd_healthy_workers",
         kind=MetricKind.GAUGE,
-        description="Number of healthy workers reported by an SPMD driver.",
+        description="Number of healthy workers reported by an SPMD coordinator.",
         tag_keys=("spmd_id",),
     )
     SPMD_TOTAL_WORKERS = MetricSpec(
@@ -119,7 +119,7 @@ class Metrics:
         tag_keys=("outcome",),
     )
 
-    # --- Driver / SPMD Coordination ---
+    # --- Coordinator / SPMD Coordination ---
     SPMD_RANK_STEP_SKEW = MetricSpec(
         name="fluxway_spmd_rank_step_skew",
         kind=MetricKind.GAUGE,
@@ -223,7 +223,7 @@ class Metrics:
     WORKER_MAILBOX_ACTIVE_BARRIERS = MetricSpec(
         name="fluxway_worker_mailbox_active_barriers",
         kind=MetricKind.GAUGE,
-        description="Active pending StepBarrier count in WorkerMailbox.",
+        description="Active pending OperatorInputBarrier count in WorkerMailbox.",
         tag_keys=("spmd_id", "rank"),
     )
     WORKER_COHERENCE_INFLIGHT_PUBS = MetricSpec(

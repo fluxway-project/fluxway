@@ -34,7 +34,7 @@ from fluxway.rpc.contracts import (
     WorkerTransportContext,
 )
 from fluxway.rpc.transports.axon import (
-    AxonDirectPlacementMemoryPolicy,
+    AxonDirectBufferMemoryPolicy,
     AxonServerEndpoint,
     AxonTransportConfig,
     decode_batch_from_axon_raw,
@@ -49,7 +49,7 @@ from fluxway.spmd_runtime.worker.assembly import (
     CompiledAssemblePlan,
     ContiguousSliceSink,
     IndexedScatterSink,
-    TargetPlacementCoordinator,
+    TargetBufferAssembler,
     assemble_tensor_sync,
     buffer_data_ptr,
     compile_assemble_plan,
@@ -63,7 +63,7 @@ from fluxway.transport.coherence import (
     entry_layout_state,
 )
 from fluxway.transport.communication import AsyncDataDistributor
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_STATE_FLAGS,
     PayloadRole,
     TensorEntryKind,
@@ -94,7 +94,7 @@ class _StubOpManager:
         self._target_layout = target_layout
         self._producers = producers
         logical_tensor = CompiledLogicalTensor(
-            logical_tuuid=2001,
+            logical_tensor_id=2001,
             producer=OperatorKey(source_spmd_id, "produce"),
             producer_port="out",
             producer_sharding=source_layout.spec,
@@ -104,7 +104,7 @@ class _StubOpManager:
             spec=TensorTransfer(OperatorPort("out"), OperatorPort("x")),
             transfer_code=transfer_code,
             dependency_code=1,
-            logical_tuuid=2001,
+            logical_tensor_id=2001,
             source_sharding=source_layout.spec,
             target_sharding=target_layout.spec,
         )
@@ -171,7 +171,7 @@ def _make_plan(op_mgr: _StubOpManager) -> CompiledAssemblePlan:
 def _build_tensor_envelope(
     *,
     step: int,
-    sender_spmd_code: int,
+    sender_spmd_index: int,
     sender_rank: int,
     sender_world_size: int,
     transfer_code: int,
@@ -183,7 +183,7 @@ def _build_tensor_envelope(
 ) -> TransportFrameEnvelope:
     builder = TransportFrameBuilder(
         step=step,
-        sender_spmd_code=sender_spmd_code,
+        sender_spmd_index=sender_spmd_index,
         sender_rank=sender_rank,
         sender_world_size=sender_world_size,
     )
@@ -194,7 +194,7 @@ def _build_tensor_envelope(
         tensor_kind=TensorEntryKind.TENSOR,
         expected_count=expected_count,
         coherence_epoch=step,
-        coherence_action=CoherenceAction.BUS_RD,
+        coherence_action=CoherenceAction.READ_REQUEST,
         global_shape=global_shape,
     )
     builder.add_payload(entry_idx, PayloadRole.VALUES, values, int(values.shape[0]))
@@ -228,7 +228,7 @@ def test_path_a_axon_rndv_zero_copy_direct_placement(backend_name: str) -> None:
     )
     plan = _make_plan(op_mgr)
     mailbox = WorkerMailbox()
-    coordinator = TargetPlacementCoordinator(
+    coordinator = TargetBufferAssembler(
         worker_rank=0,
         device_str="cpu",
         backend_name=backend_name,
@@ -248,7 +248,7 @@ def test_path_a_axon_rndv_zero_copy_direct_placement(backend_name: str) -> None:
         backend_name=backend_name,
         placement_provider=coordinator,
     )
-    policy = AxonDirectPlacementMemoryPolicy(worker_ctx)
+    policy = AxonDirectBufferMemoryPolicy(worker_ctx)
 
     s0 = np.arange(12, dtype=np.float32).reshape(3, 4)
     s1 = (np.arange(8, dtype=np.float32) + 100.0).reshape(2, 4)
@@ -257,7 +257,7 @@ def test_path_a_axon_rndv_zero_copy_direct_placement(backend_name: str) -> None:
         for rank, src_arr in ((0, s0), (1, s1)):
             env = _build_tensor_envelope(
                 step=0,
-                sender_spmd_code=1,
+                sender_spmd_index=1,
                 sender_rank=rank,
                 sender_world_size=4,
                 transfer_code=77,
@@ -268,7 +268,7 @@ def test_path_a_axon_rndv_zero_copy_direct_placement(backend_name: str) -> None:
             packed = pack_heterogeneous_batch(
                 (env,), expected_device_class=worker_ctx.payload_device_class
             )
-            raw_params = encode_batch_for_axon_raw((env,), packed, sender_spmd_code=1)
+            raw_params = encode_batch_for_axon_raw((env,), packed, sender_spmd_index=1)
             metas = [SimpleNamespace(shape=src_arr.shape, dtype=src_arr.dtype)]
             rdma_dst_bufs = policy(raw_params, metas)
             assert len(rdma_dst_bufs) == 1 and rdma_dst_bufs[0] is not None
@@ -337,7 +337,7 @@ def test_path_a_rdt_nixl_target_buffers_and_cuda_ipc_isolation(
     )
     plan = _make_plan(op_mgr)
     mailbox = WorkerMailbox()
-    coordinator = TargetPlacementCoordinator(
+    coordinator = TargetBufferAssembler(
         worker_rank=0,
         device_str="cpu",
         backend_name=backend_name,
@@ -362,12 +362,12 @@ def test_path_a_rdt_nixl_target_buffers_and_cuda_ipc_isolation(
     monkeypatch.setattr(ray_rdt_codec, "_set_rdt_target_for_ref", _mock_set_target)
 
     async def _run() -> None:
-        # NIXL (supports_target_buffers=True): 0-copy direct write with strong pinning
+        # NIXL (supports_direct_target_buffers=True): 0-copy direct write with strong pinning
         mailbox.declare_step("rdt_op", 0, {88: 2}, [])
         for rank, arr in ((0, s0), (1, s1)):
             raw_env = _build_tensor_envelope(
                 step=0,
-                sender_spmd_code=1,
+                sender_spmd_index=1,
                 sender_rank=rank,
                 sender_world_size=4,
                 transfer_code=88,
@@ -382,7 +382,7 @@ def test_path_a_rdt_nixl_target_buffers_and_cuda_ipc_isolation(
                 dtype_name="float32",
                 shape=arr.shape,
                 batch_size=1,
-                supports_target_buffers=True,
+                supports_direct_target_buffers=True,
             )
             rdt_env = TransportFrameEnvelope(
                 header=raw_env.header, payload_segments=(rdt_slice,)
@@ -431,13 +431,13 @@ def test_path_a_rdt_nixl_target_buffers_and_cuda_ipc_isolation(
             np.concatenate([s0, s1], axis=0),
         )
 
-        # CUDA_IPC (supports_target_buffers=False): must NOT call set_target_for_ref
+        # CUDA_IPC (supports_direct_target_buffers=False): must NOT call set_target_for_ref
         set_target_calls.clear()
         mailbox.declare_step("rdt_op", 1, {88: 2}, [])
         for rank, arr in ((0, s0), (1, s1)):
             raw_env = _build_tensor_envelope(
                 step=1,
-                sender_spmd_code=1,
+                sender_spmd_index=1,
                 sender_rank=rank,
                 sender_world_size=4,
                 transfer_code=88,
@@ -452,7 +452,7 @@ def test_path_a_rdt_nixl_target_buffers_and_cuda_ipc_isolation(
                 dtype_name="float32",
                 shape=arr.shape,
                 batch_size=1,
-                supports_target_buffers=False,
+                supports_direct_target_buffers=False,
             )
             ipc_env = TransportFrameEnvelope(
                 header=raw_env.header, payload_segments=(ipc_slice,)
@@ -517,7 +517,7 @@ def test_plasma_native_await_immediate_gc_and_single_sender_zero_copy(
         src_arr.setflags(write=False)
         env = _build_tensor_envelope(
             step=0,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=0,
             sender_world_size=4,
             transfer_code=99,
@@ -548,7 +548,7 @@ def test_plasma_native_await_immediate_gc_and_single_sender_zero_copy(
         )
         plan = _make_plan(op_mgr)
         mailbox = WorkerMailbox()
-        coordinator = TargetPlacementCoordinator(
+        coordinator = TargetBufferAssembler(
             worker_rank=0,
             device_str="cpu",
             backend_name=backend_name,
@@ -568,7 +568,7 @@ def test_plasma_native_await_immediate_gc_and_single_sender_zero_copy(
         wref0 = weakref.ref(buf0)
         f0 = _build_tensor_envelope(
             step=0,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=0,
             sender_world_size=4,
             transfer_code=99,
@@ -594,7 +594,7 @@ def test_plasma_native_await_immediate_gc_and_single_sender_zero_copy(
         )
         plan_1 = _make_plan(op_mgr_1)
         mb1 = WorkerMailbox()
-        coord1 = TargetPlacementCoordinator(
+        coord1 = TargetBufferAssembler(
             worker_rank=0,
             device_str="cpu",
             backend_name=backend_name,
@@ -607,7 +607,7 @@ def test_plasma_native_await_immediate_gc_and_single_sender_zero_copy(
         mb1.declare_step("single_op", 0, {101: 1}, [])
         single_env = _build_tensor_envelope(
             step=0,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=0,
             sender_world_size=2,
             transfer_code=101,
@@ -642,7 +642,7 @@ def test_path_b_dynamic_to_static_streaming_scatter_and_sparse_unique(
     )
     plan = _make_plan(op_mgr)
     mailbox = WorkerMailbox()
-    coordinator = TargetPlacementCoordinator(
+    coordinator = TargetBufferAssembler(
         worker_rank=0,
         device_str="cpu",
         backend_name=backend_name,
@@ -666,7 +666,7 @@ def test_path_b_dynamic_to_static_streaming_scatter_and_sparse_unique(
         wref0 = weakref.ref(v0)
         f0 = _build_tensor_envelope(
             step=0,
-            sender_spmd_code=2,
+            sender_spmd_index=2,
             sender_rank=0,
             sender_world_size=2,
             transfer_code=200,
@@ -686,7 +686,7 @@ def test_path_b_dynamic_to_static_streaming_scatter_and_sparse_unique(
         i1 = np.array([5, 30], dtype=np.int32)
         f1 = _build_tensor_envelope(
             step=0,
-            sender_spmd_code=2,
+            sender_spmd_index=2,
             sender_rank=1,
             sender_world_size=2,
             transfer_code=200,
@@ -730,7 +730,7 @@ def test_path_b_dynamic_to_static_streaming_scatter_and_sparse_unique(
         mailbox.declare_step("dense_consumer", 1, {200: 2}, [])
         fd0 = _build_tensor_envelope(
             step=1,
-            sender_spmd_code=2,
+            sender_spmd_index=2,
             sender_rank=0,
             sender_world_size=2,
             transfer_code=200,
@@ -741,7 +741,7 @@ def test_path_b_dynamic_to_static_streaming_scatter_and_sparse_unique(
         )
         fd1 = _build_tensor_envelope(
             step=1,
-            sender_spmd_code=2,
+            sender_spmd_index=2,
             sender_rank=1,
             sender_world_size=2,
             transfer_code=200,
@@ -896,7 +896,7 @@ def test_explicit_routing_flag_mixed_demotion_and_conflict_reclamation(
             local_data=tt, source=layout2, target=layout2, transfer_codes=55
         )
         frames = dist.build_transport_frame_args(
-            step=0, sender_spmd_code=1, sender_rank=0, sender_world_size=2
+            step=0, sender_spmd_index=1, sender_rank=0, sender_world_size=2
         )
         assert frames
         for _dst_rank, header, _payloads in frames:
@@ -917,7 +917,7 @@ def test_explicit_routing_flag_mixed_demotion_and_conflict_reclamation(
         )
         plan = _make_plan(op_mgr)
         mailbox = WorkerMailbox()
-        coordinator = TargetPlacementCoordinator(
+        coordinator = TargetBufferAssembler(
             worker_rank=0,
             device_str="cpu",
             backend_name="hybrid",
@@ -933,7 +933,7 @@ def test_explicit_routing_flag_mixed_demotion_and_conflict_reclamation(
         s1_unequal = np.array([[99, 98, 97, 96]], dtype=np.float32)
         f0 = _build_tensor_envelope(
             step=0,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=0,
             sender_world_size=4,
             transfer_code=56,
@@ -943,7 +943,7 @@ def test_explicit_routing_flag_mixed_demotion_and_conflict_reclamation(
         )
         f1 = _build_tensor_envelope(
             step=0,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=1,
             sender_world_size=4,
             transfer_code=56,
@@ -982,7 +982,7 @@ def test_explicit_routing_flag_mixed_demotion_and_conflict_reclamation(
         mailbox.declare_step("mixed_op", 1, {56: 2}, [])
         fc0 = _build_tensor_envelope(
             step=1,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=0,
             sender_world_size=4,
             transfer_code=56,
@@ -992,7 +992,7 @@ def test_explicit_routing_flag_mixed_demotion_and_conflict_reclamation(
         )
         fc1 = _build_tensor_envelope(
             step=1,
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             sender_rank=1,
             sender_world_size=4,
             transfer_code=56,
@@ -1029,7 +1029,7 @@ def test_axon_server_endpoint_auto_wires_direct_placement_memory_policy(
         producers=[0, 1],
     )
     plan = _make_plan(op_mgr)
-    coordinator = TargetPlacementCoordinator(
+    coordinator = TargetBufferAssembler(
         worker_rank=0,
         device_str="cpu",
         backend_name="hybrid",
@@ -1062,7 +1062,7 @@ def test_axon_server_endpoint_auto_wires_direct_placement_memory_policy(
             _callable, registered_policy, _from_dlpack = endpoint.runtime.functions[
                 next(iter(endpoint.runtime.functions))
             ]
-            assert isinstance(registered_policy, AxonDirectPlacementMemoryPolicy)
+            assert isinstance(registered_policy, AxonDirectBufferMemoryPolicy)
         finally:
             await endpoint.stop()
 
@@ -1084,7 +1084,7 @@ def test_dense_scatter_rejects_incompatible_shards_before_writing(
     sink = IndexedScatterSink(
         op_name="consume",
         transfer_code=1,
-        logical_tuuid=1,
+        logical_tensor_id=1,
         step=0,
         consumer_rank=0,
         target_layout=ShardingSpec.chunk(P("dp")).bind(DeviceMesh(("dp",), (1,), [0])),
@@ -1131,7 +1131,7 @@ def test_static_sink_rejects_duplicate_sender_and_prevents_zombie_on_failed_rese
     )
     plan = _make_plan(op_mgr)
     mailbox = WorkerMailbox()
-    coordinator = TargetPlacementCoordinator(
+    coordinator = TargetBufferAssembler(
         worker_rank=0,
         device_str="cpu",
         backend_name="hybrid",
@@ -1144,7 +1144,7 @@ def test_static_sink_rejects_duplicate_sender_and_prevents_zombie_on_failed_rese
     # Bad shape fails reserve_slice and must NOT leave a zombie sink behind.
     bad_env = _build_tensor_envelope(
         step=0,
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         sender_rank=0,
         sender_world_size=4,
         transfer_code=88,
@@ -1158,7 +1158,7 @@ def test_static_sink_rejects_duplicate_sender_and_prevents_zombie_on_failed_rese
     sink = ContiguousSliceSink(
         op_name="dup_op",
         transfer_code=88,
-        logical_tuuid=2001,
+        logical_tensor_id=2001,
         step=0,
         consumer_rank=0,
         source_layout=src_layout,
@@ -1204,7 +1204,7 @@ def test_mailbox_snapshot_reports_sink_absorbed_counts_and_large_offload() -> No
     )
     plan = _make_plan(op_mgr)
     mailbox = WorkerMailbox()
-    coordinator = TargetPlacementCoordinator(
+    coordinator = TargetBufferAssembler(
         worker_rank=0,
         device_str="cpu",
         backend_name="hybrid",
@@ -1224,7 +1224,7 @@ def test_mailbox_snapshot_reports_sink_absorbed_counts_and_large_offload() -> No
         for rank, arr in ((0, s0), (1, s1)):
             env = _build_tensor_envelope(
                 step=0,
-                sender_spmd_code=1,
+                sender_spmd_index=1,
                 sender_rank=rank,
                 sender_world_size=4,
                 transfer_code=99,

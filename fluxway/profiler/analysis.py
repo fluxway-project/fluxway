@@ -437,8 +437,8 @@ def _track_info_from_path(
                 leaf = "/".join(parts[2:])
         elif parts[0] == "SPMDs" and len(parts) >= 2:
             spmd_id = parts[1]
-            if len(parts) >= 3 and parts[2] == "driver":
-                role = "driver"
+            if len(parts) >= 3 and parts[2] == "coordinator":
+                role = "coordinator"
                 if len(parts) >= 4:
                     leaf = "/".join(parts[3:])
             elif len(parts) >= 3 and parts[2].startswith("rank:"):

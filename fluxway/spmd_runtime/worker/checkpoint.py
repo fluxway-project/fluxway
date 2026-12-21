@@ -8,7 +8,7 @@ from typing import Any, TypeVar
 
 from fluxway.common.types.checkpoint import (
     CheckpointComponentPublication,
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CheckpointBusyError,
     RestoreOptionsByComponent,
@@ -22,7 +22,7 @@ from fluxway.common.types.checkpoint import (
     WorkerSaveResult,
     TopologySnapshot,
 )
-from fluxway.control_plane.checkpointer.component import (
+from fluxway.common.types.checkpoint_component import (
     CheckpointComponentRegistration,
     CheckpointComponentRegistry,
 )
@@ -100,14 +100,14 @@ class WorkerCheckpointCoordinator:
         self._attempt_id = attempt_id
         self._permit = permit
         self._cut = cut
-        self._state = CheckpointSaveState.FINALIZING
+        self._state = CheckpointSaveState.QUIESCING
 
         async def operation() -> None:
             for component in self._registry:
                 finalizer = component.finalize
                 if finalizer is None:
                     continue
-                await finalizer.finalize_save(
+                await finalizer.quiesce_for_save(
                     self._session(component.descriptor.component_id)
                 )
             for component in self._registry:
@@ -315,7 +315,7 @@ class WorkerCheckpointCoordinator:
         if self._opened:
             return
         await self._registry.open_all(
-            CheckpointRuntime(
+            CheckpointRuntimeContext(
                 role=CheckpointRuntimeRole.WORKER,
                 repository_root=self._repository_root,
                 spmd_id=self._spmd_id,

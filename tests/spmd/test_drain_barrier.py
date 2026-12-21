@@ -28,7 +28,7 @@ from fluxway.common.types import (
     DrainPhase,
     reduce_drain_boundary,
 )
-from fluxway.spmd_runtime.driver.synchronizer import (
+from fluxway.spmd_runtime.coordinator.synchronizer import (
     MaxRankStepSkewSyncPolicy,
     SPMDSynchronizer,
 )

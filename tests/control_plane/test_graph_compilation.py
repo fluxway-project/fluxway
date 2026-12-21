@@ -43,7 +43,7 @@ def _condition(result: Any) -> bool:
 
 
 def _build_graph():
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("source", _PlanSPMD)
     builder.add_node("target", _PlanSPMD)
     builder.add_func_edge(
@@ -65,7 +65,7 @@ def test_builder_compiles_one_ray_native_compiled_graph():
     assert plan.name == "compiled-graph"
     assert graph.dependency_specs[0] is dependency.spec
     assert dependency.spec.condition is _condition
-    assert dependency.transfers[0].logical_tuuid == 1
+    assert dependency.transfers[0].logical_tensor_id == 1
     assert graph.nodes["source"].spmd_config.graph_view is plan.spmd("source")
     assert graph.nodes["target"].spmd_config.graph_view is plan.spmd("target")
     assert (
@@ -92,7 +92,7 @@ def test_built_graph_retentions_plan_identity_after_ray_serialization():
 
 
 def test_rebuilding_builder_retentions_existing_compiled_graph_isolated():
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("source", _PlanSPMD)
     builder.add_node("target", _PlanSPMD)
     builder.add_func_edge(
@@ -122,7 +122,7 @@ def test_rebuilding_builder_retentions_existing_compiled_graph_isolated():
 
 
 def test_builder_preserves_dependency_attributes_in_compiled_graph():
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("source", _PlanSPMD)
     builder.add_node("target", _PlanSPMD)
     forward_key = ("source", "produce", "target", "consume")
@@ -163,7 +163,7 @@ def test_builder_preserves_dependency_attributes_in_compiled_graph():
 
 
 def test_builder_merges_repeated_bindings_into_one_dependency():
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     builder.add_node("source", _PlanSPMD)
     builder.add_node("target", _PlanSPMD)
     builder.add_func_edge(
@@ -193,7 +193,7 @@ def test_builder_merges_repeated_bindings_into_one_dependency():
 
 
 def test_builder_distinguishes_inferred_and_zero_transfer_dependencies():
-    inferred = fw.Builder()
+    inferred = fw.GraphBuilder()
     inferred.add_node("source", _PlanSPMD)
     inferred.add_node("target", _PlanSPMD)
     inferred.add_func_edge(
@@ -204,7 +204,7 @@ def test_builder_distinguishes_inferred_and_zero_transfer_dependencies():
         tensor_map=None,
     )
 
-    ordering = fw.Builder()
+    ordering = fw.GraphBuilder()
     ordering.add_node("source", _PlanSPMD)
     ordering.add_node("target", _PlanSPMD)
     ordering.add_func_edge(

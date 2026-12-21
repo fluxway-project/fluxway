@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from fluxway.common.types.checkpoint import (
-    CheckpointRuntime,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CheckpointCommitPermit,
     SaveSession,
@@ -70,7 +70,9 @@ async def test_safetensors_component_uses_transaction_context(tmp_path):
     )
     component = SafeTensorsCheckpointComponent("state", save, restore)
     await component.open(
-        CheckpointRuntime(CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0)
+        CheckpointRuntimeContext(
+            CheckpointRuntimeRole.WORKER, str(tmp_path), "train", 0
+        )
     )
     await component.prepare_save(save_session)
     prepared = await component.save(save_session)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from fluxway.common.runtime.io_lane import IOLane
+from fluxway.common.runtime.async_io_loop import AsyncIOThreadLoop
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
 
 
@@ -10,11 +10,11 @@ from fluxway.control_plane.checkpointer.repository import CheckpointRepository
 class CheckpointRepositorySession:
     repository: CheckpointRepository
     generation: int
-    lane: IOLane
+    lane: AsyncIOThreadLoop
 
     @classmethod
     async def open(cls, directory: str) -> CheckpointRepositorySession:
-        lane = IOLane("checkpoint-repository", capacity=1)
+        lane = AsyncIOThreadLoop("checkpoint-repository", capacity=1)
         try:
             repository, generation = await lane.call(cls._open_repository, directory)
             return cls(repository, generation, lane)

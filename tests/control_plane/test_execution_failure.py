@@ -6,44 +6,46 @@ import pytest
 from ray import cloudpickle
 
 from fluxway.common.types import (
-    DriverHeartbeat,
-    DriverState,
-    DriverStatus,
+    CoordinatorHeartbeat,
+    CoordinatorState,
+    CoordinatorStatus,
     ExecutionFailure,
     HeartbeatConfig,
 )
 from fluxway.control_plane import ExecutionFailedError
-from fluxway.control_plane.heartbeat import HeartbeatManager
+from fluxway.control_plane.heartbeat import CoordinatorHeartbeatMonitor
 
 
-def _driver_failure() -> ExecutionFailure:
+def _coordinator_failure() -> ExecutionFailure:
     return ExecutionFailure(
         spmd_id="dense",
         rank=None,
         op_name=None,
         step=None,
-        phase="DRIVER",
+        phase="COORDINATOR",
         exception_type="RuntimeError",
-        message="driver failed",
+        message="coordinator failed",
         traceback=None,
     )
 
 
 @pytest.mark.asyncio
-async def test_heartbeat_manager_forwards_driver_failure() -> None:
+async def test_heartbeat_manager_forwards_coordinator_failure() -> None:
     received: list[tuple[str, ExecutionFailure]] = []
-    manager = HeartbeatManager(
-        on_driver_error=lambda spmd_id, failure: received.append((spmd_id, failure))
+    manager = CoordinatorHeartbeatMonitor(
+        on_coordinator_error=lambda spmd_id, failure: received.append(
+            (spmd_id, failure)
+        )
     )
     manager.register_spmd("dense")
-    failure = _driver_failure()
+    failure = _coordinator_failure()
 
     await manager.receive_heartbeat(
-        DriverHeartbeat(
+        CoordinatorHeartbeat(
             spmd_id="dense",
             timestamp=time.time(),
-            status=DriverStatus.ERROR,
-            state=DriverState.ERROR,
+            status=CoordinatorStatus.ERROR,
+            state=CoordinatorState.ERROR,
             failure=failure,
         )
     )
@@ -57,30 +59,30 @@ async def test_heartbeat_manager_propagates_error_callback_failure() -> None:
     async def reject_failure(spmd_id: str, failure: ExecutionFailure) -> None:
         raise RuntimeError(f"{spmd_id}: {failure.message}")
 
-    manager = HeartbeatManager(on_driver_error=reject_failure)
+    manager = CoordinatorHeartbeatMonitor(on_coordinator_error=reject_failure)
     manager.register_spmd("dense")
 
-    with pytest.raises(RuntimeError, match="dense: driver failed"):
+    with pytest.raises(RuntimeError, match="dense: coordinator failed"):
         await manager.receive_heartbeat(
-            DriverHeartbeat(
+            CoordinatorHeartbeat(
                 spmd_id="dense",
                 timestamp=time.time(),
-                status=DriverStatus.ERROR,
-                state=DriverState.ERROR,
-                failure=_driver_failure(),
+                status=CoordinatorStatus.ERROR,
+                state=CoordinatorState.ERROR,
+                failure=_coordinator_failure(),
             )
         )
 
 
 @pytest.mark.asyncio
 async def test_heartbeat_manager_rejects_missing_error_failure_invariant() -> None:
-    manager = HeartbeatManager()
+    manager = CoordinatorHeartbeatMonitor()
     manager.register_spmd("dense")
-    heartbeat = DriverHeartbeat.model_construct(
+    heartbeat = CoordinatorHeartbeat.model_construct(
         spmd_id="dense",
         timestamp=time.time(),
-        status=DriverStatus.ERROR,
-        state=DriverState.ERROR,
+        status=CoordinatorStatus.ERROR,
+        state=CoordinatorState.ERROR,
         failure=None,
         num_workers=0,
         healthy_num_workers=0,
@@ -101,13 +103,13 @@ async def test_heartbeat_timeout_reports_structured_failure() -> None:
         received.append((spmd_id, failure))
         received_event.set()
 
-    manager = HeartbeatManager(
+    manager = CoordinatorHeartbeatMonitor(
         config=HeartbeatConfig(
-            heartbeat_interval=0.001,
-            heartbeat_timeout=0.001,
+            heartbeat_interval_s=0.001,
+            heartbeat_timeout_s=0.001,
             max_missed_heartbeats=1,
         ),
-        on_driver_error=receive_failure,
+        on_coordinator_error=receive_failure,
     )
     manager.register_spmd("dense")
 
@@ -124,17 +126,17 @@ async def test_heartbeat_timeout_reports_structured_failure() -> None:
     assert failure.rank is None
     assert failure.op_name is None
     assert failure.step is None
-    assert failure.phase == "DRIVER_HEARTBEAT"
-    assert failure.exception_type == "DriverHeartbeatTimeout"
+    assert failure.phase == "COORDINATOR_HEARTBEAT"
+    assert failure.exception_type == "CoordinatorHeartbeatTimeout"
     assert failure.message == "Heartbeat timeout (missed 1)"
     assert failure.traceback is None
 
 
 def test_execution_failed_error_is_public_and_carries_failures() -> None:
-    failure = _driver_failure()
+    failure = _coordinator_failure()
     error = ExecutionFailedError({"dense": failure})
 
     assert error.failures == {"dense": failure}
-    assert "dense phase=DRIVER RuntimeError: driver failed" in str(error)
+    assert "dense phase=COORDINATOR RuntimeError: coordinator failed" in str(error)
     assert pickle.loads(pickle.dumps(error)).failures == {"dense": failure}
     assert cloudpickle.loads(cloudpickle.dumps(error)).failures == {"dense": failure}

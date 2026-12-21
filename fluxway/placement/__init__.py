@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 from .mathematics import (
     AFFINITY_FIRST,
     AllocatedQuantaExpr,
@@ -63,8 +67,19 @@ from .models import (
     ResolvedPlacementPlan,
     WorkerAssignment,
 )
-from .planner import PlacementPlanner
 from .worker_group import SPMDWorkerGroup
+
+if TYPE_CHECKING:
+    from .planner import PlacementPlanner
+
+
+def __getattr__(name: str) -> Any:
+    if name == "PlacementPlanner":
+        from .planner import PlacementPlanner
+
+        return PlacementPlanner
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "AFFINITY_FIRST",

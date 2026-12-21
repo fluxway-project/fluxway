@@ -11,7 +11,7 @@ from fluxway.common.graph.schedule_semantics import compile_phase_schedule
 from fluxway.common.types import DrainBoundary
 from fluxway import OperatorSpec
 from fluxway.profiler import ProfilerConfig, ProfilerRuntimeFactory
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionResult,
     ExecutionStatus,
 )
@@ -121,7 +121,7 @@ def _make_pipeline_stub_with_profiler(
         _drain_cond=asyncio.Condition(),
         _mailbox=MagicMock(),
         _failure=None,
-        _driver_handle=None,
+        _coordinator_handle=None,
         _profiler_runtime=profiler_runtime,
         _clear_direct_local_step=MagicMock(),
         config=types.SimpleNamespace(max_steps=None, operator_specs={"op": meta}),

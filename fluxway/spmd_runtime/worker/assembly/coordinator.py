@@ -15,7 +15,7 @@ from fluxway.spmd_runtime.worker.assembly.buffer_domain import normalize_device_
 from fluxway.spmd_runtime.worker.assembly.sinks import (
     ContiguousSliceSink,
     IndexedScatterSink,
-    PlacementSink,
+    TargetBufferSink,
     is_non_canonical_or_ragged,
 )
 from fluxway.transport.coherence import (
@@ -24,7 +24,7 @@ from fluxway.transport.coherence import (
     entry_layout_state,
     entry_tensor_kind,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_GLOBAL_SHAPE_BEGIN,
     ENTRY_GLOBAL_SHAPE_COUNT,
     ENTRY_PAYLOAD_BEGIN,
@@ -56,11 +56,11 @@ if TYPE_CHECKING:
 class _CompiledTransferPlacementSpec:
     op_name: str
     transfer_code: int
-    logical_tuuid: int
+    logical_tensor_id: int
     source_spmd_id: str
     source_layout: PhysicalLayout
     target_layout: PhysicalLayout
-    sink_cls: type[PlacementSink] | None
+    sink_cls: type[TargetBufferSink] | None
     source_logical_rank_fn: Callable[[int], int] | None = None
 
 
@@ -69,7 +69,7 @@ class FrameIngestOutcome:
     handled: bool
     absorbed_rows: int = 0
     fallback_shards: tuple[tuple[tuple[str, int], TransportShardView], ...] = ()
-    sink: PlacementSink | None = None
+    sink: TargetBufferSink | None = None
 
 
 class MailboxPlacementHook(Protocol):
@@ -104,10 +104,10 @@ class MailboxPlacementHook(Protocol):
 
     def peek_sink(
         self, op_name: str, transfer_code: int, step: int
-    ) -> PlacementSink | None: ...
+    ) -> TargetBufferSink | None: ...
 
     def discard_sink_if_matches(
-        self, op_name: str, transfer_code: int, step: int, sink: PlacementSink
+        self, op_name: str, transfer_code: int, step: int, sink: TargetBufferSink
     ) -> None: ...
 
     def rollback_uncommitted_sender(
@@ -115,7 +115,7 @@ class MailboxPlacementHook(Protocol):
         op_name: str,
         transfer_code: int,
         step: int,
-        sink: PlacementSink,
+        sink: TargetBufferSink,
         *,
         sender_id: str,
         sender_rank: int,
@@ -126,8 +126,8 @@ class MailboxPlacementHook(Protocol):
     def clear_all(self) -> None: ...
 
 
-class TargetPlacementCoordinator:
-    """Worker-scoped direct-placement coordinator implementing ``TargetPlacementProvider``."""
+class TargetBufferAssembler:
+    """Worker-scoped direct-placement coordinator implementing ``TargetBufferReservationProvider``."""
 
     __slots__ = (
         "_lock",
@@ -171,7 +171,7 @@ class TargetPlacementCoordinator:
         self._compile_plan_fn = compile_plan_fn
         self._is_periodic_op_fn = is_periodic_op_fn
         self._spec_cache: dict[int, _CompiledTransferPlacementSpec] = {}
-        self._sinks: dict[tuple[str, int, int], PlacementSink] = {}
+        self._sinks: dict[tuple[str, int, int], TargetBufferSink] = {}
         self._fallback_keys: set[tuple[str, int, int]] = set()
         self._monitor_accumulator = monitor_accumulator
 
@@ -206,7 +206,7 @@ class TargetPlacementCoordinator:
             else None
         )
 
-        sink_cls: type[PlacementSink] | None
+        sink_cls: type[TargetBufferSink] | None
         if plan.dynamic_to_static:
             sink_cls = IndexedScatterSink
         elif (
@@ -223,7 +223,7 @@ class TargetPlacementCoordinator:
         spec = _CompiledTransferPlacementSpec(
             op_name=op_name,
             transfer_code=transfer_code,
-            logical_tuuid=plan.transfer.logical_tuuid,
+            logical_tensor_id=plan.transfer.logical_tensor_id,
             source_spmd_id=plan.source_spmd_id,
             source_layout=source_layout,
             target_layout=target_layout,
@@ -301,8 +301,8 @@ class TargetPlacementCoordinator:
         ):
             return {}
 
-        sender_spmd_code = int(header.frame_i32[FRAME_SENDER_SPMD_CODE])
-        sender_id = self._resolve_spmd_id(sender_spmd_code)
+        sender_spmd_index = int(header.frame_i32[FRAME_SENDER_SPMD_CODE])
+        sender_id = self._resolve_spmd_id(sender_spmd_index)
         if sender_id is None:
             return {}
 
@@ -490,18 +490,18 @@ class TargetPlacementCoordinator:
 
     def peek_sink(
         self, op_name: str, transfer_code: int, step: int
-    ) -> PlacementSink | None:
+    ) -> TargetBufferSink | None:
         with self._lock:
             return self._sinks.get((op_name, transfer_code, step))
 
     def take_sink(
         self, op_name: str, transfer_code: int, step: int
-    ) -> PlacementSink | None:
+    ) -> TargetBufferSink | None:
         with self._lock:
             return self._sinks.pop((op_name, transfer_code, step), None)
 
     def discard_sink_if_matches(
-        self, op_name: str, transfer_code: int, step: int, sink: PlacementSink
+        self, op_name: str, transfer_code: int, step: int, sink: TargetBufferSink
     ) -> None:
         sink_key = (op_name, transfer_code, step)
         release = False
@@ -517,7 +517,7 @@ class TargetPlacementCoordinator:
         op_name: str,
         transfer_code: int,
         step: int,
-        sink: PlacementSink,
+        sink: TargetBufferSink,
         *,
         sender_id: str,
         sender_rank: int,
@@ -559,5 +559,5 @@ class TargetPlacementCoordinator:
 __all__ = [
     "FrameIngestOutcome",
     "MailboxPlacementHook",
-    "TargetPlacementCoordinator",
+    "TargetBufferAssembler",
 ]

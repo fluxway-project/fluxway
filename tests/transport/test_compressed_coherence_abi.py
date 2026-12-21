@@ -7,7 +7,7 @@ from fluxway.transport.coherence import (
     entry_layout_state,
     entry_tensor_kind,
 )
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_AUX,
     ENTRY_STATE_FLAGS,
     ENTRY_WIDTH,
@@ -25,7 +25,7 @@ def test_compressed_entry_width_is_nine_i32_values() -> None:
 def test_coherence_frame_uses_flat_entry_without_payload() -> None:
     header = build_coherence_frame(
         step=12,
-        sender_spmd_code=3,
+        sender_spmd_index=3,
         sender_rank=1,
         sender_world_size=4,
         epoch=12,

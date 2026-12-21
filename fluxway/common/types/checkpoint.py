@@ -160,7 +160,7 @@ class CheckpointComponentCapability(StrEnum):
 
 
 class CheckpointSaveState(StrEnum):
-    FINALIZING = "finalizing"
+    QUIESCING = "quiescing"
     PREPARED = "prepared"
     SAVING = "saving"
     SAVED = "saved"
@@ -296,7 +296,7 @@ class CheckpointObjectKey:
 
 
 @dataclass(frozen=True, slots=True)
-class CheckpointObjectRef:
+class CheckpointArtifactRef:
     component_id: str
     checkpoint_object_id: str
     version_id: str | bytes
@@ -466,8 +466,8 @@ class SaveSession:
         *,
         partition_key: str | None = None,
         cleanup_group: str | None = None,
-    ) -> CheckpointObjectRef:
-        return CheckpointObjectRef(
+    ) -> CheckpointArtifactRef:
+        return CheckpointArtifactRef(
             component_id=self.component_id,
             checkpoint_object_id=checkpoint_object_id,
             version_id=version_id,
@@ -477,7 +477,7 @@ class SaveSession:
         )
 
     def component_checkpoint(
-        self, objects: tuple[CheckpointObjectRef, ...]
+        self, objects: tuple[CheckpointArtifactRef, ...]
     ) -> CheckpointComponentPublication:
         return CheckpointComponentPublication(
             component_id=self.component_id,
@@ -540,7 +540,7 @@ class RestoreSession:
 
 
 @dataclass(frozen=True, slots=True)
-class CheckpointRuntime:
+class CheckpointRuntimeContext:
     role: CheckpointRuntimeRole
     repository_root: str
     spmd_id: str
@@ -556,7 +556,7 @@ class CheckpointRuntime:
 @dataclass(frozen=True, slots=True)
 class CheckpointObjectRecord:
     payload: bytes = b""
-    checkpoint_objects: tuple[CheckpointObjectRef, ...] = ()
+    checkpoint_objects: tuple[CheckpointArtifactRef, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.payload, bytes):
@@ -625,11 +625,11 @@ class CheckpointComponentPublication:
 
 
 @dataclass(frozen=True, slots=True)
-class SpmdCheckpoint:
+class SPMDCheckpoint:
     source_topology: TopologySnapshot
     runtime_state: Mapping[str, Any]
     components: Mapping[str, CheckpointComponentPublication]
-    driver_components: Mapping[str, Any] = field(default_factory=dict)
+    coordinator_components: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if any(
@@ -637,8 +637,8 @@ class SpmdCheckpoint:
             for component_id, publication in self.components.items()
         ):
             raise ValueError("component publication does not match its mapping key")
-        if not isinstance(self.driver_components, Mapping):
-            raise TypeError("driver_components must be a mapping")
+        if not isinstance(self.coordinator_components, Mapping):
+            raise TypeError("coordinator_components must be a mapping")
 
 
 @dataclass(frozen=True, slots=True)
@@ -681,7 +681,7 @@ class CheckpointManifest:
     checkpoint_sequence: int
     references: tuple[CheckpointReference, ...]
     framework_state: Mapping[str, Any]
-    spmds: Mapping[str, SpmdCheckpoint]
+    spmds: Mapping[str, SPMDCheckpoint]
 
     def __post_init__(self) -> None:
         if not self.checkpoint_id:
@@ -698,7 +698,7 @@ class CheckpointManifest:
 class CheckpointAssembly:
     cut: CheckpointCut
     framework_state: Mapping[str, Any]
-    spmds: Mapping[str, SpmdCheckpoint]
+    spmds: Mapping[str, SPMDCheckpoint]
 
 
 @dataclass(frozen=True, slots=True)
@@ -767,7 +767,7 @@ class SaveCheckpointRequest:
 @dataclass(frozen=True, slots=True)
 class CheckpointHold:
     lease_id: str
-    checkpoint_object: CheckpointObjectRef
+    checkpoint_object: CheckpointArtifactRef
     lease_holder_id: str
     expires_at: float
     generation: int
@@ -782,7 +782,7 @@ class CheckpointHold:
 class CleanupReservationRequest:
     permit: CheckpointCommitPermit
     checkpoint_object_id: str
-    ordered_candidates: tuple[CheckpointObjectRef, ...]
+    ordered_candidates: tuple[CheckpointArtifactRef, ...]
     required_count: int
     protected_versions: frozenset[str | bytes] = frozenset()
 
@@ -797,7 +797,7 @@ class CleanupReservationRequest:
 class CleanupReservation:
     attempt_id: str
     checkpoint_object_id: str
-    claimed: tuple[CheckpointObjectRef, ...]
+    claimed: tuple[CheckpointArtifactRef, ...]
     generation: int
     owner_handle: bytes = b""
 

@@ -1,4 +1,4 @@
-"""Driver-owned delivery of compact ingestion layout descriptors."""
+"""Coordinator-owned delivery of compact ingestion layout descriptors."""
 
 from __future__ import annotations
 
@@ -7,20 +7,22 @@ import inspect
 from collections.abc import Mapping
 from typing import Any
 
-from fluxway.common.ingestion.driver_control import IngestionLayoutActivationRequest
+from fluxway.common.ingestion.coordinator_control import (
+    IngestionLayoutActivationRequest,
+)
 from fluxway.common.ingestion.protocol import (
     IngestionLayoutActivation,
     SourceLayoutActivation,
 )
 from fluxway.common.ingestion.receiver import ingestion_worker_id
-from fluxway.common.types import CheckpointCut, DriverState
-from fluxway.control_plane.components import DriverComponentContext
+from fluxway.common.types import CheckpointCut, CoordinatorState
+from fluxway.common.runtime.components import CoordinatorComponentContext
 
 
 class IngestionLayoutActivationComponent:
-    def __init__(self, context: DriverComponentContext) -> None:
-        if not isinstance(context, DriverComponentContext):
-            raise TypeError("ingestion activation requires DriverComponentContext")
+    def __init__(self, context: CoordinatorComponentContext) -> None:
+        if not isinstance(context, CoordinatorComponentContext):
+            raise TypeError("ingestion activation requires CoordinatorComponentContext")
         if context.operator_spec.is_source is not True:
             raise ValueError("ingestion activation requires a source operator")
         self.component_id = context.component_id
@@ -32,8 +34,8 @@ class IngestionLayoutActivationComponent:
         self._activation_lock = asyncio.Lock()
 
     async def on_state(self, state: Any) -> None:
-        if not isinstance(state, DriverState):
-            raise TypeError("ingestion activation component requires DriverState")
+        if not isinstance(state, CoordinatorState):
+            raise TypeError("ingestion activation component requires CoordinatorState")
 
     async def dispatch(self, request: object) -> object:
         if not isinstance(request, SourceLayoutActivation):
@@ -64,7 +66,7 @@ class IngestionLayoutActivationComponent:
         )
         if activation.epoch.worker_ids != expected:
             raise ValueError(
-                "ingestion layout worker identities do not match Driver graph: "
+                "ingestion layout worker identities do not match Coordinator graph: "
                 f"expected={expected!r} actual={activation.epoch.worker_ids!r}"
             )
         epoch = activation.epoch.epoch
@@ -107,7 +109,7 @@ class DirectIngestionSourceDescriptor:
         self.adapter_factory = adapter_factory
 
     def build_component(
-        self, context: DriverComponentContext
+        self, context: CoordinatorComponentContext
     ) -> IngestionLayoutActivationComponent:
         return IngestionLayoutActivationComponent(context)
 

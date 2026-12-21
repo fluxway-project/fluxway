@@ -9,7 +9,7 @@ from fluxway.rpc.transports.ray.base import (
     _await_ray_object_ref,
 )
 from fluxway.rpc.transports.ray.plasma import (
-    RayActorDataPlane,
+    RayPlasmaDataPlane,
     RayObjectRefSegment,
     RayPlasmaCodec,
     RayPlasmaConfig,
@@ -19,16 +19,20 @@ from fluxway.rpc.transports.ray.plasma import (
 )
 from fluxway.rpc.transports.ray.resolver import (
     DEFAULT_EXTERNAL_SEGMENT_RESOLVER,
+    ExclusiveThreadExecutor,
     ExternalSegmentDecoderEntry,
+    FetchExecutorSelector,
     PreparedTargetBuffers,
     UnifiedExternalSegmentResolver,
 )
 
 __all__ = [
     "DEFAULT_EXTERNAL_SEGMENT_RESOLVER",
+    "ExclusiveThreadExecutor",
     "ExternalSegmentDecoderEntry",
+    "FetchExecutorSelector",
     "PreparedTargetBuffers",
-    "RayActorDataPlane",
+    "RayPlasmaDataPlane",
     "RayObjectRefSegment",
     "RayPlasmaCodec",
     "RayPlasmaConfig",

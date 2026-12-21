@@ -7,7 +7,7 @@ from fluxway.spmd_runtime.worker.mailbox.mailbox import (
     TransportShardView,
     WorkerMailbox,
 )
-from fluxway.transport.manifest import PayloadRole
+from fluxway.transport.frame import PayloadRole
 from tests.spmd.mailbox_frame_helpers import TensorFrameEntry, deposit_tensor_frame
 
 

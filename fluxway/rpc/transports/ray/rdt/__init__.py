@@ -17,6 +17,7 @@ from fluxway.rpc.transports.ray.rdt.codec import (
     to_rdt_torch_tensor,
 )
 from fluxway.rpc.transports.ray.rdt.config import (
+    NIXL_FETCH_EXECUTOR,
     RayRdtConfig,
     RdtBackendCapabilities,
     get_rdt_backend_capabilities,
@@ -31,6 +32,7 @@ from fluxway.rpc.transports.ray.rdt.dataplane import (
 )
 
 __all__ = [
+    "NIXL_FETCH_EXECUTOR",
     "ProducerRetentionGuard",
     "RayRdtCodec",
     "RayRdtConfig",

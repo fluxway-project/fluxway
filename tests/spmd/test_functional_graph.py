@@ -313,11 +313,11 @@ def test_functional_graph_arbitrary_rl_loop():
     assert len(task_graph.nodes) == 3
     assert len(task_graph.dependency_specs) == 3
 
-    # Use Builder for secondary verification to ensure metadata can be correctly
+    # Use GraphBuilder for secondary verification to ensure metadata can be correctly
     # injected into OperatorSpec after compilation
-    from fluxway.control_plane.graph.builder import Builder
+    from fluxway.control_plane.graph.builder import GraphBuilder
 
-    builder = Builder()
+    builder = GraphBuilder()
     for name in task_graph.nodes:
         builder.add_node(name, DummySPMD)
 

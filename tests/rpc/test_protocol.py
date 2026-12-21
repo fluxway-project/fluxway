@@ -11,15 +11,15 @@ from fluxway.rpc import (
     AxonDataPlane,
     DataPlaneRegistry,
     PayloadDeviceClass,
-    RayActorDataPlane,
+    RayPlasmaDataPlane,
     TransportFrameEnvelope,
 )
 from fluxway.rpc.contracts import (
     payload_device_class,
-    validate_payload_iov_device_class,
+    validate_payload_segments_device_class,
 )
 from fluxway.rpc.transports.ray.base import _await_ray_object_ref
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     FrameFlag,
     PayloadRole,
     TensorEntryKind,
@@ -31,7 +31,7 @@ from fluxway.transport.manifest import (
 def _make_header(payload_segments: Sequence[Any]) -> TransportFrameHeader:
     builder = TransportFrameBuilder(
         step=0,
-        sender_spmd_code=0,
+        sender_spmd_index=0,
         sender_rank=0,
         sender_world_size=1,
         flags=FrameFlag.TENSOR_TRANSFER,
@@ -86,8 +86,8 @@ def test_registry():
         pass
 
     handle = MockHandle()
-    dp = DataPlaneRegistry.create("ray", handle, sender_spmd_code=0)
-    assert isinstance(dp, RayActorDataPlane)
+    dp = DataPlaneRegistry.create("ray", handle, sender_spmd_index=0)
+    assert isinstance(dp, RayPlasmaDataPlane)
 
 
 def test_registry_creates_axon_data_plane():
@@ -96,14 +96,14 @@ def test_registry_creates_axon_data_plane():
         completion_mode = "receiver_success"
 
         async def invoke_transport_frames(
-            self, frames, payload_device_class, sender_spmd_code
+            self, frames, payload_device_class, sender_spmd_index
         ):
             return True
 
-        async def invoke_control(self, op_name, step, names, values, sender_spmd_code):
+        async def invoke_control(self, op_name, step, names, values, sender_spmd_index):
             return True
 
-    dp = DataPlaneRegistry.create("axon", MockHandle(), sender_spmd_code=0)
+    dp = DataPlaneRegistry.create("axon", MockHandle(), sender_spmd_index=0)
     assert isinstance(dp, AxonDataPlane)
 
 
@@ -112,14 +112,14 @@ def test_axon_data_plane_requires_explicit_receiver_success_completion_mode():
         payload_device_class = "cpu"
 
     with pytest.raises(TypeError, match="completion_mode"):
-        AxonDataPlane(MissingCompletionMode(), sender_spmd_code=0)
+        AxonDataPlane(MissingCompletionMode(), sender_spmd_index=0)
 
     class SendEnqueuedHandle:
         payload_device_class = "cpu"
         completion_mode = "send_enqueued"
 
     with pytest.raises(ValueError, match="receiver_success"):
-        AxonDataPlane(SendEnqueuedHandle(), sender_spmd_code=0)
+        AxonDataPlane(SendEnqueuedHandle(), sender_spmd_index=0)
 
 
 def test_ensure_cpu_serializable():
@@ -168,7 +168,7 @@ async def test_ray_actor_data_plane_sends_header_and_payload_buffers(ray_reply):
             self.receive_transport_frames = RemoteMethod()
 
     handle = MockHandle()
-    adapter = RayActorDataPlane(handle, sender_spmd_code=7)
+    adapter = RayPlasmaDataPlane(handle, sender_spmd_index=7)
     ids = np.array([2**40], dtype=np.uint64)
     emb = np.arange(4, dtype=np.float32)
     payload_segments = (ids, emb)
@@ -245,14 +245,14 @@ def test_payload_device_class_does_not_export_dlpack_capsule():
 
 def test_validate_payload_iov_device_class_rejects_mixed_payloads():
     with pytest.raises(ValueError, match="must share one device class"):
-        validate_payload_iov_device_class(
+        validate_payload_segments_device_class(
             (np.zeros(1, dtype=np.float32), _DLPackCudaPayload())
         )
 
 
 def test_validate_payload_iov_device_class_rejects_destination_mismatch():
     with pytest.raises(ValueError, match="source=cpu destination=cuda"):
-        validate_payload_iov_device_class(
+        validate_payload_segments_device_class(
             (np.zeros(1, dtype=np.float32),),
             expected_device_class=PayloadDeviceClass.CUDA,
         )
@@ -268,13 +268,13 @@ async def test_axon_data_plane_validates_and_invokes_flat_payload_iovs():
             self.args = None
 
         async def invoke_transport_frames(
-            self, frames, payload_device_class, sender_spmd_code
+            self, frames, payload_device_class, sender_spmd_index
         ):
-            self.args = (frames, payload_device_class, sender_spmd_code)
+            self.args = (frames, payload_device_class, sender_spmd_index)
             return True
 
     handle = MockHandle()
-    adapter = AxonDataPlane(handle, sender_spmd_code=11)
+    adapter = AxonDataPlane(handle, sender_spmd_index=11)
     ids = np.array([2**40], dtype=np.uint64)
     emb = np.arange(4, dtype=np.float32)
     payload_segments = (ids, emb)
@@ -303,13 +303,13 @@ async def test_axon_data_plane_rejects_payload_before_invoking_handle():
             self.called = False
 
         async def invoke_transport_frames(
-            self, frames, payload_device_class, sender_spmd_code
+            self, frames, payload_device_class, sender_spmd_index
         ):
             self.called = True
             return True
 
     handle = MockHandle()
-    adapter = AxonDataPlane(handle, sender_spmd_code=0)
+    adapter = AxonDataPlane(handle, sender_spmd_index=0)
     payload_segments = (
         np.zeros(1, dtype=np.float32),
         np.ones(1, dtype=np.float32),
@@ -349,7 +349,7 @@ async def test_ray_actor_data_plane_receive_control_awaits_object_ref(
     class MockHandle:
         receive_control = RemoteMethod()
 
-    adapter = RayActorDataPlane(MockHandle(), sender_spmd_code=0)
+    adapter = RayPlasmaDataPlane(MockHandle(), sender_spmd_index=0)
     ref.set_result(result)
     assert await adapter.receive_control("update", 3, ["weight"], [result]) is result
 
@@ -479,10 +479,10 @@ async def test_ray_actor_data_plane_object_store_threshold_and_roundtrip(
     adapter = DataPlaneRegistry.create(
         "ray",
         MockHandle(),
-        sender_spmd_code=2,
+        sender_spmd_index=2,
         object_store_threshold_bytes=128,
     )
-    assert isinstance(adapter, RayActorDataPlane)
+    assert isinstance(adapter, RayPlasmaDataPlane)
     assert adapter.object_store_threshold_bytes == 128
 
     # Mix sub-threshold inline array + large C-contiguous slice view + ml_dtypes bfloat16
@@ -525,7 +525,7 @@ async def test_ray_actor_data_plane_object_store_threshold_and_roundtrip(
         resolved_segs[2].view(np.uint8), big_bf16.view(np.uint8)
     )
 
-    inline = RayActorDataPlane(MockHandle(), 2, object_store_threshold_bytes=0)
+    inline = RayPlasmaDataPlane(MockHandle(), 2, object_store_threshold_bytes=0)
     await inline.receive_transport_frames((envelope,))
     assert len(store) == 2
     assert all(
@@ -584,7 +584,7 @@ async def test_axon_data_plane_cuda_contiguity_stream_sync_and_pinning(monkeypat
             self.waited_events.append(event)
 
         async def invoke_transport_frames(
-            self, frames, payload_device_class, sender_spmd_code
+            self, frames, payload_device_class, sender_spmd_index
         ):
             assert self.weak_payload is not None
             self.alive_during_invoke = self.weak_payload() is not None
@@ -592,7 +592,7 @@ async def test_axon_data_plane_cuda_contiguity_stream_sync_and_pinning(monkeypat
 
     # 1. Non-contiguous CUDA payload rejected fail-fast before invoke
     handle = MockHandle()
-    adapter = AxonDataPlane(handle, sender_spmd_code=0)
+    adapter = AxonDataPlane(handle, sender_spmd_index=0)
     non_contig = _FakeCudaPayload(c_contiguous=False)
     with pytest.raises(ValueError, match="contiguous"):
         await adapter.receive_transport_frames(
@@ -653,11 +653,11 @@ async def test_axon_data_plane_cuda_contiguity_stream_sync_and_pinning(monkeypat
 
 def test_small_single_use_dlpack_segment_is_consumed_once():
     from fluxway.common.tensor.dlpack import DLPackObject
-    from fluxway.rpc import RayActorDataPlane
+    from fluxway.rpc import RayPlasmaDataPlane
 
     source = np.arange(4, dtype=np.float32)
     payload = DLPackObject(source.__dlpack__())
-    inline = RayActorDataPlane(None, 0)._serialize_segment(
+    inline = RayPlasmaDataPlane(None, 0)._serialize_segment(
         payload, use_object_store=True
     )
     np.testing.assert_array_equal(inline, source)
@@ -692,7 +692,7 @@ async def test_axon_cancellation_preserves_cancelled_error_and_rejects_unverifia
             raise RuntimeError("remote DMA error")
 
     handle = _FailingHandle()
-    adapter = AxonDataPlane(handle, sender_spmd_code=0)
+    adapter = AxonDataPlane(handle, sender_spmd_index=0)
 
     unverifiable = _UnverifiableCudaPayload()
     with pytest.raises(TypeError, match="Cannot verify contiguity"):
@@ -719,7 +719,7 @@ async def test_axon_cancellation_preserves_cancelled_error_and_rejects_unverifia
 
 def test_estimate_payload_bytes_and_gpu_and_ocp_registry():
     from fluxway.rpc import (
-        DataPlaneCallable,
+        DataPlaneSender,
         RayObjectRefSegment,
     )
     from fluxway.rpc.primitives import estimate_payload_bytes_and_gpu
@@ -751,24 +751,24 @@ def test_estimate_payload_bytes_and_gpu_and_ocp_registry():
     assert total_bytes == 64  # RayObjectRefSegment excluded
     assert has_gpu is True
 
-    class _CustomDataPlane(DataPlaneCallable):
-        def __init__(self, handle, sender_spmd_code, *, custom_threshold=None):
+    class _CustomDataPlane(DataPlaneSender):
+        def __init__(self, handle, sender_spmd_index, *, custom_threshold=None):
             self.handle = handle
-            self.sender_spmd_code = sender_spmd_code
+            self.sender_spmd_index = sender_spmd_index
             self.custom_threshold = custom_threshold
 
         @classmethod
         def from_config(
             cls,
             handle,
-            sender_spmd_code,
+            sender_spmd_index,
             *,
             object_store_threshold_bytes=None,
             transport_config=None,
         ):
             return cls(
                 handle,
-                sender_spmd_code=sender_spmd_code,
+                sender_spmd_index=sender_spmd_index,
                 custom_threshold=object_store_threshold_bytes,
             )
 
@@ -783,7 +783,7 @@ def test_estimate_payload_bytes_and_gpu_and_ocp_registry():
         dp = DataPlaneRegistry.create(
             "_test_custom_ocp",
             object(),
-            sender_spmd_code=1,
+            sender_spmd_index=1,
             object_store_threshold_bytes=4096,
         )
         assert isinstance(dp, _CustomDataPlane)

@@ -1,17 +1,16 @@
-import inspect
-from typing import Any
+from __future__ import annotations
 
+from collections.abc import Mapping
+import inspect
+from typing import Any, cast
+
+from fluxway.common.graph.config import SPMD_DECLARATION_KEYS, SPMDDeclarationKwargs
 from fluxway.common.graph.decorators import (
     _OperatorWrapper,
     operator,
     spmd,
     spmd_source,
 )
-from fluxway.common.runtime.transport import (
-    DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
-    DEFAULT_TRANSPORT_TYPE,
-)
-from fluxway.common.runtime.worker_env import WorkerEnvMode
 
 
 def _operator_function(owner: type, name: str):
@@ -91,31 +90,36 @@ def _apply_operator_configs(
 def bind_spmd(
     cls: type,
     *,
-    resource_profile: Any | None = None,
-    mesh_axis_names: tuple[str, ...] | None = None,
-    mesh_axis_shapes: tuple[int, ...] | None = None,
-    runtime_env: dict[str, Any] | None = None,
-    driver_runtime_env: dict[str, Any] | None = None,
     is_source: bool = False,
-    interleaved: bool = False,
-    interleave_unit_size: int = 1,
-    checkpoint_components: tuple[Any, ...] = (),
-    heartbeat_interval_s: float = 5.0,
-    execution_progress_warning_s: float = 90.0,
-    heartbeat_timeout_s: float = 90.0,
-    max_rank_step_skew: int = 0,
-    worker_env_mode: WorkerEnvMode | str = WorkerEnvMode.FLUXWAY_ONLY,
-    transport_type: str = DEFAULT_TRANSPORT_TYPE,
-    transport_options: dict[str, Any] | None = None,
-    data_plane_ray_object_store_threshold_bytes: int = DEFAULT_RAY_OBJECT_STORE_THRESHOLD_BYTES,
-    **operator_configs: dict[str, Any],
+    **kwargs: Any,
 ) -> type:
+    """Bind a plain Python class as an SPMD node using SSOT SPMDDeclarationKwargs."""
+    source_options = {
+        name: kwargs.pop(name)
+        for name in ("source", "step_cycle_active_rank_groups")
+        if name in kwargs and not isinstance(kwargs[name], Mapping)
+    }
+    if not is_source and source_options:
+        raise ValueError("Source execution options require is_source=True.")
+    spmd_kwargs: dict[str, Any] = {}
+    operator_configs: dict[str, Mapping[str, Any]] = {}
+    for key, value in kwargs.items():
+        if key in SPMD_DECLARATION_KEYS:
+            spmd_kwargs[key] = value
+        else:
+            if not isinstance(value, Mapping):
+                raise TypeError(
+                    f"Operator config {key!r} must be a mapping (or pass a valid "
+                    f"SPMD declaration option), got {type(value).__name__}."
+                )
+            operator_configs[key] = value
+
     dynamic_cls = type(
         cls.__name__,
         (cls,),
         {"__module__": cls.__module__, "__qualname__": cls.__qualname__},
     )
-    source_descriptor: Any | None = None
+    source_descriptor = source_options.get("source")
 
     for op_name, op_cfg in operator_configs.items():
         raw_func = _operator_function(cls, op_name)
@@ -137,30 +141,16 @@ def bind_spmd(
         decorated = operator(name=op_name, **effective_op_config)(raw_func)
         setattr(dynamic_cls, op_name, decorated)
 
-    common_kwargs: dict[str, Any] = {
-        "resource_profile": resource_profile,
-        "mesh_axis_names": mesh_axis_names,
-        "mesh_axis_shapes": mesh_axis_shapes,
-        "max_rank_step_skew": max_rank_step_skew,
-        "runtime_env": runtime_env,
-        "driver_runtime_env": driver_runtime_env,
-        "worker_env_mode": worker_env_mode,
-        "transport_type": transport_type,
-        "transport_options": transport_options,
-        "data_plane_ray_object_store_threshold_bytes": data_plane_ray_object_store_threshold_bytes,
-        "checkpoint_components": checkpoint_components,
-        "heartbeat_interval_s": heartbeat_interval_s,
-        "execution_progress_warning_s": execution_progress_warning_s,
-        "heartbeat_timeout_s": heartbeat_timeout_s,
-    }
+    typed_kwargs = cast(SPMDDeclarationKwargs, spmd_kwargs)
     if is_source:
         spmd_dec = spmd_source(
-            interleaved=interleaved,
-            interleave_unit_size=interleave_unit_size,
+            step_cycle_active_rank_groups=source_options.get(
+                "step_cycle_active_rank_groups"
+            ),
             source=source_descriptor,
-            **common_kwargs,
+            **typed_kwargs,
         )
     else:
-        spmd_dec = spmd(**common_kwargs)
+        spmd_dec = spmd(**typed_kwargs)
 
     return spmd_dec(dynamic_cls)

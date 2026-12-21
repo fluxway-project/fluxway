@@ -1,10 +1,10 @@
 """
-Graph Builder for constructing task graphs programmatically.
+Graph GraphBuilder for constructing task graphs programmatically.
 
 Based on graph_example.py API design.
 
 Usage:
-    builder = Builder()
+    builder = GraphBuilder()
     builder.add_node("SPMD1", SPMD1, "description1")
     builder.add_node("SPMD2", SPMD2, "description2")
     builder.add_func_edge("SPMD1", "forward", "SPMD2", "forward")
@@ -20,7 +20,7 @@ from typing import Any
 from fluxway.common.graph.transfer import UnitRouting
 from fluxway.common.types import (
     Graph,
-    Node,
+    GraphNode,
 )
 from fluxway.common.graph import (
     DependencySpec,
@@ -40,19 +40,19 @@ from fluxway.common.tensor.sharding import (
 from fluxway.common.graph.policy import ArgumentType, GraphExecutionMode
 from fluxway.common.runtime.transport import validate_ray_object_store_threshold_bytes
 from fluxway.common.runtime.worker_env import coerce_worker_env_mode
-from fluxway.control_plane.checkpointer.component import CheckpointComponentBinding
+from fluxway.common.types.checkpoint_component import CheckpointComponentBinding
 
 
-class Builder:
+class GraphBuilder:
     """
-    Builder class for constructing task graphs programmatically.
+    GraphBuilder class for constructing task graphs programmatically.
 
     Provides a fluent interface for adding nodes and edges to build
     a complete task graph for SPMD orchestration.
     """
 
     def __init__(self):
-        self._nodes: dict[str, Node] = {}
+        self._nodes: dict[str, GraphNode] = {}
         self._edges: list[DependencySpec] = []
         self._spmd_classes: dict[str, type] = {}
 
@@ -63,7 +63,7 @@ class Builder:
         description: str = "",
         mesh: DeviceMesh | None = None,
         **kwargs: Any,
-    ) -> "Builder":
+    ) -> "GraphBuilder":
         """
         Add a node to the graph.
 
@@ -228,7 +228,7 @@ class Builder:
             if isinstance(registration.component, CheckpointComponentBinding):
                 registration.component.bind_to_spmd(name)
 
-        node = Node(
+        node = GraphNode(
             name=name,
             description=description,
             resource_profile=resource_profile,
@@ -256,7 +256,7 @@ class Builder:
         resource_profile: ResourceProfile | None = None,
         description: str = "",
         **reader_kwargs: Any,
-    ) -> "Builder":
+    ) -> "GraphBuilder":
         """
         Add a Reader node to the graph with a generic data source.
 
@@ -329,7 +329,7 @@ class Builder:
         symmetric_to: tuple[str, str, str, str] | None = None,
         local_only: bool = False,
         unit_routing: UnitRouting | None = None,
-    ) -> "Builder":
+    ) -> "GraphBuilder":
         """
         Add a generic edge specifying source and target op names.
 
@@ -434,7 +434,7 @@ class Builder:
         op2_fwd: str,
         op2_bwd: str,
         tensor_map: dict[str, str] | None = None,
-    ) -> "Builder":
+    ) -> "GraphBuilder":
         """
         Create a pair of symmetric edges (forward/backward) between two nodes.
 
@@ -767,7 +767,7 @@ class Builder:
         )
         return graph
 
-    def reset(self) -> "Builder":
+    def reset(self) -> "GraphBuilder":
         """
         Reset the builder to empty state.
 

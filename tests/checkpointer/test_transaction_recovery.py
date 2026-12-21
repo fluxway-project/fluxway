@@ -12,14 +12,14 @@ from fluxway.common.types.checkpoint import (
     CheckpointCut,
     CheckpointManifest,
     CheckpointTransactionState,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     StepReference,
     TopologySnapshot,
 )
-from fluxway.control_plane.checkpointer.component import CheckpointComponentRegistry
-from fluxway.control_plane.checkpointer.inline import StateCheckpointComponent
+from fluxway.common.types.checkpoint_component import CheckpointComponentRegistry
+from fluxway.control_plane.checkpointer.inline import InlineCheckpointComponent
 from fluxway.control_plane.checkpointer.pickle_component import (
-    WorkerLocalCheckpointComponent,
+    CloudpickleCheckpointComponent,
 )
 from fluxway.control_plane.checkpointer.repository import CheckpointRepository
 from fluxway.control_plane.checkpointer.safetensors_component import (
@@ -28,7 +28,7 @@ from fluxway.control_plane.checkpointer.safetensors_component import (
 from fluxway.spmd_runtime.worker.checkpoint import WorkerCheckpointCoordinator
 
 
-class RecoveryOwner(StateCheckpointComponent):
+class RecoveryOwner(InlineCheckpointComponent):
     def __init__(self):
         super().__init__("state", lambda *_: {}, lambda *_: None)
         self.aborts = []
@@ -62,7 +62,7 @@ def stage_attempt(repository, *, committed=False):
         references=(StepReference(10),),
         framework_state={},
         spmds={
-            "train": SpmdCheckpoint(
+            "train": SPMDCheckpoint(
                 source_topology=TopologySnapshot(2, ("shard",), (2,)),
                 runtime_state={
                     "drain_boundary": DrainBoundary(committed_cut=10).to_dict()
@@ -85,7 +85,7 @@ async def test_inline_recovery_does_not_require_a_live_worker(
 ):
     repository = CheckpointRepository(tmp_path / "repository")
     manifest, _ = stage_attempt(repository)
-    component = StateCheckpointComponent("state", lambda *_: {}, lambda *_: None)
+    component = InlineCheckpointComponent("state", lambda *_: {}, lambda *_: None)
     checkpointer = await checkpointer_factory(
         object(),
         str(repository.root),
@@ -236,7 +236,7 @@ def publication_paths(publication):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "component_type", [WorkerLocalCheckpointComponent, SafeTensorsCheckpointComponent]
+    "component_type", [CloudpickleCheckpointComponent, SafeTensorsCheckpointComponent]
 )
 @pytest.mark.parametrize("decided", [False, True])
 async def test_filesystem_recovery_removes_all_ranks_of_only_the_failed_attempt(
@@ -268,7 +268,7 @@ async def test_filesystem_recovery_removes_all_ranks_of_only_the_failed_attempt(
         references=(StepReference(10),),
         framework_state={},
         spmds={
-            "train": SpmdCheckpoint(
+            "train": SPMDCheckpoint(
                 source_topology=topology,
                 runtime_state={
                     "drain_boundary": DrainBoundary(committed_cut=10).to_dict()

@@ -4,6 +4,7 @@ Device Mesh Abstraction.
 
 from __future__ import annotations
 
+from math import prod
 from types import MappingProxyType
 from typing import Any
 
@@ -68,50 +69,35 @@ class DeviceMesh:
                 f"DeviceMesh axis_names must be unique, got {self._axis_names!r}."
             )
 
-        # Determine device_ids and shape
-        if device_ids is not None:
-            self.device_ids = _coerce_device_ids(device_ids)
-            if device_shape is None:
-                # Infer shape from device_ids
-                if self.device_ids.ndim == 1:
-                    # Default to 1D if it's a flat list and no shape provided
-                    if len(self._axis_names) == 1:
-                        self._shape = self.device_ids.shape
-                    else:
-                        raise ValueError(
-                            "Cannot infer multi-dimensional shape from 1D device_ids "
-                            f"without device_shape. axis_names: {self._axis_names}"
-                        )
-                else:
-                    self._shape = tuple(self.device_ids.shape)
-            else:
-                # Shape provided, validate and reshape if needed
-                self._shape = tuple(device_shape)
-                expected_size = 1
-                for s in self._shape:
-                    expected_size *= s
-                if self.device_ids.size != expected_size:
-                    raise ValueError(
-                        f"device_ids size {self.device_ids.size} does not match "
-                        f"device_shape {self._shape}"
-                    )
-                self.device_ids = self.device_ids.reshape(self._shape)
-        elif device_shape is not None:
-            # Only shape provided, generate default IDs
-            self._shape = tuple(device_shape)
-            expected_size = 1
-            for s in self._shape:
-                expected_size *= s
-            self.device_ids = np.arange(expected_size, dtype=np.int32).reshape(
-                self._shape
-            )
-        else:
-            raise ValueError("Either device_shape or device_ids must be provided.")
-
-        if len(self.shape) != len(axis_names):
+        ids = None if device_ids is None else _coerce_device_ids(device_ids)
+        if device_shape is None:
+            if ids is None:
+                raise ValueError("Either device_shape or device_ids must be provided.")
+            if ids.ndim == 1 and len(self._axis_names) != 1:
+                raise ValueError(
+                    "Cannot infer multi-dimensional shape from 1D device_ids without device_shape."
+                )
+            device_shape = ids.shape
+        if not device_shape or any(
+            isinstance(size, bool)
+            or not isinstance(size, (int, np.integer))
+            or size <= 0
+            for size in device_shape
+        ):
+            raise ValueError("DeviceMesh dimensions must be positive integers.")
+        self._shape = tuple(int(size) for size in device_shape)
+        if len(self._shape) != len(self._axis_names):
             raise ValueError(
                 f"Shape {self.shape} and axis_names {axis_names} must have same length."
             )
+        expected_size = prod(self._shape)
+        if ids is None:
+            ids = np.arange(expected_size, dtype=np.int32)
+        elif ids.size != expected_size:
+            raise ValueError(
+                f"device_ids size {ids.size} does not match device_shape {self._shape}"
+            )
+        self.device_ids = ids.reshape(self._shape)
 
         self.axis_map = dict(
             zip(self.axis_names, range(len(self.axis_names)), strict=True)
@@ -217,31 +203,7 @@ class DeviceMesh:
         """Vectorized get_rank. coords elements can be tensors or numpy arrays."""
         from fluxway.common.tensor.backend import get_backend
 
-        backend = get_backend()
-
-        if backend.is_jax:
-            return backend.as_tensor(self.device_ids)[coords]
-        if backend.is_torch:
-            coord_device: str | None = None
-            for c in coords:
-                if hasattr(c, "device"):
-                    dev_str = backend.device_of(c)
-                    if dev_str != "cpu":
-                        coord_device = dev_str
-                        break
-            table = (
-                backend.as_tensor(self.device_ids, device=coord_device)
-                if coord_device is not None
-                else backend.as_tensor(self.device_ids)
-            )
-            return table[coords]
-
-        # device_ids is a small NumPy lookup table — always index on CPU,
-        # then transfer result to device if the backend is on GPU.
-        np_coords = tuple(
-            backend.to_numpy(c) if hasattr(c, "shape") else c for c in coords
-        )
-        return backend.tensor(self.device_ids[np_coords], device="cpu")
+        return get_backend().lookup_mesh_devices(self, coords)
 
     def unravel_index(self, ranks: Any) -> tuple[Any, ...]:
         """Convert physical ranks to multi-dimensional logical coordinates."""

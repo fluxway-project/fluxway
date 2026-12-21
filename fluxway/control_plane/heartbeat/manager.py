@@ -1,9 +1,9 @@
 """
-HeartbeatManager for managing SPMD driver heartbeats.
+CoordinatorHeartbeatMonitor for managing SPMD coordinator heartbeats.
 
 Responsibilities:
-- Maintain heartbeat state for all SPMD drivers
-- Provide heartbeat reporting interface (called by drivers)
+- Maintain heartbeat state for all SPMD coordinators
+- Provide heartbeat reporting interface (called by coordinators)
 - Periodically detect heartbeat timeouts
 - Notify Controller state machine on heartbeat anomalies
 
@@ -17,9 +17,9 @@ from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from fluxway.common.types import (
-    DriverHeartbeat,
-    DriverStatus,
-    DriverState,
+    CoordinatorHeartbeat,
+    CoordinatorStatus,
+    CoordinatorState,
     ExecutionFailure,
     HeartbeatConfig,
 )
@@ -40,11 +40,11 @@ class HeartbeatObserver(Protocol):
     def timeout_check(self, *, spmd_id: str, elapsed_ms: int) -> None: ...
 
 
-class HeartbeatManager:
+class CoordinatorHeartbeatMonitor:
     """
-    Manages heartbeats from all SPMD drivers.
+    Manages heartbeats from all SPMD coordinators.
 
-    Tracks driver health status and triggers callbacks on state changes.
+    Tracks coordinator health status and triggers callbacks on state changes.
     Uses asyncio for the monitoring loop.
     """
 
@@ -53,36 +53,36 @@ class HeartbeatManager:
         config: HeartbeatConfig | None = None,
         on_all_ready: SyncCallback | AsyncCallback | None = None,
         on_all_topology_ready: SyncCallback | AsyncCallback | None = None,
-        on_driver_error: SyncErrorCallback | AsyncErrorCallback | None = None,
+        on_coordinator_error: SyncErrorCallback | AsyncErrorCallback | None = None,
         observer: HeartbeatObserver | None = None,
     ):
         """
-        Initialize HeartbeatManager.
+        Initialize CoordinatorHeartbeatMonitor.
 
         Args:
             config: Heartbeat configuration
-            on_all_ready: Callback when all registered drivers are ready (workers_ready=True)
-            on_all_topology_ready: Callback when all drivers report topology_ready=True
+            on_all_ready: Callback when all registered coordinators are ready (workers_ready=True)
+            on_all_topology_ready: Callback when all coordinators report topology_ready=True
                 (after topology registration completes)
-            on_driver_error: Callback when a driver has error (spmd_id, failure) (sync or async)
+            on_coordinator_error: Callback when a coordinator has error (spmd_id, failure) (sync or async)
         """
         self._config = config or HeartbeatConfig()
         self._on_all_ready = on_all_ready
         self._on_all_topology_ready = on_all_topology_ready
-        self._on_driver_error = on_driver_error
+        self._on_coordinator_error = on_coordinator_error
         self._observer = observer
 
         # Registered SPMD IDs that we expect heartbeats from
         self._registered_spmds: set[str] = set()
 
-        # Latest heartbeat from each driver
-        self._heartbeats: dict[str, DriverHeartbeat] = {}
+        # Latest heartbeat from each coordinator
+        self._heartbeats: dict[str, CoordinatorHeartbeat] = {}
 
         # Missed heartbeat counts
         self._missed_counts: dict[str, int] = {}
 
-        # Drivers currently in error state
-        self._error_drivers: set[str] = set()
+        # Coordinators currently in error state
+        self._error_coordinators: set[str] = set()
 
         # Phase trigger flags (one-shot)
         self._all_ready_triggered = False
@@ -121,15 +121,15 @@ class HeartbeatManager:
         self._registered_spmds.discard(spmd_id)
         self._heartbeats.pop(spmd_id, None)
         self._missed_counts.pop(spmd_id, None)
-        self._error_drivers.discard(spmd_id)
+        self._error_coordinators.discard(spmd_id)
         logger.debug(f"Unregistered SPMD {spmd_id} from heartbeat monitoring")
 
-    async def receive_heartbeat(self, heartbeat: DriverHeartbeat) -> None:
+    async def receive_heartbeat(self, heartbeat: CoordinatorHeartbeat) -> None:
         """
-        Receive heartbeat from a driver.
+        Receive heartbeat from a coordinator.
 
         Args:
-            heartbeat: Driver heartbeat data
+            heartbeat: Coordinator heartbeat data
         """
         spmd_id = heartbeat.spmd_id
         error_notification: tuple[str, ExecutionFailure] | None = None
@@ -142,26 +142,26 @@ class HeartbeatManager:
             self._heartbeats[spmd_id] = heartbeat
             self._missed_counts[spmd_id] = 0
 
-            # Check if driver reported error
-            if heartbeat.status == DriverStatus.ERROR:
+            # Check if coordinator reported error
+            if heartbeat.status == CoordinatorStatus.ERROR:
                 failure = heartbeat.failure
                 if failure is None:
                     raise RuntimeError(
-                        "DriverHeartbeat ERROR invariant violated: failure is None."
+                        "CoordinatorHeartbeat ERROR invariant violated: failure is None."
                     )
-                if spmd_id not in self._error_drivers:
-                    self._error_drivers.add(spmd_id)
+                if spmd_id not in self._error_coordinators:
+                    self._error_coordinators.add(spmd_id)
                     error_notification = (spmd_id, failure)
-                    logger.error(f"Driver {spmd_id} reported error: {failure}")
+                    logger.error(f"Coordinator {spmd_id} reported error: {failure}")
 
-            # Check if all drivers are ready (first time) — Phase 1
+            # Check if all coordinators are ready (first time) — Phase 1
             should_trigger_ready = False
             if not self._all_ready_triggered:
                 if self._check_all_ready_internal():
                     self._all_ready_triggered = True
                     self._all_ready_event.set()
                     should_trigger_ready = True
-                    logger.heartbeat("All drivers ready workers_ready=True")
+                    logger.heartbeat("All coordinators ready workers_ready=True")
 
             # Check topology readiness (first time) — Phase 2
             should_trigger_topology = False
@@ -202,10 +202,10 @@ class HeartbeatManager:
     async def _call_error_callback(
         self, spmd_id: str, failure: ExecutionFailure
     ) -> None:
-        """Call the on_driver_error callback (handles sync and async)."""
-        if self._on_driver_error is None:
+        """Call the on_coordinator_error callback (handles sync and async)."""
+        if self._on_coordinator_error is None:
             return
-        result = self._on_driver_error(spmd_id, failure)
+        result = self._on_coordinator_error(spmd_id, failure)
         if asyncio.iscoroutine(result):
             await result
 
@@ -221,9 +221,9 @@ class HeartbeatManager:
             logger.error(f"Error in on_all_topology_ready callback: {e}")
 
     def _check_all_ready_internal(self) -> bool:
-        """Check if all registered drivers are ready (must hold lock).
+        """Check if all registered coordinators are ready (must hold lock).
 
-        Phase 1 check: All drivers have workers_ready=True and are in
+        Phase 1 check: All coordinators have workers_ready=True and are in
         READY or RUNNING state.
         """
         if not self._registered_spmds:
@@ -233,9 +233,12 @@ class HeartbeatManager:
             heartbeat = self._heartbeats.get(spmd_id)
             if heartbeat is None:
                 return False
-            if heartbeat.status != DriverStatus.HEALTHY:
+            if heartbeat.status != CoordinatorStatus.HEALTHY:
                 return False
-            if heartbeat.state not in (DriverState.READY, DriverState.RUNNING):
+            if heartbeat.state not in (
+                CoordinatorState.READY,
+                CoordinatorState.RUNNING,
+            ):
                 return False
             # Check if all workers have reported heartbeat
             if not heartbeat.workers_ready:
@@ -244,7 +247,7 @@ class HeartbeatManager:
         return True
 
     def _check_all_topology_ready_internal(self) -> bool:
-        """Check if all registered drivers report topology_ready=True (must hold lock).
+        """Check if all registered coordinators report topology_ready=True (must hold lock).
 
         Phase 2 check: After topology registration, all workers should be running.
         """
@@ -260,20 +263,22 @@ class HeartbeatManager:
 
         return True
 
-    async def all_drivers_healthy(self) -> bool:
-        """Check if all drivers are currently healthy."""
+    async def all_coordinators_healthy(self) -> bool:
+        """Check if all coordinators are currently healthy."""
         async with self._lock:
             if not self._registered_spmds:
                 return False
 
             for spmd_id in self._registered_spmds:
-                if not self._is_driver_healthy_internal(spmd_id):
+                if not self._is_coordinator_healthy_internal(spmd_id):
                     return False
 
             return True
 
-    async def wait_until_all_drivers_ready(self, timeout: float | None = None) -> bool:
-        """Wait until all registered drivers report workers_ready=True."""
+    async def wait_until_all_coordinators_ready(
+        self, timeout: float | None = None
+    ) -> bool:
+        """Wait until all registered coordinators report workers_ready=True."""
         async with self._lock:
             if self._check_all_ready_internal():
                 self._all_ready_triggered = True
@@ -289,36 +294,36 @@ class HeartbeatManager:
             return False
         return True
 
-    def _is_driver_healthy_internal(self, spmd_id: str) -> bool:
-        """Check if a driver is healthy (must hold lock)."""
+    def _is_coordinator_healthy_internal(self, spmd_id: str) -> bool:
+        """Check if a coordinator is healthy (must hold lock)."""
         heartbeat = self._heartbeats.get(spmd_id)
         if heartbeat is None:
             return False
 
-        if heartbeat.status != DriverStatus.HEALTHY:
+        if heartbeat.status != CoordinatorStatus.HEALTHY:
             return False
 
         # Check if heartbeat is recent
-        if time.time() - heartbeat.timestamp > self._config.heartbeat_timeout:
+        if time.time() - heartbeat.timestamp > self._config.heartbeat_timeout_s:
             return False
 
         return True
 
-    async def is_driver_healthy(self, spmd_id: str) -> bool:
-        """Check if a specific driver is healthy."""
+    async def is_coordinator_healthy(self, spmd_id: str) -> bool:
+        """Check if a specific coordinator is healthy."""
         async with self._lock:
-            return self._is_driver_healthy_internal(spmd_id)
+            return self._is_coordinator_healthy_internal(spmd_id)
 
-    async def get_driver_status(self, spmd_id: str) -> DriverStatus | None:
-        """Get the status of a specific driver."""
+    async def get_coordinator_status(self, spmd_id: str) -> CoordinatorStatus | None:
+        """Get the status of a specific coordinator."""
         async with self._lock:
             heartbeat = self._heartbeats.get(spmd_id)
             if heartbeat is None:
                 return None
             return heartbeat.status
 
-    async def get_all_driver_status(self) -> dict[str, DriverStatus]:
-        """Get status of all registered drivers."""
+    async def get_all_coordinator_status(self) -> dict[str, CoordinatorStatus]:
+        """Get status of all registered coordinators."""
         async with self._lock:
             result = {}
             for spmd_id in self._registered_spmds:
@@ -326,24 +331,26 @@ class HeartbeatManager:
                 if heartbeat:
                     result[spmd_id] = heartbeat.status
                 else:
-                    result[spmd_id] = DriverStatus.TIMEOUT
+                    result[spmd_id] = CoordinatorStatus.TIMEOUT
             return result
 
-    async def get_unhealthy_drivers(self) -> list[str]:
-        """Get list of unhealthy driver SPMD IDs."""
+    async def get_unhealthy_coordinators(self) -> list[str]:
+        """Get list of unhealthy coordinator SPMD IDs."""
         async with self._lock:
             unhealthy = []
             for spmd_id in self._registered_spmds:
-                if not self._is_driver_healthy_internal(spmd_id):
+                if not self._is_coordinator_healthy_internal(spmd_id):
                     unhealthy.append(spmd_id)
             return unhealthy
 
-    async def get_driver_heartbeat(self, spmd_id: str) -> DriverHeartbeat | None:
-        """Get the latest heartbeat from a driver."""
+    async def get_coordinator_heartbeat(
+        self, spmd_id: str
+    ) -> CoordinatorHeartbeat | None:
+        """Get the latest heartbeat from a coordinator."""
         async with self._lock:
             return self._heartbeats.get(spmd_id)
 
-    async def get_all_heartbeats(self) -> dict[str, DriverHeartbeat]:
+    async def get_all_heartbeats(self) -> dict[str, CoordinatorHeartbeat]:
         """Get all latest heartbeats."""
         async with self._lock:
             return dict(self._heartbeats)
@@ -419,14 +426,14 @@ class HeartbeatManager:
             except Exception as e:
                 logger.error(f"Error in heartbeat monitoring loop: {e}")
 
-            await asyncio.sleep(self._config.heartbeat_interval)
+            await asyncio.sleep(self._config.heartbeat_interval_s)
 
         logger.debug("Heartbeat monitor loop ended")
 
     async def _check_heartbeat_timeouts(self) -> None:
         """Check for heartbeat timeouts and trigger callbacks."""
         current_time = time.time()
-        timeout_drivers: list[tuple[str, ExecutionFailure]] = []
+        timeout_coordinators: list[tuple[str, ExecutionFailure]] = []
 
         async with self._lock:
             for spmd_id in self._registered_spmds:
@@ -448,7 +455,8 @@ class HeartbeatManager:
                             elapsed_ms=0,
                         )
                 elif (
-                    current_time - heartbeat.timestamp > self._config.heartbeat_timeout
+                    current_time - heartbeat.timestamp
+                    > self._config.heartbeat_timeout_s
                 ):
                     # Heartbeat timeout
                     self._missed_counts[spmd_id] = (
@@ -458,7 +466,7 @@ class HeartbeatManager:
                     age = current_time - heartbeat.timestamp
                     logger.heartbeat(
                         f"Heartbeat check spmd_id={spmd_id} result=timeout "
-                        f"age={age:.2f}s timeout={self._config.heartbeat_timeout}s "
+                        f"age={age:.2f}s timeout={self._config.heartbeat_timeout_s}s "
                         f"missed={missed}/{self._config.max_missed_heartbeats}"
                     )
                     if self._observer is not None:
@@ -477,25 +485,25 @@ class HeartbeatManager:
                 missed = self._missed_counts[spmd_id]
 
                 if missed >= self._config.max_missed_heartbeats:
-                    if spmd_id not in self._error_drivers:
-                        self._error_drivers.add(spmd_id)
+                    if spmd_id not in self._error_coordinators:
+                        self._error_coordinators.add(spmd_id)
                         failure = ExecutionFailure(
                             spmd_id=spmd_id,
                             rank=None,
                             op_name=None,
                             step=None,
-                            phase="DRIVER_HEARTBEAT",
-                            exception_type="DriverHeartbeatTimeout",
+                            phase="COORDINATOR_HEARTBEAT",
+                            exception_type="CoordinatorHeartbeatTimeout",
                             message=f"Heartbeat timeout (missed {missed})",
                             traceback=None,
                         )
-                        timeout_drivers.append((spmd_id, failure))
+                        timeout_coordinators.append((spmd_id, failure))
                         logger.error(
-                            f"Driver {spmd_id} heartbeat timeout (missed {missed})"
+                            f"Coordinator {spmd_id} heartbeat timeout (missed {missed})"
                         )
 
         # Call callbacks outside lock
-        for spmd_id, failure in timeout_drivers:
+        for spmd_id, failure in timeout_coordinators:
             await self._call_error_callback(spmd_id, failure)
 
     async def reset(self) -> None:
@@ -503,7 +511,7 @@ class HeartbeatManager:
         async with self._lock:
             self._heartbeats.clear()
             self._missed_counts.clear()
-            self._error_drivers.clear()
+            self._error_coordinators.clear()
             self._all_ready_triggered = False
             self._all_topology_ready_triggered = False
             self._all_ready_event = asyncio.Event()

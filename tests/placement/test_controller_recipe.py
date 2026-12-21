@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 
 from fluxway import ResourceProfile, operator
 from fluxway.common.graph.decorators import spmd
-from fluxway.control_plane.controller import ControllerActor
+from fluxway.control_plane.controller import ControlPlaneController
 from fluxway.control_plane.graph.functional import FunctionalGraph
 from fluxway.placement import PlacementRuntimeConfig
 
@@ -26,13 +26,13 @@ class _ControllerWorker:
 
 def test_controller_exposes_resolved_recipe_allocation_report() -> None:
     _, recipe, _ = scenario(1)
-    runtime = PlacementRuntimeConfig(solve_timeout_s=10, pg_timeout_s=20)
+    runtime = PlacementRuntimeConfig(solve_timeout_s=10, placement_group_timeout_s=20)
     with FunctionalGraph("controller-recipe") as static_graph:
         left = _ControllerWorker(name="left")  # type: ignore[call-arg]
         right = _ControllerWorker(name="right")  # type: ignore[call-arg]
         right.step(left.step())
         task_graph = static_graph.build()
-    controller = ControllerActor.__ray_actor_class__(  # type: ignore[attr-defined]
+    controller = ControlPlaneController.__ray_actor_class__(  # type: ignore[attr-defined]
         graph=task_graph,
         placement_recipe=recipe,
         placement_runtime=runtime,

@@ -17,6 +17,7 @@ from fluxway.common.runtime.transport import (
     validate_rdt_backend_name,
 )
 from fluxway.rpc.contracts import TransportConfig
+from fluxway.rpc.transports.ray.resolver import ExclusiveThreadExecutor
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,26 +88,30 @@ class RdtBackendCapabilities:
     """Declarative capability descriptor for one-sided Ray RDT backends (OCP)."""
 
     preserve_host_payloads: bool = True
-    supports_target_placement: bool = False
+    supports_direct_target_buffers: bool = False
     supports_memory_pool: bool = False
     bind_cuda_stream: Callable[[Any], None] | None = None
     register_memory_pool: Callable[[int, Any], None] | None = None
     validate_runtime: Callable[[str], None] | None = None
+    fetch_executor: ExclusiveThreadExecutor | None = None
 
+
+NIXL_FETCH_EXECUTOR = ExclusiveThreadExecutor(name="fluxway-nixl-fetch")
 
 _RDT_CAPABILITIES_LOCK = threading.RLock()
 _RDT_BACKEND_CAPABILITIES: dict[str, RdtBackendCapabilities] = {
     "NIXL": RdtBackendCapabilities(
         preserve_host_payloads=True,
-        supports_target_placement=True,
+        supports_direct_target_buffers=True,
         supports_memory_pool=True,
         bind_cuda_stream=_bind_nixl_cuda_stream,
         register_memory_pool=_register_nixl_memory_pool,
         validate_runtime=_validate_nixl_runtime,
+        fetch_executor=NIXL_FETCH_EXECUTOR,
     ),
     "CUDA_IPC": RdtBackendCapabilities(
         preserve_host_payloads=False,
-        supports_target_placement=False,
+        supports_direct_target_buffers=False,
         supports_memory_pool=False,
         validate_runtime=_validate_cuda_ipc_runtime,
     ),
@@ -179,6 +184,7 @@ async def validate_rdt_runtime(backend: str, *, endpoint: str) -> None:
 
 
 __all__ = [
+    "NIXL_FETCH_EXECUTOR",
     "RayRdtConfig",
     "RdtBackendCapabilities",
     "get_rdt_backend_capabilities",

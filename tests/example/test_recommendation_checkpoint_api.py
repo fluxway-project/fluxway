@@ -33,5 +33,5 @@ def test_recommendation_examples_do_not_define_operator_checkpoint_hooks():
 
 def test_recommendation_reader_uses_controller_owned_source_progress():
     source = (EXAMPLE / "reader.py").read_text()
-    assert "StateCheckpointComponent" not in source
+    assert "InlineCheckpointComponent" not in source
     assert "RecommendationSourceDescriptor" in source

@@ -4,7 +4,7 @@ from threading import Event, get_ident
 
 import pytest
 
-from fluxway.common.runtime.io_lane import IOLane
+from fluxway.common.runtime.async_io_loop import AsyncIOThreadLoop
 
 
 @pytest.mark.asyncio
@@ -20,7 +20,7 @@ async def test_independent_loop_and_executor_capacity():
         release.wait()
 
     blocked = asyncio.create_task(asyncio.to_thread(blocker))
-    lane = IOLane("test-storage", capacity=1)
+    lane = AsyncIOThreadLoop("test-storage", capacity=1)
     try:
         await entered
 
@@ -46,7 +46,7 @@ async def test_cancelled_waiter_retains_capacity_and_close_owns_cleanup():
     entered = loop.create_future()
     release = Event()
     second_entered = Event()
-    lane = IOLane("test-storage-cancel", capacity=1)
+    lane = AsyncIOThreadLoop("test-storage-cancel", capacity=1)
 
     def blocking_write():
         loop.call_soon_threadsafe(entered.set_result, None)
@@ -88,7 +88,7 @@ async def test_cancelled_waiter_failure_is_reported_at_close():
     loop = asyncio.get_running_loop()
     entered = loop.create_future()
     release = Event()
-    lane = IOLane("test-storage-failure", capacity=1)
+    lane = AsyncIOThreadLoop("test-storage-failure", capacity=1)
 
     def write():
         loop.call_soon_threadsafe(entered.set_result, None)
@@ -119,7 +119,7 @@ async def test_abandoned_failure_blocks_queued_write_before_capacity_transfer(
     entered = asyncio.Event()
     release = Future()
     mutations = []
-    lane = IOLane("test-failure-capacity-transfer", capacity=1)
+    lane = AsyncIOThreadLoop("test-failure-capacity-transfer", capacity=1)
 
     async def failing_write():
         owner.call_soon_threadsafe(entered.set)
@@ -157,7 +157,7 @@ async def test_abandoned_failure_blocks_queued_write_before_capacity_transfer(
 
 @pytest.mark.asyncio
 async def test_observed_failure_can_be_compensated_on_same_lane():
-    lane = IOLane("test-storage-compensate", capacity=1)
+    lane = AsyncIOThreadLoop("test-storage-compensate", capacity=1)
 
     def fail():
         raise ValueError("write failure")
@@ -172,7 +172,7 @@ async def test_observed_failure_can_be_compensated_on_same_lane():
 
 @pytest.mark.asyncio
 async def test_observed_operation_cancellation_allows_later_calls_and_close():
-    lane = IOLane("test-observed-cancellation", capacity=1)
+    lane = AsyncIOThreadLoop("test-observed-cancellation", capacity=1)
 
     async def operation():
         raise asyncio.CancelledError("operation cancelled itself")
@@ -190,8 +190,8 @@ async def test_blocked_io_plane_does_not_occupy_another_plane():
     owner = asyncio.get_running_loop()
     entered = owner.create_future()
     release = Event()
-    storage = IOLane("blocked-storage", capacity=1)
-    transport = IOLane("independent-transport", capacity=1)
+    storage = AsyncIOThreadLoop("blocked-storage", capacity=1)
+    transport = AsyncIOThreadLoop("independent-transport", capacity=1)
 
     def blocking_storage():
         owner.call_soon_threadsafe(entered.set_result, None)
@@ -215,7 +215,7 @@ async def test_waiting_call_is_not_poisoned_by_failure_with_live_waiter():
     owner = asyncio.get_running_loop()
     entered = owner.create_future()
     release = Event()
-    lane = IOLane("test-observed-failure-order", capacity=1)
+    lane = AsyncIOThreadLoop("test-observed-failure-order", capacity=1)
 
     def write():
         owner.call_soon_threadsafe(entered.set_result, None)
@@ -243,7 +243,7 @@ async def test_lane_overlaps_awaitable_io_with_bounded_admission():
     owner = asyncio.get_running_loop()
     entered = [owner.create_future() for _ in range(3)]
     releases = [Future() for _ in range(3)]
-    lane = IOLane("test-concurrent-io", capacity=2)
+    lane = AsyncIOThreadLoop("test-concurrent-io", capacity=2)
 
     async def operation(index):
         owner.call_soon_threadsafe(entered[index].set_result, None)
@@ -267,8 +267,8 @@ async def test_lane_overlaps_awaitable_io_with_bounded_admission():
 
 @pytest.mark.asyncio
 async def test_lane_rejects_a_different_caller_loop():
-    lane = IOLane("test-owner-contract", capacity=1)
-    foreign = IOLane("foreign-caller", capacity=1)
+    lane = AsyncIOThreadLoop("test-owner-contract", capacity=1)
+    foreign = AsyncIOThreadLoop("foreign-caller", capacity=1)
     try:
         assert await lane.call(lambda: True)
         with pytest.raises(RuntimeError, match="owner event loops"):
@@ -282,7 +282,7 @@ async def test_delayed_lane_call_keeps_event_loop_progress_and_backpressure():
     loop = asyncio.get_running_loop()
     entered = loop.create_future()
     release = Event()
-    lane = IOLane("test-heartbeat-backpressure", capacity=1)
+    lane = AsyncIOThreadLoop("test-heartbeat-backpressure", capacity=1)
     heartbeats = 0
     heartbeat_running = True
 

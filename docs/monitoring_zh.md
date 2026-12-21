@@ -60,15 +60,15 @@ flowchart TB
         Proc -->|"独立周期采样"| WM
     end
 
-    subgraph Driver["SPMDDriver (每个 SPMD 组)"]
-        DM["DriverMonitorRuntime"]
+    subgraph Coordinator["SPMDCoordinator (每个 SPMD 组)"]
+        DM["CoordinatorMonitorRuntime"]
         AE["AnomalyEngine<br/>(异常规则 + 告警回调)"]
         Sync["SPMDSynchronizer 与 CreditManager"]
         Sync --> DM
         DM --> AE
     end
 
-    subgraph Controller["ControllerActor"]
+    subgraph Controller["ControlPlaneController"]
         CM["ControllerMonitorRuntime"]
         Ring["有界历史事件列表"]
         RayState["RayStateInspector<br/>(按需查 ray.util.state)"]
@@ -93,7 +93,7 @@ flowchart TB
     WM -->|"逐 Rank 指标 (RANK 模式)"| RayM
     WM -->|"WorkerTelemetryDigest<br/>(随 WorkerHeartbeat 上报)"| DM
     DM -->|"SPMD 聚合指标"| RayM
-    DM -->|"SpmdTelemetrySummary<br/>(随 DriverHeartbeat 上报)"| CM
+    DM -->|"SPMDTelemetrySummary<br/>(随 CoordinatorHeartbeat 上报)"| CM
     CM -->|"集群级指标"| RayM
     DM --> Disp
     CM --> Disp
@@ -109,17 +109,17 @@ flowchart TB
 
 直接构造 `AsyncBatchDispatcher` 时，容量和每批记录数必须是正整数，刷新间隔必须为有限正数。取消 `flush()` 的等待后，队列仍负责已开始的写入。退出前应等待 `close()` 完成。
 
-Worker 与 Driver 各自串行采样。Worker 在事件循环交换指标窗口，后台线程采集资源、汇总并调用同步 Sink。心跳携带最近的快照。首轮采样前摘要可能为空，慢采样时相邻心跳可能携带同一快照。Driver 根据 Worker 累计发送字节数计算增量。合批后按实际 RPC 统计批次和耗时，按请求统计排队等待。
+Worker 与 Coordinator 各自串行采样。Worker 在事件循环交换指标窗口，后台线程采集资源、汇总并调用同步 Sink。心跳携带最近的快照。首轮采样前摘要可能为空，慢采样时相邻心跳可能携带同一快照。Coordinator 根据 Worker 累计发送字节数计算增量。合批后按实际 RPC 统计批次和耗时，按请求统计排队等待。
 
-查询只读。正常停止时，Worker 和 Driver 通过已有停止 RPC 交接末次快照。成功的 `await execution.wait()` 返回后，Controller 保留每个 SPMD 的摘要和逐 Rank 详情，直到 Controller 释放。
+查询只读。正常停止时，Worker 和 Coordinator 通过已有停止 RPC 交接末次快照。成功的 `await execution.wait()` 返回后，Controller 保留每个 SPMD 的摘要和逐 Rank 详情，直到 Controller 释放。
 
 批量导出和 Controller 实时 Sink 各使用独立的有界队列，每队列默认容纳 2048 条记录。每个运行时的 `shutdown_timeout_s` 默认 30 秒，覆盖在途采样、末次采样、排空和关闭。超时抛出 `MonitorExportError`，已开始的后台写入可能仍在执行。Kafka 按批检查投递回执，OTLP 两种 HTTP 编码都使用基础依赖 `aiohttp`。
 
 ### 大集群下的指标量控制
 
 - **禁止高基数标签**：`fluxway.monitoring.catalog` 不允许将 `step`、`checkpoint_id`、`actor_id`、`pid`、`worker_id` 用作 Prometheus 标签，避免时序数据库序列数爆炸。
-- **默认按 SPMD 聚合上报（`MetricGranularity.SPMD`）**：Driver 先在本地把各个 Worker 的摘要聚合成 SPMD 级统计（均值、P95、最大值及慢节点信息），再写入 `ray.util.metrics`。需要排查单个 Rank 时，随时调用 `execution.telemetry(spmd_id, include_workers=True)` 即可拉取完整逐 Rank 明细；中小规模任务也可以显式设为 `MetricGranularity.RANK`。
-- **按角色控制导出位置（`ExportScope`）**：远程推送导出器（`OtlpExporterConfig`、`KafkaExporterConfig`）默认 `ExportScope.AGGREGATED`，只在 Driver 和 Controller 建立网络连接，避免成千上万个 Worker 同时连向 Broker；本地轮转文件导出器（`JsonlSpoolConfig`）默认 `ExportScope.ALL_ACTORS`，方便宿主机上的 Vector、FluentBit 或 OTel Collector 统一采集。
+- **默认按 SPMD 聚合上报（`MetricGranularity.SPMD`）**：Coordinator 先在本地把各个 Worker 的摘要聚合成 SPMD 级统计（均值、P95、最大值及慢节点信息），再写入 `ray.util.metrics`。需要排查单个 Rank 时，随时调用 `execution.telemetry(spmd_id, include_workers=True)` 即可拉取完整逐 Rank 明细；中小规模任务也可以显式设为 `MetricGranularity.RANK`。
+- **按角色控制导出位置（`ExportScope`）**：远程推送导出器（`OtlpExporterConfig`、`KafkaExporterConfig`）默认 `ExportScope.AGGREGATED`，只在 Coordinator 和 Controller 建立网络连接，避免成千上万个 Worker 同时连向 Broker；本地轮转文件导出器（`JsonlSpoolConfig`）默认 `ExportScope.ALL_ACTORS`，方便宿主机上的 Vector、FluentBit 或 OTel Collector 统一采集。
 
 ## 配置与异常处理
 
@@ -180,23 +180,23 @@ def train_step(batch):
 
 ## 内置异常检测与只读回调
 
-`AnomalyEngine` 在 Driver 和 Controller 周期性评估内置规则，并按 `thresholds.cooldown_s` 做冷却去重：
+`AnomalyEngine` 在 Coordinator 和 Controller 周期性评估内置规则，并按 `thresholds.cooldown_s` 做冷却去重：
 
 | 规则 ID | 检测内容 | 运行位置 |
 | --- | --- | --- |
-| `worker_stall` | 运行或阻塞中的 Worker 超过 `thresholds.worker_stall_s` 无已提交步数推进 | Driver |
-| `straggler_rank` | 单个 Rank 的平均步耗时达到中位数的 `thresholds.straggler_ratio` 倍以上 | Driver |
-| `rank_skew` | 存在 Worker 因达到 `max_rank_step_skew` 上限而被阻塞 | Driver |
-| `memory_pressure` | 设备分配器显存占比达到 `thresholds.memory_pressure_ratio` 或进程 RSS 达到 `rss_pressure_bytes` | Driver |
-| `direct_placement_fallback_spike` | 采样数达到 `fallback_min_samples` 且直写装配回退率达到 `fallback_spike_ratio` | Driver |
-| `backpressure_saturation` | 处于背压等待状态的 Worker 比例达到 `backpressure_worker_ratio` | Driver |
-| `heartbeat_degraded` | Driver 心跳间隔达到 `heartbeat_degraded_ratio * heartbeat_timeout` | Controller |
+| `worker_stall` | 运行或阻塞中的 Worker 超过 `thresholds.worker_stall_s` 无已提交步数推进 | Coordinator |
+| `straggler_rank` | 单个 Rank 的平均步耗时达到中位数的 `thresholds.straggler_ratio` 倍以上 | Coordinator |
+| `rank_skew` | 存在 Worker 因达到 `max_rank_step_skew` 上限而被阻塞 | Coordinator |
+| `memory_pressure` | 设备分配器显存占比达到 `thresholds.memory_pressure_ratio` 或进程 RSS 达到 `rss_pressure_bytes` | Coordinator |
+| `direct_placement_fallback_spike` | 采样数达到 `fallback_min_samples` 且直写装配回退率达到 `fallback_spike_ratio` | Coordinator |
+| `backpressure_saturation` | 处于背压等待状态的 Worker 比例达到 `backpressure_worker_ratio` | Coordinator |
+| `heartbeat_degraded` | Coordinator 心跳间隔达到 `heartbeat_degraded_ratio * heartbeat_timeout_s` | Controller |
 
 可以通过 `register_anomaly_rule()` 注册自定义规则，或通过 `register_anomaly_hook()` 注册告警/诊断回调。监控回调只能读取和通知，不会暂停、杀死或取消作业。
 
 ## Eager 模式支持
 
-监控同样支持在本地直接调用 `@fw.operator`（在 `operator_context(...)` 内直接执行，无需启动 Controller/Driver/Worker），也支持动态 Eager 调度模式（`step=None`、`GraphExecutionMode.STRICT_SYNC`）：
+监控同样支持在本地直接调用 `@fw.operator`（在 `operator_context(...)` 内直接执行，无需启动 Controller/Coordinator/Worker），也支持动态 Eager 调度模式（`step=None`、`GraphExecutionMode.STRICT_SYNC`）：
 
 - 未开启 Eager 监控会话时，`fw.metrics.*` 和直接算子调用几乎零开销，且不依赖 Ray。
 - 使用 `fw.monitoring.eager_session()`（支持 `with` 和 `async with`）即可用同一套运行时和 Sink 统计步数、耗时、自定义指标和算子异常：
@@ -276,7 +276,7 @@ cfg = fw.MonitorConfig(batch_exporters=(MyExporterConfig(endpoint="https://metri
 | `collectors/` | 进程/分配器内存采集（`process.py`）与按需 Ray State API 查询（`ray_state.py`） |
 | `sinks/` | 同步指标与事件输出（`ray_metrics.py`、`ray_events.py`、`logging_sink.py`、`memory.py`） |
 | `exporters/` | 异步批量导出器及各自的配置类（`jsonl_spool.py`、`otlp.py`、`kafka.py`） |
-| `runtimes/` | `WorkerMonitorRuntime`、`DriverMonitorRuntime`、`ControllerMonitorRuntime` 与 `EagerMonitorSession` |
+| `runtimes/` | `WorkerMonitorRuntime`、`CoordinatorMonitorRuntime`、`ControllerMonitorRuntime` 与 `EagerMonitorSession` |
 | `user_api.py` | `fw.metrics` 用户接口（`record`、`inc`、`observe`、`enabled`） |
 
 ## 可选依赖安装

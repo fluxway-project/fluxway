@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 from fluxway.spmd_runtime.worker.local_plan import (
-    LocalStepNodeKind,
+    LocalStepStageKind,
     LocalStepPlan,
     LocalStepPlanExecutor,
     MappingCallableRegistry,
@@ -23,7 +23,7 @@ def _make_executor() -> LocalStepPlanExecutor:
 def test_plan_rejects_invalid_metadata_at_construction():
     with pytest.raises(ValueError, match="dependency_offsets length"):
         LocalStepPlan(
-            node_kinds=(int(LocalStepNodeKind.CALL),),
+            node_kinds=(int(LocalStepStageKind.CALL),),
             callable_ids=("op",),
             lock_keys=((),),
             dependency_offsets=(0,),
@@ -33,7 +33,7 @@ def test_plan_rejects_invalid_metadata_at_construction():
 
 
 def test_plan_freezes_sequence_inputs_before_caching_derived_state():
-    node_kinds = [int(LocalStepNodeKind.CALL)]
+    node_kinds = [int(LocalStepStageKind.CALL)]
     callable_ids = ["op"]
     plan = LocalStepPlan(
         node_kinds=node_kinds,
@@ -44,10 +44,10 @@ def test_plan_freezes_sequence_inputs_before_caching_derived_state():
         result_node=0,
     )
 
-    node_kinds.append(int(LocalStepNodeKind.SEND))
+    node_kinds.append(int(LocalStepStageKind.SEND))
     callable_ids.clear()
 
-    assert plan.node_kinds == (int(LocalStepNodeKind.CALL),)
+    assert plan.node_kinds == (int(LocalStepStageKind.CALL),)
     assert plan.callable_ids == ("op",)
     assert plan._serial_chain
 
@@ -101,7 +101,7 @@ async def test_same_resource_nodes_are_serialized():
         return 2
 
     plan = LocalStepPlan(
-        node_kinds=(int(LocalStepNodeKind.CALL), int(LocalStepNodeKind.CALL)),
+        node_kinds=(int(LocalStepStageKind.CALL), int(LocalStepStageKind.CALL)),
         callable_ids=("first", "second"),
         lock_keys=(("shared",), ("shared",)),
         dependency_offsets=(0, 0, 0),
@@ -138,7 +138,7 @@ async def test_different_resources_can_overlap():
         return 2
 
     plan = LocalStepPlan(
-        node_kinds=(int(LocalStepNodeKind.CALL), int(LocalStepNodeKind.CALL)),
+        node_kinds=(int(LocalStepStageKind.CALL), int(LocalStepStageKind.CALL)),
         callable_ids=("first", "second"),
         lock_keys=(("a",), ("b",)),
         dependency_offsets=(0, 0, 0),
@@ -218,7 +218,7 @@ async def test_compiled_instance_lock_waits_for_all_named_resources():
 async def test_missing_runtime_callable_raises():
     executor = _make_executor()
     plan = LocalStepPlan(
-        node_kinds=(int(LocalStepNodeKind.SEND),),
+        node_kinds=(int(LocalStepStageKind.SEND),),
         callable_ids=("",),
         lock_keys=((),),
         dependency_offsets=(0, 0),
@@ -258,10 +258,10 @@ async def test_wait_call_send_barrier_dependency_chain():
 
     plan = LocalStepPlan(
         node_kinds=(
-            int(LocalStepNodeKind.WAIT),
-            int(LocalStepNodeKind.CALL),
-            int(LocalStepNodeKind.SEND),
-            int(LocalStepNodeKind.BARRIER),
+            int(LocalStepStageKind.WAIT),
+            int(LocalStepStageKind.CALL),
+            int(LocalStepStageKind.SEND),
+            int(LocalStepStageKind.BARRIER),
         ),
         callable_ids=("wait", "call", "send", "commit"),
         lock_keys=((),) * 4,
@@ -334,7 +334,7 @@ async def test_barrier_observes_send_future_exception():
         await send_future
 
     plan = LocalStepPlan(
-        node_kinds=(int(LocalStepNodeKind.SEND), int(LocalStepNodeKind.BARRIER)),
+        node_kinds=(int(LocalStepStageKind.SEND), int(LocalStepStageKind.BARRIER)),
         callable_ids=("send", "commit"),
         lock_keys=((), ()),
         dependency_offsets=(0, 0, 1),
@@ -402,10 +402,10 @@ async def test_transitive_dependency_chain_uses_serial_execution():
 
     plan = LocalStepPlan(
         node_kinds=(
-            int(LocalStepNodeKind.WAIT),
-            int(LocalStepNodeKind.CALL),
-            int(LocalStepNodeKind.SEND),
-            int(LocalStepNodeKind.BARRIER),
+            int(LocalStepStageKind.WAIT),
+            int(LocalStepStageKind.CALL),
+            int(LocalStepStageKind.SEND),
+            int(LocalStepStageKind.BARRIER),
         ),
         callable_ids=("wait", "call", "send", "commit"),
         lock_keys=((),) * 4,

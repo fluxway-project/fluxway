@@ -83,7 +83,7 @@ def phase_policy(phase: str) -> AsyncPolicy:
 
 
 def build_graph() -> fw.Graph:
-    builder = fw.Builder()
+    builder = fw.GraphBuilder()
     declarations: tuple[tuple[str, type, dict[str, Any]], ...] = (
         ("reader", Reader, {"read": {"output_sharding": {"batch": REPLICATED}}}),
         (

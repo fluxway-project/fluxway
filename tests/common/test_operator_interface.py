@@ -4,7 +4,7 @@ import pytest
 from fluxway.common.graph.decorators import operator, data_type
 from fluxway.common.graph.policy import (
     AsyncPolicy,
-    BarrierType,
+    InputBarrierType,
     SchedulePolicy,
     StatePolicy,
 )
@@ -157,7 +157,7 @@ def test_operator_local_pipeline_metadata():
     assert meta_relaxed.runtime_policy.pipeline_depth == 8
     assert meta_relaxed.runtime_policy.commit_policy == "relaxed"
     assert meta_relaxed.runtime_policy.state.access == "thread_safe"
-    assert meta_relaxed.runtime_policy.state.resources == ()
+    assert meta_relaxed.runtime_policy.state.lock_domains == ()
 
 
 def test_operator_async_policy_lowering():
@@ -175,7 +175,7 @@ def test_operator_async_policy_lowering():
     assert meta_pipe.runtime_policy.pipeline_depth == 4
     assert meta_pipe.runtime_policy.priority == 3
     assert meta_pipe.runtime_policy.state.access == "exclusive"
-    assert meta_pipe.runtime_policy.state.resources == ("dense",)
+    assert meta_pipe.runtime_policy.state.lock_domains == ("dense",)
     assert meta_pipe.runtime_policy.max_async_lag == 3
     assert meta_pipe.runtime_policy.max_inflight_steps == 3
 
@@ -189,7 +189,7 @@ def test_operator_async_policy_lowering():
     assert meta_window.runtime_policy.state.access == "thread_safe"
     assert meta_window.runtime_policy.schedule.kind == "deadline_boost"
     assert meta_window.runtime_policy.schedule.boost_priority == 150
-    assert meta_window.barrier_config.type is BarrierType.STANDARD
+    assert meta_window.barrier_config.type is InputBarrierType.STANDARD
 
     meta_graph = getattr(
         AsyncPolicySPMD.phase_graph_train, "_fluxway_operator_spec", None
@@ -243,14 +243,14 @@ def test_operator_rejects_invalid_async_policy():
     with pytest.raises(ValueError, match="nonempty"):
         StatePolicy.exclusive(" ")
 
-    assert StatePolicy.exclusive("table", "cache", "table").resources == (
+    assert StatePolicy.exclusive("table", "cache", "table").lock_domains == (
         "cache",
         "table",
     )
     with pytest.raises(ValueError):
         StatePolicy.exclusive(*[("table", "cache")])  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="cannot declare"):
-        StatePolicy(access="thread_safe", resources=("table",))
+        StatePolicy(access="thread_safe", lock_domains=("table",))
 
     with pytest.raises(ValueError, match="depth <= max_staleness"):
         AsyncPolicy.bounded_stale(depth=4, max_staleness=2)

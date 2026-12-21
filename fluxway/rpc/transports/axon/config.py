@@ -25,7 +25,7 @@ def coerce_axon_completion_mode(value: AxonCompletionMode | str) -> AxonCompleti
 
 
 @runtime_checkable
-class RetentionStrategy(Protocol):
+class AxonBulkRetentionStrategy(Protocol):
     """OCP hook wrapping received bulk tensors (e.g. deferred-materialization handles)."""
 
     def wrap_received_bulk(
@@ -40,7 +40,7 @@ class AxonTransportConfig(TransportConfig):
     thread_pool_size: int | None = None
     allow_heterogeneous_host_metadata: bool = True
     memory_policy_factory: Callable[[WorkerTransportContext], Any] | None = None
-    retention_strategy: RetentionStrategy | None = None
+    retention_strategy: AxonBulkRetentionStrategy | None = None
 
     def __post_init__(self) -> None:
         if type(self.timeout_ms) is not int or self.timeout_ms <= 0:
@@ -63,6 +63,6 @@ class AxonTransportConfig(TransportConfig):
 __all__ = [
     "AxonCompletionMode",
     "AxonTransportConfig",
-    "RetentionStrategy",
+    "AxonBulkRetentionStrategy",
     "coerce_axon_completion_mode",
 ]

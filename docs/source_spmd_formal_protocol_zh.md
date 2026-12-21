@@ -41,7 +41,7 @@ assert direct.storage_locator == "file-0"
 描述一个训练步中的区间，`SourceWorkKey(epoch, step, assignment_id)` 标识它。
 任务模型统一计算一次规范的 MessagePack 摘要。
 
-`CompiledSegment` 将逻辑任务的一部分分给工作进程，并携带训练步和任务标识。
+`CompiledWorkSpan` 将逻辑任务的一部分分给工作进程，并携带训练步和任务标识。
 `WorkerLayoutDescriptor` 是共用的传输编码。一个任务可以跨多个进程；发布时检查
 覆盖完整且没有空隙或重叠。领取必须匹配已发布区间，不能抢占已有租约。
 

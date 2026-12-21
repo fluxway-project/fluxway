@@ -10,21 +10,23 @@ from fluxway.common.types import (
     DrainBoundary,
     DrainEvent,
     DrainEventKind,
-    DriverEvent,
-    DriverState,
+    CoordinatorEvent,
+    CoordinatorState,
 )
 from fluxway.common.types.drain import DrainAdmission, GraphModeDrainStrategy
-from fluxway.control_plane.controller import ControllerActor
+from fluxway.control_plane.controller import ControlPlaneController
 from fluxway.control_plane.lifecycle import ExecutionLifecycle
 from fluxway.control_plane.state_machine import ControllerStateMachine
 from fluxway.control_plane.spmd_manager.manager import SPMDHandle, SPMDManager
-from fluxway.spmd_runtime.driver.driver import SPMDDriver
-from fluxway.spmd_runtime.driver.snapshot.orchestrator import SnapshotOrchestrator
-from fluxway.spmd_runtime.driver.state_machine import DriverStateMachine
-from fluxway.spmd_runtime.driver.synchronizer import SPMDSynchronizer
+from fluxway.spmd_runtime.coordinator.coordinator import SPMDCoordinator
+from fluxway.spmd_runtime.coordinator.checkpoint.orchestrator import (
+    CoordinatorCheckpointOrchestrator,
+)
+from fluxway.spmd_runtime.coordinator.state_machine import CoordinatorStateMachine
+from fluxway.spmd_runtime.coordinator.synchronizer import SPMDSynchronizer
 
-Controller = cast(Any, ControllerActor).__ray_metadata__.modified_class
-Driver = cast(Any, SPMDDriver).__ray_metadata__.modified_class
+Controller = cast(Any, ControlPlaneController).__ray_metadata__.modified_class
+Coordinator = cast(Any, SPMDCoordinator).__ray_metadata__.modified_class
 
 
 def harness(count=2):
@@ -35,7 +37,7 @@ def harness(count=2):
     controller._drain_boundary_lock = asyncio.Lock()
     controller._admission = None
     controller._checkpoint_task = None
-    controller._drained_drivers = set()
+    controller._drained_coordinators = set()
     controller._source_control = None
     controller._profiler_runtime = SimpleNamespace(enabled=False)
     controller._checkpointer = None
@@ -55,16 +57,18 @@ def harness(count=2):
     receivers = {}
     handles = {}
     for index in range(count):
-        name = f"driver{index}"
+        name = f"coordinator{index}"
         sync = SPMDSynchronizer(name, 1)
         sync.register_expected_ops(("read",))
         local = SimpleNamespace(spmd_id=name)
-        local._submit_driver_effect = lambda operation, args=(), **_: operation(*args)
-        fsm = DriverStateMachine(local)
-        fsm.require_transition(DriverEvent.INIT_COMPLETE)
+        local._submit_coordinator_effect = lambda operation, args=(), **_: operation(
+            *args
+        )
+        fsm = CoordinatorStateMachine(local)
+        fsm.require_transition(CoordinatorEvent.INIT_COMPLETE)
         local.state_machine = fsm
         local.spmd_synchronizer = sync
-        local._notify_driver_components = AsyncMock()
+        local._notify_coordinator_components = AsyncMock()
         local._profiler_runtime = SimpleNamespace(enabled=False)
         local._report_flow_control_state = lambda: None
 
@@ -77,7 +81,7 @@ def harness(count=2):
         local.executor = SimpleNamespace(
             start_source_operators=source, activate_execution=AsyncMock()
         )
-        receiver = SnapshotOrchestrator(
+        receiver = CoordinatorCheckpointOrchestrator(
             name,
             SimpleNamespace(set_drain_boundary=install),
             sync,
@@ -91,10 +95,10 @@ def harness(count=2):
 
         async def activate(local=local, name=name):
             calls.append((name, "activate"))
-            await Driver.activate_execution(local)
+            await Coordinator.activate_execution(local)
 
         async def start_source(local=local):
-            await Driver.start_source_operators(local)
+            await Coordinator.start_source_operators(local)
 
         handles[name] = SimpleNamespace(
             activate_execution=SimpleNamespace(remote=activate),
@@ -107,9 +111,9 @@ def harness(count=2):
         nodes=dict.fromkeys(handles),
     )
     controller._spmd_manager = SPMDManager()
-    for spmd_id, driver in handles.items():
+    for spmd_id, coordinator in handles.items():
         handle = SPMDHandle(spmd_id)
-        handle.set_driver_handle(driver)
+        handle.set_coordinator_handle(coordinator)
         controller._spmd_manager.register_spmd(spmd_id, handle)
 
     async def initialize():
@@ -126,7 +130,7 @@ def harness(count=2):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cut", [0, 3, None])
-@pytest.mark.parametrize("phase", ["ready", "layout", "drivers", "sources"])
+@pytest.mark.parametrize("phase", ["ready", "layout", "coordinators", "sources"])
 async def test_startup_waits_for_all_receivers(cut, phase):
     controller, handles, receivers, calls = harness()
     entered, release = asyncio.Event(), asyncio.Event()
@@ -138,10 +142,10 @@ async def test_startup_waits_for_all_receivers(cut, phase):
     else:
         if phase == "layout":
             original = controller.activate_source_layout_from_descriptor
-        elif phase == "drivers":
-            original = handles["driver1"].activate_execution.remote
+        elif phase == "coordinators":
+            original = handles["coordinator1"].activate_execution.remote
         else:
-            original = handles["driver1"].start_source_operators.remote
+            original = handles["coordinator1"].start_source_operators.remote
 
         async def pause():
             entered.set()
@@ -150,10 +154,10 @@ async def test_startup_waits_for_all_receivers(cut, phase):
 
         if phase == "layout":
             controller.activate_source_layout_from_descriptor = pause
-        elif phase == "drivers":
-            handles["driver1"].activate_execution.remote = pause
+        elif phase == "coordinators":
+            handles["coordinator1"].activate_execution.remote = pause
         else:
-            handles["driver1"].start_source_operators.remote = pause
+            handles["coordinator1"].start_source_operators.remote = pause
     startup = asyncio.create_task(controller.start())
     if phase != "ready":
         await asyncio.wait_for(entered.wait(), 2)
@@ -167,12 +171,12 @@ async def test_startup_waits_for_all_receivers(cut, phase):
     await asyncio.wait_for(startup, 2)
     target = 10 if cut is None else cut
     assert [call for call in calls if len(call) > 1 and call[1] == "admit"] == [
-        ("driver0", "admit", target),
-        ("driver1", "admit", target),
+        ("coordinator0", "admit", target),
+        ("coordinator1", "admit", target),
     ]
     if cut == 0 and phase != "sources":
         assert not any("source" in call for call in calls)
-    expected_state = DriverState.DRAINED if cut == 0 else DriverState.DRAINING
+    expected_state = CoordinatorState.DRAINED if cut == 0 else CoordinatorState.DRAINING
     assert all(r.state_machine.state is expected_state for r in receivers.values())
     assert controller.state_machine.state is ControllerState.RUNNING
 
@@ -184,7 +188,7 @@ async def test_failed_activation_never_admits():
     async def fail():
         raise RuntimeError("activation failed")
 
-    handles["driver1"].activate_execution.remote = fail
+    handles["coordinator1"].activate_execution.remote = fail
     with pytest.raises(RuntimeError, match="activation failed"):
         await controller.start()
     assert (
@@ -196,23 +200,23 @@ async def test_failed_activation_never_admits():
 @pytest.mark.asyncio
 async def test_ready_receiver_rejection_does_not_poison_replay():
     _, _, receivers, calls = harness(1)
-    receiver = receivers["driver0"]
+    receiver = receivers["coordinator0"]
     admission = DrainAdmission(1, 3)
     with pytest.raises(RuntimeError, match="drain requires"):
         await receiver.request_drain(admission)
     assert receiver._admission is None
-    receiver.state_machine.require_transition(DriverEvent.START)
-    receiver.state_machine.require_transition(DriverEvent.ACTIVATION_COMPLETE)
+    receiver.state_machine.require_transition(CoordinatorEvent.START)
+    receiver.state_machine.require_transition(CoordinatorEvent.ACTIVATION_COMPLETE)
     await receiver.request_drain(admission)
-    assert calls == [("driver0", "admit", 3)]
+    assert calls == [("coordinator0", "admit", 3)]
 
 
 @pytest.mark.asyncio
 async def test_receiver_duplicate_awaits_failed_application():
     _, _, receivers, _ = harness(1)
-    receiver = receivers["driver0"]
-    receiver.state_machine.require_transition(DriverEvent.START)
-    receiver.state_machine.require_transition(DriverEvent.ACTIVATION_COMPLETE)
+    receiver = receivers["coordinator0"]
+    receiver.state_machine.require_transition(CoordinatorEvent.START)
+    receiver.state_machine.require_transition(CoordinatorEvent.ACTIVATION_COMPLETE)
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def fail(admission):
@@ -241,7 +245,9 @@ async def test_concurrent_delivery_waits_for_one_application():
     await asyncio.gather(
         *(controller._execution_lifecycle.deliver_current() for _ in range(10))
     )
-    assert [call for call in calls if "admit" in call] == [("driver0", "admit", 10)]
+    assert [call for call in calls if "admit" in call] == [
+        ("coordinator0", "admit", 10)
+    ]
 
 
 @pytest.mark.asyncio
@@ -258,7 +264,7 @@ async def test_cancelled_admission_waiter_does_not_lose_late_failure():
 
         return asyncio.create_task(operation())
 
-    handles["driver0"].request_drain.remote = fail_later
+    handles["coordinator0"].request_drain.remote = fail_later
     request = asyncio.create_task(
         controller._reduce_drain_event(
             DrainEvent(DrainEventKind.TERMINAL_OBSERVATION, 2)
@@ -293,7 +299,7 @@ async def test_new_revision_completes_while_old_admission_waits():
             entered.set()
             await release.wait()
 
-    handles["driver0"].request_drain.remote = receive
+    handles["coordinator0"].request_drain.remote = receive
     old = asyncio.create_task(
         controller._reduce_drain_event(
             DrainEvent(DrainEventKind.TERMINAL_OBSERVATION, 7)
@@ -318,8 +324,8 @@ async def test_new_revision_completes_while_old_admission_waits():
 async def test_preflight_failure_enters_failure_lifecycle():
     controller, _, _, _ = harness(1)
     await controller.start()
-    controller.spmd_manager.release_all_driver_handles()
-    with pytest.raises(RuntimeError, match="Driver handle not set"):
+    controller.spmd_manager.release_all_coordinator_handles()
+    with pytest.raises(RuntimeError, match="Coordinator handle not set"):
         await controller._reduce_drain_event(
             DrainEvent(DrainEventKind.TERMINAL_OBSERVATION, 2)
         )
@@ -343,8 +349,8 @@ async def test_admission_failure_reclaims_slow_peer_without_self_await():
         await waiting.wait()
         raise RuntimeError("peer failed")
 
-    handles["driver0"].request_drain.remote = slow
-    handles["driver1"].request_drain.remote = fail
+    handles["coordinator0"].request_drain.remote = slow
+    handles["coordinator1"].request_drain.remote = fail
     with pytest.raises(RuntimeError, match="peer failed"):
         await controller._reduce_drain_event(
             DrainEvent(DrainEventKind.TERMINAL_OBSERVATION, 2)
@@ -352,7 +358,7 @@ async def test_admission_failure_reclaims_slow_peer_without_self_await():
     assert (
         await controller.state_machine.wait_until_terminal(2) is ControllerState.FAILED
     )
-    assert not controller.spmd_manager._pending_driver_calls
+    assert not controller.spmd_manager._pending_coordinator_calls
     assert not controller._execution_lifecycle._operations
     controller._finalize_runtime.assert_awaited_once()
 
@@ -368,11 +374,11 @@ async def test_reductions_before_delivery_task_starts_do_not_lose_terminal():
             DrainEvent(DrainEventKind.TERMINAL_OBSERVATION, 2)
         ),
     )
-    assert ("driver0", "admit", 2) in calls
+    assert ("coordinator0", "admit", 2) in calls
 
 
 @pytest.mark.asyncio
-async def test_resume_defers_terminal_until_every_driver_resumed():
+async def test_resume_defers_terminal_until_every_coordinator_resumed():
     controller, handles, receivers, calls = harness()
     await controller.start()
     for receiver in receivers.values():
@@ -386,14 +392,14 @@ async def test_resume_defers_terminal_until_every_driver_resumed():
         DrainEvent(DrainEventKind.CHECKPOINT_COMMITTED, 10)
     )
     entered, release = asyncio.Event(), asyncio.Event()
-    original = handles["driver1"].resume.remote
+    original = handles["coordinator1"].resume.remote
 
     async def pause():
         entered.set()
         await release.wait()
         await original()
 
-    handles["driver1"].resume.remote = pause
+    handles["coordinator1"].resume.remote = pause
     continuation = asyncio.create_task(controller._resume_and_schedule_next_drain())
     await asyncio.wait_for(entered.wait(), 2)
     assert controller.state_machine.state is ControllerState.RESUMING
@@ -404,8 +410,8 @@ async def test_resume_defers_terminal_until_every_driver_resumed():
     release.set()
     await asyncio.wait_for(continuation, 2)
     assert [call for call in calls if len(call) == 3 and call[2] == 12] == [
-        ("driver0", "admit", 12),
-        ("driver1", "admit", 12),
+        ("coordinator0", "admit", 12),
+        ("coordinator1", "admit", 12),
     ]
 
 
@@ -418,7 +424,7 @@ async def test_failed_resume_does_not_open_next_gate():
     async def fail():
         raise RuntimeError("resume failed")
 
-    handles["driver0"].resume.remote = fail
+    handles["coordinator0"].resume.remote = fail
     with pytest.raises(RuntimeError, match="resume failed"):
         await controller._resume_and_schedule_next_drain()
     assert (
@@ -449,12 +455,12 @@ async def test_drained_save_commit_resume_or_complete(terminal):
     if terminal:
         controller._async_step_manager._config.max_steps = 10
     await controller.start()
-    receiver = receivers["driver0"]
+    receiver = receivers["coordinator0"]
     receiver.synchronizer.report_worker_op_completed(0, "read", 10)
     notification = receiver._drained_component_notification
     assert notification is not None
     await notification
-    await controller.report_driver_drained("driver0", controller._admission)
+    await controller.report_coordinator_drained("coordinator0", controller._admission)
     await asyncio.wait_for(controller._checkpoint_task, 2)
     assert controller._drain_boundary.committed_cut == 10
     controller._checkpointer.save.assert_awaited_once()
@@ -463,14 +469,16 @@ async def test_drained_save_commit_resume_or_complete(terminal):
             await controller.state_machine.wait_until_terminal(2)
             is ControllerState.COMPLETED
         )
-        assert receiver.state_machine.state is DriverState.DRAINED
-        assert [call for call in calls if "admit" in call] == [("driver0", "admit", 10)]
+        assert receiver.state_machine.state is CoordinatorState.DRAINED
+        assert [call for call in calls if "admit" in call] == [
+            ("coordinator0", "admit", 10)
+        ]
     else:
         assert controller.state_machine.state is ControllerState.RUNNING
-        assert receiver.state_machine.state is DriverState.DRAINING
+        assert receiver.state_machine.state is CoordinatorState.DRAINING
         assert [call for call in calls if "admit" in call] == [
-            ("driver0", "admit", 10),
-            ("driver0", "admit", 20),
+            ("coordinator0", "admit", 10),
+            ("coordinator0", "admit", 20),
         ]
 
 
@@ -481,19 +489,21 @@ async def test_failed_save_is_visible_and_never_resumes():
         save=AsyncMock(side_effect=RuntimeError("save failed"))
     )
     await controller.start()
-    receiver = receivers["driver0"]
+    receiver = receivers["coordinator0"]
     receiver.synchronizer.report_worker_op_completed(0, "read", 10)
     notification = receiver._drained_component_notification
     assert notification is not None
     await notification
-    await controller.report_driver_drained("driver0", controller._admission)
+    await controller.report_coordinator_drained("coordinator0", controller._admission)
     with pytest.raises(RuntimeError, match="save failed"):
         await asyncio.wait_for(controller._checkpoint_task, 2)
     assert (
         await controller.state_machine.wait_until_terminal(2) is ControllerState.FAILED
     )
     assert controller._drain_boundary.committed_cut is None
-    assert [call for call in calls if "admit" in call] == [("driver0", "admit", 10)]
+    assert [call for call in calls if "admit" in call] == [
+        ("coordinator0", "admit", 10)
+    ]
 
 
 @pytest.mark.asyncio
@@ -512,7 +522,7 @@ async def test_restore_precedes_layout_and_admits_from_committed_cut():
     controller._checkpointer = SimpleNamespace(restore=restore)
     assert await controller.start("latest") == 17
     assert calls[:2] == [("restore",), ("layout",)]
-    assert calls[-1] == ("driver0", "admit", 27)
+    assert calls[-1] == ("coordinator0", "admit", 27)
 
 
 @pytest.mark.asyncio
@@ -530,7 +540,7 @@ async def test_admission_rpc_failure_enters_failed_lifecycle():
     controller, handles, _, calls = harness(1)
     await controller.start()
     failed = AsyncMock(side_effect=RuntimeError("admission delivery failed"))
-    handles["driver0"].request_drain.remote = failed
+    handles["coordinator0"].request_drain.remote = failed
     with pytest.raises(RuntimeError, match="admission delivery failed"):
         await controller._reduce_drain_event(
             DrainEvent(DrainEventKind.TERMINAL_OBSERVATION, 2)
@@ -540,7 +550,9 @@ async def test_admission_rpc_failure_enters_failed_lifecycle():
     )
     await controller._execution_lifecycle.deliver_current()
     failed.assert_awaited_once()
-    assert [call for call in calls if "admit" in call] == [("driver0", "admit", 10)]
+    assert [call for call in calls if "admit" in call] == [
+        ("coordinator0", "admit", 10)
+    ]
 
 
 @pytest.mark.asyncio
@@ -555,12 +567,12 @@ async def test_checkpoint_requires_configured_owner():
 
 
 @pytest.mark.asyncio
-async def test_terminal_shortening_progresses_while_old_driver_rpc_waits():
+async def test_terminal_shortening_progresses_while_old_coordinator_rpc_waits():
     controller, handles, receivers, calls = harness(1)
     await controller._execution_lifecycle.fanout("activate_execution")
     controller.state_machine._state = ControllerState.RUNNING
     entered, release = asyncio.Event(), asyncio.Event()
-    original = handles["driver0"].request_drain.remote
+    original = handles["coordinator0"].request_drain.remote
 
     async def delayed_reply(admission):
         await original(admission)
@@ -568,7 +580,7 @@ async def test_terminal_shortening_progresses_while_old_driver_rpc_waits():
             entered.set()
             await release.wait()
 
-    handles["driver0"].request_drain.remote = delayed_reply
+    handles["coordinator0"].request_drain.remote = delayed_reply
     periodic = asyncio.create_task(
         controller._reduce_drain_event(DrainEvent(DrainEventKind.PERIODIC_REQUEST, 10))
     )
@@ -580,15 +592,15 @@ async def test_terminal_shortening_progresses_while_old_driver_rpc_waits():
             ),
             2,
         )
-        assert receivers["driver0"].synchronizer.drain_step_count == 2
+        assert receivers["coordinator0"].synchronizer.drain_step_count == 2
         assert not controller._drain_boundary_lock.locked()
         assert not periodic.done()
     finally:
         release.set()
         await asyncio.wait_for(periodic, 2)
     assert [call for call in calls if "admit" in call] == [
-        ("driver0", "admit", 10),
-        ("driver0", "admit", 2),
+        ("coordinator0", "admit", 10),
+        ("coordinator0", "admit", 2),
     ]
 
 
@@ -611,7 +623,7 @@ async def test_failure_and_cancellation_respect_export_on_failure(
         fail_cfg, process_name="controller"
     )
     await controller.start()
-    handles["driver0"].request_drain.remote = AsyncMock(
+    handles["coordinator0"].request_drain.remote = AsyncMock(
         side_effect=RuntimeError("boom")
     )
     with pytest.raises(RuntimeError, match="boom"):
@@ -754,16 +766,16 @@ async def test_report_spmd_completed_waits_for_all_spmds():
     controller, _, _, _ = harness(2)
     controller.state_machine._state = ControllerState.RUNNING
     controller._heartbeat_manager = SimpleNamespace(
-        get_driver_heartbeat=AsyncMock(return_value=object())
+        get_coordinator_heartbeat=AsyncMock(return_value=object())
     )
 
-    await controller.report_spmd_completed("driver0")
+    await controller.report_spmd_completed("coordinator0")
     assert controller.state_machine.state is ControllerState.RUNNING
 
     with pytest.raises(ValueError, match="Unknown SPMD"):
         await controller.report_spmd_completed("nonexistent")
 
-    await controller.report_spmd_completed("driver1")
+    await controller.report_spmd_completed("coordinator1")
     assert controller.state_machine.state in (
         ControllerState.COMPLETING,
         ControllerState.COMPLETED,

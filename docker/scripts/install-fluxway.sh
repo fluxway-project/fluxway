@@ -82,20 +82,6 @@ if [[ "${AUTO_CUDA}" == "true" ]]; then
     fi
 fi
 
-if [[ -n "${PIP_GROUPS}" ]]; then
-    declare -a GROUP_ARGS=()
-    IFS=',' read -r -a RAW_GROUPS <<< "${PIP_GROUPS}"
-    for grp in "${RAW_GROUPS[@]}"; do
-        trimmed="${grp//[[:space:]]/}"
-        if [[ -n "${trimmed}" ]]; then
-            GROUP_ARGS+=(--group "${trimmed}")
-        fi
-    done
-    if [[ ${#GROUP_ARGS[@]} -gt 0 ]]; then
-        (cd "${SRC_DIR}" && python3 -m pip install "${GROUP_ARGS[@]}")
-    fi
-fi
-
 WHEEL_DIR="$(mktemp -d /tmp/fluxway-wheel.XXXXXX)"
 trap 'rm -rf "${WHEEL_DIR}"' EXIT
 
@@ -112,10 +98,21 @@ if [[ ${#EXTRA_LIST[@]} -gt 0 ]]; then
     SPEC="${WHEEL_PATH}[${JOINED_EXTRAS}]"
 fi
 
+declare -a GROUP_ARGS=()
+if [[ -n "${PIP_GROUPS}" ]]; then
+    IFS=',' read -r -a RAW_GROUPS <<< "${PIP_GROUPS}"
+    for grp in "${RAW_GROUPS[@]}"; do
+        trimmed="${grp//[[:space:]]/}"
+        if [[ -n "${trimmed}" ]]; then
+            GROUP_ARGS+=(--group "${SRC_DIR}/pyproject.toml:${trimmed}")
+        fi
+    done
+fi
+
 declare -a PIP_INSTALL_ARGS=()
 if [[ "${UPGRADE}" == "true" ]]; then
     PIP_INSTALL_ARGS+=(--upgrade)
 fi
 
-python3 -m pip install "${PIP_INSTALL_ARGS[@]}" "${SPEC}"
+python3 -m pip install "${PIP_INSTALL_ARGS[@]}" "${GROUP_ARGS[@]}" "${SPEC}"
 python3 -I -c "import fluxway"

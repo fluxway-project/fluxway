@@ -6,7 +6,7 @@ import pytest
 
 from fluxway.common.types.checkpoint import (
     CheckpointCut,
-    CheckpointObjectRef,
+    CheckpointArtifactRef,
     CheckpointObjectRecord,
     CheckpointObjectSpec,
     CheckpointCommitPermit,
@@ -17,7 +17,7 @@ from fluxway.common.types.checkpoint import (
     CleanupReservationBinding,
     CheckpointCleanupIntent,
     CheckpointRetentionPolicy,
-    SpmdCheckpoint,
+    SPMDCheckpoint,
     TopologySnapshot,
 )
 from fluxway.common.types import DrainBoundary
@@ -29,7 +29,7 @@ from fluxway.control_plane.checkpointer._filesystem_component import (
 )
 from fluxway.control_plane.checkpointer.orbax_component import OrbaxCheckpointComponent
 from fluxway.control_plane.checkpointer.pickle_component import (
-    WorkerLocalCheckpointComponent,
+    CloudpickleCheckpointComponent,
 )
 from fluxway.control_plane.checkpointer.safetensors_component import (
     SafeTensorsCheckpointComponent,
@@ -79,7 +79,7 @@ class _ReservingLifecycle:
 
 def _multi_object_manifest(sequence: int) -> CheckpointManifest:
     objects = tuple(
-        CheckpointObjectRef(
+        CheckpointArtifactRef(
             component_id="dense",
             checkpoint_object_id=checkpoint_object_id,
             version_id=f"{checkpoint_object_id}-{sequence}",
@@ -96,7 +96,7 @@ def _multi_object_manifest(sequence: int) -> CheckpointManifest:
         references=(),
         framework_state={},
         spmds={
-            "train": SpmdCheckpoint(
+            "train": SPMDCheckpoint(
                 source_topology=TopologySnapshot(1, (), ()),
                 runtime_state={
                     "drain_boundary": DrainBoundary(committed_cut=sequence).to_dict()
@@ -142,7 +142,7 @@ async def test_retention_publication_failure_rolls_back_every_reservation(io_lan
                 "attempt",
                 "state",
                 (
-                    CheckpointObjectRef(
+                    CheckpointArtifactRef(
                         component_id,
                         "state",
                         "v1",
@@ -228,7 +228,7 @@ def test_retention_has_single_artifact_level_owner():
     for component_type in (
         FilesystemCheckpointComponent,
         OrbaxCheckpointComponent,
-        WorkerLocalCheckpointComponent,
+        CloudpickleCheckpointComponent,
         SafeTensorsCheckpointComponent,
     ):
         parameters = inspect.signature(component_type.__init__).parameters

@@ -68,7 +68,7 @@ class _GraphAnnotationPlan:
 
 @dataclass(frozen=True, slots=True)
 class _ResolvedTransferAnnotations:
-    logical_tuuid: int
+    logical_tensor_id: int
     annotations: GraphAnnotations
 
 
@@ -446,7 +446,7 @@ class _GraphAnnotationResolver:
         op_ident = _payload_value(payload_values, plan.op_index)
         spmd_ident = _payload_value(payload_values, plan.spmd_index)
         transfer_code = _payload_value(payload_values, plan.transfer_index)
-        logical_tuuid = _payload_value(payload_values, plan.logical_tuuid_index)
+        logical_tensor_id = _payload_value(payload_values, plan.logical_tuuid_index)
         event_key = (
             track_uuid,
             name_id,
@@ -454,7 +454,7 @@ class _GraphAnnotationResolver:
             op_ident,
             spmd_ident,
             transfer_code,
-            logical_tuuid,
+            logical_tensor_id,
         )
         cached = self._event_annotations.get(event_key)
         if cached is not None:
@@ -486,17 +486,17 @@ class _GraphAnnotationResolver:
             transfer = self._resolve_transfer_annotations(transfer_code)
             annotations.extend(transfer.annotations)
 
-        if logical_tuuid is not None:
-            if transfer is not None and transfer.logical_tuuid != logical_tuuid:
+        if logical_tensor_id is not None:
+            if transfer is not None and transfer.logical_tensor_id != logical_tensor_id:
                 raise GraphTraceSymbolConflict(
                     symbol_kind="trace_event",
                     identity=transfer_code,
                     detail=(
-                        f"payload logical TUUID {logical_tuuid} differs from "
-                        f"transfer logical TUUID {transfer.logical_tuuid}"
+                        f"payload logical TUUID {logical_tensor_id} differs from "
+                        f"transfer logical TUUID {transfer.logical_tensor_id}"
                     ),
                 )
-            annotations.extend(self._resolve_tensor_annotations(logical_tuuid))
+            annotations.extend(self._resolve_tensor_annotations(logical_tensor_id))
         resolved = tuple(annotations)
         self._event_annotations[event_key] = resolved
         return resolved
@@ -529,7 +529,7 @@ class _GraphAnnotationResolver:
             op_index=op_index,
             spmd_index=spmd_index,
             transfer_index=field_indices.get("transfer_code"),
-            logical_tuuid_index=field_indices.get("logical_tuuid"),
+            logical_tuuid_index=field_indices.get("logical_tensor_id"),
             track_spmd_id=(
                 self._track_spmd_id(track_uuid) if op_index is not None else None
             ),
@@ -614,7 +614,7 @@ class _GraphAnnotationResolver:
         source = self._graph_symbols.operator(transfer.source_operator)
         target = self._graph_symbols.operator(transfer.target_operator)
         resolved = _ResolvedTransferAnnotations(
-            logical_tuuid=transfer.logical_tuuid,
+            logical_tensor_id=transfer.logical_tensor_id,
             annotations=(
                 ("transfer.source.operator", source.qualified_id),
                 ("transfer.source.function", source.function_id),
@@ -627,13 +627,13 @@ class _GraphAnnotationResolver:
         self._transfer_annotations[transfer_code] = resolved
         return resolved
 
-    def _resolve_tensor_annotations(self, logical_tuuid: int) -> GraphAnnotations:
-        cached = self._tensor_annotations.get(logical_tuuid)
+    def _resolve_tensor_annotations(self, logical_tensor_id: int) -> GraphAnnotations:
+        cached = self._tensor_annotations.get(logical_tensor_id)
         if cached is not None:
             return cached
-        tensor = self._graph_symbols.tensor(logical_tuuid)
+        tensor = self._graph_symbols.tensor(logical_tensor_id)
         resolved = (("logical_tensor.producer", tensor.producer),)
-        self._tensor_annotations[logical_tuuid] = resolved
+        self._tensor_annotations[logical_tensor_id] = resolved
         return resolved
 
     def _name(self, ident: int) -> str:

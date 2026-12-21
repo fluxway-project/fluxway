@@ -7,7 +7,7 @@ from collections.abc import Iterable, Sequence
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from fluxway.profiler.analysis import (
     ParsedTrace,
@@ -28,8 +28,18 @@ from fluxway.profiler.user_api import (
     get_active_user_profiler,
 )
 
-if TYPE_CHECKING:
-    from fluxway.control_plane.execution import GraphExecution
+
+class ProfiledExecution(Protocol):
+    async def _begin_profiler_window(self, *, clear_buffer: bool) -> Any: ...
+
+    async def _finish_profiler_window(
+        self,
+        *,
+        stop_recording_on_exit: bool | None,
+        capture: bool,
+        output_path: Path | None,
+    ) -> ParsedTrace | None: ...
+
 
 _DEFAULT_BLOCK_BUFFER_BYTES = 16 * 1024 * 1024
 
@@ -297,7 +307,7 @@ class _ProfileExecutionContext:
 
     def __init__(
         self,
-        execution: GraphExecution,
+        execution: ProfiledExecution,
         *,
         clear_buffer: bool,
         stop_recording_on_exit: bool | None,
@@ -366,7 +376,7 @@ class _ProfileExecutionContext:
 
 
 def profile_execution(
-    execution: GraphExecution,
+    execution: ProfiledExecution,
     *,
     clear_buffer: bool = False,
     stop_recording_on_exit: bool | None = None,

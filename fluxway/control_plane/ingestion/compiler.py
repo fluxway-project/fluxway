@@ -16,7 +16,7 @@ from fluxway.common.ingestion.protocol import (
 )
 from fluxway.common.ingestion.segment import (
     CanonicalWorkInterval,
-    CompiledSegment,
+    CompiledWorkSpan,
     LayoutUnitDescriptor,
     SYNTHETIC_PAD_IDENTITY,
     SourceWorkKind,
@@ -291,7 +291,7 @@ class LayoutCompileRequest:
 class WorkerCompiledLayout:
     worker_id: str
     ranks: tuple[RankDemand, ...]
-    segments: tuple[CompiledSegment, ...]
+    segments: tuple[CompiledWorkSpan, ...]
 
     @property
     def cardinality(self) -> int:
@@ -552,7 +552,7 @@ class AlgebraicLayoutCompiler:
         )
         cursor = _UnitCursor(units)
         assignments = []
-        segments: dict[str, list[CompiledSegment]] = {
+        segments: dict[str, list[CompiledWorkSpan]] = {
             group.worker_id: [] for group in request.topology.groups
         }
         policy = request.assignment_policy
@@ -650,7 +650,7 @@ class AlgebraicLayoutCompiler:
                     descriptor.cardinality - offset,
                 )
                 segments[worker_id].append(
-                    CompiledSegment(
+                    CompiledWorkSpan(
                         step=step,
                         assignment_id=assignment.key.assignment_id,
                         worker_id=worker_id,
@@ -728,7 +728,7 @@ def _layout_cost(
     fragmented = 0
     contiguous_cardinality = 0
     for layout in layouts:
-        previous: CompiledSegment | None = None
+        previous: CompiledWorkSpan | None = None
         for segment in layout.segments:
             entities.setdefault(segment.storage_locator, set()).add(layout.worker_id)
             if previous is not None:

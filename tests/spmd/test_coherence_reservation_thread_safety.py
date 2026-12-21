@@ -44,7 +44,7 @@ async def _reservation(
         instances = (
             CoherenceInstance(
                 subject=CoherenceSubject(
-                    owner_spmd_code=0, owner_rank=0, logical_tuuid=1
+                    owner_spmd_index=0, owner_rank=0, logical_tensor_id=1
                 ),
                 epoch=0,
             ),
@@ -86,7 +86,7 @@ async def test_multi_instance_cleanup_releases_every_binding() -> None:
     instances = tuple(
         CoherenceInstance(
             subject=CoherenceSubject(
-                owner_spmd_code=0, owner_rank=0, logical_tuuid=index
+                owner_spmd_index=0, owner_rank=0, logical_tensor_id=index
             ),
             epoch=0,
         )

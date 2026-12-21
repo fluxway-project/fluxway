@@ -1,7 +1,7 @@
 """Fail-fast Controller state-machine tests.
 
 Collective SPMD recovery requires checkpointed gang reconstruction. Until that
-protocol exists, every driver error must terminate the whole job.
+protocol exists, every coordinator error must terminate the whole job.
 """
 
 import asyncio
@@ -44,7 +44,7 @@ def _failure(spmd_id: str = "collective") -> ExecutionFailure:
         rank=None,
         op_name=None,
         step=None,
-        phase="DRIVER",
+        phase="COORDINATOR",
         exception_type="RuntimeError",
         message="rank lost",
         traceback=None,
@@ -61,7 +61,7 @@ def _failure(spmd_id: str = "collective") -> ExecutionFailure:
         ControllerState.RUNNING,
     ),
 )
-async def test_driver_error_fails_job_without_partial_restart(
+async def test_coordinator_error_fails_job_without_partial_restart(
     initial_state: ControllerState,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -71,7 +71,7 @@ async def test_driver_error_fails_job_without_partial_restart(
     failure = _failure()
 
     transitioned = await fsm.trigger_event(
-        ControllerEvent.DRIVER_ERROR,
+        ControllerEvent.COORDINATOR_ERROR,
         spmd_id="collective",
         failure=failure,
     )
@@ -95,7 +95,7 @@ async def test_failure_reclaim_exception_still_reaches_failed() -> None:
     fsm._state = ControllerState.RUNNING
 
     await fsm.trigger_event(
-        ControllerEvent.DRIVER_ERROR,
+        ControllerEvent.COORDINATOR_ERROR,
         spmd_id="collective",
         failure=_failure(),
     )
@@ -110,7 +110,7 @@ async def test_reset_clears_terminal_error_state() -> None:
     fsm = controller.state_machine
     fsm._state = ControllerState.RUNNING
     await fsm.trigger_event(
-        ControllerEvent.DRIVER_ERROR,
+        ControllerEvent.COORDINATOR_ERROR,
         spmd_id="collective",
         failure=_failure(),
     )
@@ -123,14 +123,14 @@ async def test_reset_clears_terminal_error_state() -> None:
 
 
 @pytest.mark.asyncio
-async def test_driver_error_rejects_mismatched_failure_identity() -> None:
+async def test_coordinator_error_rejects_mismatched_failure_identity() -> None:
     controller = _make_controller()
     fsm = controller.state_machine
     fsm._state = ControllerState.RUNNING
 
     with pytest.raises(ValueError, match="failure.spmd_id"):
         await fsm.trigger_event(
-            ControllerEvent.DRIVER_ERROR,
+            ControllerEvent.COORDINATOR_ERROR,
             spmd_id="collective",
             failure=_failure("other"),
         )
@@ -141,9 +141,9 @@ async def test_driver_error_rejects_mismatched_failure_identity() -> None:
 
 
 def test_controller_has_no_partial_spmd_restart_api() -> None:
-    from fluxway.control_plane.controller import ControllerActor
+    from fluxway.control_plane.controller import ControlPlaneController
 
-    assert not hasattr(ControllerActor, "restart_spmd")
+    assert not hasattr(ControlPlaneController, "restart_spmd")
 
 
 @pytest.mark.asyncio
@@ -160,7 +160,7 @@ async def test_failure_transition_does_not_wait_for_resource_reclaim():
     controller._reclaim_all_spmds.side_effect = reclaim
     await asyncio.wait_for(
         fsm.trigger_event(
-            ControllerEvent.DRIVER_ERROR, spmd_id="collective", failure=_failure()
+            ControllerEvent.COORDINATOR_ERROR, spmd_id="collective", failure=_failure()
         ),
         2,
     )
@@ -185,11 +185,11 @@ async def test_error_during_completion_changes_outcome_without_duplicate_cleanup
         await release.wait()
 
     controller._finalize_runtime.side_effect = finalize
-    await fsm.trigger_event(ControllerEvent.ALL_DRIVERS_COMPLETED)
+    await fsm.trigger_event(ControllerEvent.ALL_COORDINATORS_COMPLETED)
     await entered.wait()
     cleanup = controller._execution_lifecycle._terminal_cleanup
     await fsm.trigger_event(
-        ControllerEvent.DRIVER_ERROR, spmd_id="collective", failure=_failure()
+        ControllerEvent.COORDINATOR_ERROR, spmd_id="collective", failure=_failure()
     )
     assert fsm.state is ControllerState.FAILING
     assert controller._execution_lifecycle._terminal_cleanup is cleanup
@@ -210,7 +210,7 @@ async def test_terminal_notification_failure_does_not_skip_resource_cleanup():
 
     controller._notify_control_plane_components.side_effect = notify
     await fsm.trigger_event(
-        ControllerEvent.DRIVER_ERROR, spmd_id="collective", failure=_failure()
+        ControllerEvent.COORDINATOR_ERROR, spmd_id="collective", failure=_failure()
     )
     assert await fsm.wait_until_terminal(2) is ControllerState.FAILED
     controller._finalize_runtime.assert_awaited_once()

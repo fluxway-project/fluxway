@@ -1,8 +1,8 @@
 """Common protocols, descriptors, and segment models for ingestion pipelines."""
 
-from fluxway.common.ingestion.driver_control import (
-    DriverComponentCapabilities,
-    DriverControlRequest,
+from fluxway.common.ingestion.coordinator_control import (
+    CoordinatorComponentCapabilities,
+    CoordinatorControlRequest,
     IngestionLayoutActivationRequest,
     WorkerControlTransport,
 )
@@ -17,7 +17,7 @@ from fluxway.common.ingestion.segment import (
     source_work_global_valid_count,
     SourceWorkLease,
     SplitPolicy,
-    CompiledSegment,
+    CompiledWorkSpan,
     assert_strict_interval_partition,
     validate_canonical_work_intervals,
 )
@@ -43,8 +43,8 @@ from fluxway.common.ingestion.source_scan import (
 )
 
 __all__ = [
-    "DriverComponentCapabilities",
-    "DriverControlRequest",
+    "CoordinatorComponentCapabilities",
+    "CoordinatorControlRequest",
     "IngestionLayoutActivationRequest",
     "WorkerControlTransport",
     "CanonicalWorkInterval",
@@ -57,7 +57,7 @@ __all__ = [
     "source_work_global_valid_count",
     "SourceWorkLease",
     "SplitPolicy",
-    "CompiledSegment",
+    "CompiledWorkSpan",
     "assert_strict_interval_partition",
     "validate_canonical_work_intervals",
     "EncodedWorkerLayoutDescriptor",

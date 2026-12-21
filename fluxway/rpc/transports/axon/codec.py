@@ -17,7 +17,7 @@ from fluxway.common.tensor.dtype import DLDeviceType, DTypeRegistry
 from fluxway.common.tensor.protocol import dlpack_device
 from fluxway.rpc.contracts import PayloadDeviceClass, TransportFrameEnvelope
 from fluxway.rpc.primitives import is_payload_contiguous
-from fluxway.transport.manifest import (
+from fluxway.transport.frame import (
     ENTRY_WIDTH,
     FRAME_WIDTH,
     PAYLOAD_WIDTH,
@@ -187,7 +187,7 @@ def encode_batch_for_axon_raw(
     frames: tuple[TransportFrameEnvelope, ...],
     packed: PackedHeterogeneousBatch,
     *,
-    sender_spmd_code: int,
+    sender_spmd_index: int,
 ) -> tuple[
     np.ndarray[Any, Any],
     np.ndarray[Any, Any],
@@ -200,7 +200,7 @@ def encode_batch_for_axon_raw(
     frame_count = len(frames)
     meta_i32 = np.array(
         [
-            sender_spmd_code,
+            sender_spmd_index,
             frame_count,
             len(packed.host_inline_segments),
             len(packed.bulk_tensors),
@@ -281,7 +281,7 @@ def decode_headers_from_axon_raw(
         raise ValueError(
             f"Invalid Axon meta_i32 length {meta.size}; expected at least {_META_HEADER_WIDTH}."
         )
-    sender_spmd_code = int(meta[0])
+    sender_spmd_index = int(meta[0])
     frame_count = int(meta[1])
     host_meta_count = int(meta[2])
     expected_bulk_count = int(meta[3])
@@ -369,7 +369,7 @@ def decode_headers_from_axon_raw(
         )
 
     return (
-        sender_spmd_code,
+        sender_spmd_index,
         tuple(headers),
         slot_map,
         host_meta_count,
@@ -388,7 +388,7 @@ def decode_batch_from_axon_raw(
 ) -> tuple[int, tuple[TransportFrameEnvelope, ...]]:
     """Decode flat Cista-compatible host vectors + UcxBufferVec bulk tensors in O(N)."""
     (
-        sender_spmd_code,
+        sender_spmd_index,
         headers,
         slot_map,
         host_meta_count,
@@ -457,7 +457,7 @@ def decode_batch_from_axon_raw(
         host_inline,
         bulk_tensors,
     )
-    return sender_spmd_code, envelopes
+    return sender_spmd_index, envelopes
 
 
 __all__ = [

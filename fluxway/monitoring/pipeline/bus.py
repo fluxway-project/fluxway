@@ -1,4 +1,4 @@
-"""SSOT telemetry bus shared by Worker, Driver, Controller, and Eager runtimes (Layer 2)."""
+"""SSOT telemetry bus shared by Worker, Coordinator, Controller, and Eager runtimes (Layer 2)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any
 import uuid
 
 from fluxway.common.core.logging import get_logger
-from fluxway.common.runtime.async_utils import consume_task_exception
+from fluxway.common.runtime.periodic_loop import consume_task_exception
 from fluxway.monitoring.catalog import Metrics
 from fluxway.monitoring.config import MonitorConfig
 from fluxway.monitoring.contracts import EventSink, MetricSample, MetricSink

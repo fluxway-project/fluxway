@@ -44,7 +44,7 @@ class Consumer:
         self.total = int(value.flat_values.sum())
 
 
-builder = fw.Builder()
+builder = fw.GraphBuilder()
 builder.add_node(
     "producer",
     fw.bind_spmd(
@@ -99,7 +99,6 @@ from fluxway.common.graph.execution_layout import compile_execution_layout
 
 layout = compile_execution_layout(
     DeviceMesh(("data",), (8,)),
-    unit_size=2,
     groups=((0, 4), (1, 5), (2, 6), (3, 7)),
 )
 assert layout.group_for_step(0).physical_ranks == (0, 4)
@@ -113,10 +112,41 @@ assert layout.group_for_rank(5).physical_rank(0) == 1
 读取进程 4 供应输入进程 1；下一步使用读取进程 1、5。每个输入进程在一个周期内
 接收四个独立的小批次，每个执行实例只接收其中一个。
 
-通过 `OperatorSpec.execution_groups` 或对应算子配置声明分组，编译器将唯一结果保存在
-`CompiledOperator.execution_layout`。各组必须等大、完整且不重复地覆盖物理编号，
-并保留逻辑网格的尾部维度；未声明时生成连续分组。非法编号查询直接抛错。
-调度器、来源计划、控制消息主节点、发送计划和放置引擎都使用同一份编译结果。
+通过 `spmd_source(step_cycle_active_rank_groups=...)`、
+`bind_spmd(..., is_source=True, step_cycle_active_rank_groups=...)` 或
+`OperatorSpec.step_cycle_active_rank_groups` 声明源算子分组。编译器把布局保存在
+`CompiledOperator.execution_layout` 中。执行第 `s` 步时，图调度
+`groups[s % len(groups)]` 中的物理 rank，组内顺序决定各自的逻辑 rank。下游算子
+遵循各自编译后的布局。直接 eager 调用会立即执行该方法，在 `operator_context` 中
+调用也是如此。
+
+各组必须同样大小、完整且不重复地覆盖所有物理 rank，并保留网格的尾部维度。只有一组时，
+所有 rank 每步都参与，组内顺序可用于调整逻辑 rank。省略声明时，所有 rank 按物理
+rank 顺序组成一组。
+
+辅助函数可生成连续或交错的分组，也可用显式元组指定组内物理 rank 的顺序。
+
+```python
+from fluxway import (
+    contiguous_step_cycle_groups,
+    spmd_source,
+    strided_step_cycle_groups,
+)
+
+# 1) 连续轮转：step 0 用 (0, 1)，step 1 用 (2, 3) -> ((0, 1), (2, 3))
+@spmd_source(step_cycle_active_rank_groups=contiguous_step_cycle_groups(4, 2))
+class ContiguousSource: ...
+
+# 2) 跨步交错：step 0 用 (0, 2)，step 1 用 (1, 3) -> ((0, 2), (1, 3))
+@spmd_source(step_cycle_active_rank_groups=strided_step_cycle_groups(4, 2))
+class StridedSource: ...
+
+# 3) 完全自定义物理 rank 顺序：step 0 用 (3, 0)，step 1 用 (2, 1)
+@spmd_source(step_cycle_active_rank_groups=((3, 0), (2, 1)))
+class CustomSource: ...
+```
+
+非法编号查询直接抛错。调度器、来源计划、控制消息主节点、发送计划和放置引擎都使用同一份编译结果。
 
 读取与输入进程的同节点约束由完整单元关系和执行周期确定；用户放置约束与之冲突时直接失败。
 其他节点之间的亲和性需要单独声明，例如输入与稠密计算节点。
@@ -230,9 +260,9 @@ with use_backend("numba_cpu"):
 import numpy as np
 from fluxway import (
     FunctionPartition,
-    ResourceHandle,
-    ResourceRegistry,
-    bind_resource_registry,
+    SharedObjectHandle,
+    SharedObjectRegistry,
+    bind_shared_object_registry,
     use_backend,
 )
 
@@ -241,13 +271,13 @@ def route(values, *, partition_count, domain_size, offset):
     return (values + domain_size + offset) % partition_count
 
 
-registry = ResourceRegistry()
+registry = SharedObjectRegistry()
 registry.register("routing", "offset", route)
 partition = FunctionPartition(
-    target=ResourceHandle(namespace="routing", resource_id="offset"),
+    target=SharedObjectHandle(namespace="routing", resource_id="offset"),
     arguments={"offset": 1},
 )
-with use_backend("numba_cpu"), bind_resource_registry(registry):
+with use_backend("numba_cpu"), bind_shared_object_registry(registry):
     destinations = partition(np.array([0, 1, 2, 3]), dim_size=8, num_workers=2)
     assert destinations.tolist() == [1, 0, 1, 0]
 ```

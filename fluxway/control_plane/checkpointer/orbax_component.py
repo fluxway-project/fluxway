@@ -15,8 +15,8 @@ from fluxway.common.core import metadata as msgpack_codec
 from fluxway.common.types.checkpoint import (
     CheckpointComponentPublication,
     CheckpointObjectRecord,
-    CheckpointObjectRef,
-    CheckpointRuntime,
+    CheckpointArtifactRef,
+    CheckpointRuntimeContext,
     CheckpointRuntimeRole,
     CommitSaveSession,
     RestoreSession,
@@ -120,7 +120,7 @@ class OrbaxCheckpointComponent(FilesystemCheckpointComponent):
             self._handler = ocp.StandardCheckpointHandler()
         return self._handler
 
-    async def _open_resources(self, runtime: CheckpointRuntime) -> None:
+    async def _open_resources(self, runtime: CheckpointRuntimeContext) -> None:
         if runtime.role is CheckpointRuntimeRole.WORKER:
             self._get_handler()
 
@@ -206,7 +206,7 @@ class OrbaxCheckpointComponent(FilesystemCheckpointComponent):
         else:
             raise RuntimeError("single-rank Orbax save cannot run on a nonzero rank")
 
-        checkpoint_object = CheckpointObjectRef(
+        checkpoint_object = CheckpointArtifactRef(
             component_id=self.descriptor.component_id,
             checkpoint_object_id="state",
             version_id=session.checkpoint_id,

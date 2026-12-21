@@ -28,14 +28,14 @@ from fluxway.spmd_runtime.worker.coherence_runtime import (
     CoherenceAdmissionRuntime,
     CoherenceBatchRetireRuntime,
     ParentGrantReturnRuntime,
-    _ChildDeliveryReceipts,
+    _ChildDeliveryAcks,
     _delegated_reads,
 )
 from fluxway.spmd_runtime.worker.data_plane import InstancePublication, PublicationBatch
 from fluxway.rpc import ReceiverIngressCompletion
 from fluxway.spmd_runtime.worker.coherence_sequencer import CoherenceSequencer
 from fluxway.spmd_runtime.worker.data_plane import build_coherence_frame
-from fluxway.spmd_runtime.worker.operator_manager.dispatcher import (
+from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionResult,
     ExecutionStatus,
 )
@@ -126,7 +126,7 @@ async def test_rfo_invalidates_sibling_and_delegates_ownership() -> None:
         "_bitmap_indices",
         "_require_local_spmd_code",
     )
-    transfer = types.SimpleNamespace(dependency_code=21, logical_tuuid=7)
+    transfer = types.SimpleNamespace(dependency_code=21, logical_tensor_id=7)
     dependency = types.SimpleNamespace(
         spec=types.SimpleNamespace(target=types.SimpleNamespace(spmd_id="child"))
     )
@@ -151,7 +151,7 @@ async def test_rfo_invalidates_sibling_and_delegates_ownership() -> None:
 
     async def receive(child_rank, frames):
         from fluxway.transport.coherence import entry_coherence_action
-        from fluxway.transport.manifest import ENTRY_STATE_FLAGS
+        from fluxway.transport.frame import ENTRY_STATE_FLAGS
 
         action = entry_coherence_action(
             int(frames[0].header.entry_i32[0, ENTRY_STATE_FLAGS])
@@ -210,7 +210,7 @@ async def test_rfo_waits_for_inflight_sibling_delivery_before_invalidate() -> No
         "_bitmap_indices",
         "_require_local_spmd_code",
     )
-    transfer = types.SimpleNamespace(dependency_code=21, logical_tuuid=7)
+    transfer = types.SimpleNamespace(dependency_code=21, logical_tensor_id=7)
     dependency = types.SimpleNamespace(
         spec=types.SimpleNamespace(target=types.SimpleNamespace(spmd_id="child"))
     )
@@ -236,7 +236,7 @@ async def test_rfo_waits_for_inflight_sibling_delivery_before_invalidate() -> No
 
     async def receive(child_rank, frames):
         from fluxway.transport.coherence import entry_coherence_action
-        from fluxway.transport.manifest import ENTRY_STATE_FLAGS
+        from fluxway.transport.frame import ENTRY_STATE_FLAGS
 
         action = entry_coherence_action(
             int(frames[0].header.entry_i32[0, ENTRY_STATE_FLAGS])
@@ -383,7 +383,7 @@ async def test_share_return_resolves_route_to_logical_subject_and_child_slot():
     worker._coherence_directory.delegate_read(subject, epoch, child_id=5)
     header = build_coherence_frame(
         step=epoch,
-        sender_spmd_code=child_code,
+        sender_spmd_index=child_code,
         sender_rank=2,
         sender_world_size=3,
         epoch=epoch,
@@ -392,7 +392,7 @@ async def test_share_return_resolves_route_to_logical_subject_and_child_slot():
     )
 
     await worker._receive_coherence_frame(
-        sender_spmd_code=child_code,
+        sender_spmd_index=child_code,
         frame=header.to_frame(()),
     )
 
@@ -426,11 +426,11 @@ async def test_worker_coalesces_invalidation_during_parent_return() -> None:
 
 
 def test_reserved_flush_code_is_rejected_before_dispatch() -> None:
-    from fluxway.transport.manifest import ENTRY_STATE_FLAGS
+    from fluxway.transport.frame import ENTRY_STATE_FLAGS
 
     header = build_coherence_frame(
         step=7,
-        sender_spmd_code=4,
+        sender_spmd_index=4,
         sender_rank=0,
         sender_world_size=1,
         epoch=7,
@@ -521,7 +521,7 @@ async def test_write_intent_suspends_for_rfo_and_retires_dirty_parent_copy(
         assert incoming_subject == subject
         assert incoming_route_codes == (route_code,)
         assert incoming_epoch == epoch
-        assert action is CoherenceAction.RFO
+        assert action is CoherenceAction.WRITE_OWNERSHIP_REQUEST
         parent_directory.return_child(subject, epoch, child_id=0)
         parent_write = parent_directory.request_write(
             subject,
@@ -605,8 +605,8 @@ async def test_failed_rfo_fences_without_speculative_remote_rollback() -> None:
     )
 
     async def fail_rfo(subject_arg, route_code, epoch_arg, action):
-        if action is CoherenceAction.RFO:
-            raise RuntimeError("RFO failed")
+        if action is CoherenceAction.WRITE_OWNERSHIP_REQUEST:
+            raise RuntimeError("WRITE_OWNERSHIP_REQUEST failed")
         assert action is CoherenceAction.GRANT_RETURN
         parent_directory.return_child(subject_arg, epoch_arg, child_id=0)
 
@@ -619,7 +619,7 @@ async def test_failed_rfo_fences_without_speculative_remote_rollback() -> None:
     failures = []
     child._record_failure = lambda error, **context: failures.append((error, context))
 
-    with pytest.raises(RuntimeError, match="RFO failed"):
+    with pytest.raises(RuntimeError, match="WRITE_OWNERSHIP_REQUEST failed"):
         await child._acquire_owned_inputs("op", epoch, grants)
 
     assert grants
@@ -818,7 +818,7 @@ async def test_input_retirement_accepts_reentrant_next_epoch_after_return() -> N
 
 def test_alias_dependency_is_derived_from_runtime_allocation_identity() -> None:
     tensor = TransportTensor(np.arange(4, dtype=np.int64))
-    route = types.SimpleNamespace(output_index=0, logical_tuuid=23)
+    route = types.SimpleNamespace(output_index=0, logical_tensor_id=23)
     plan = types.SimpleNamespace(
         successor_routes=(types.SimpleNamespace(tensor_routes=(route,)),)
     )
@@ -878,7 +878,7 @@ def test_strict_donate_handoffs_exact_allocation_to_new_ssa_instance() -> None:
     assert isinstance(write, GrantReady)
     registry = AllocationRegistry()
     registry.bind(old, tensor._runtime_allocation_descriptor())
-    route = types.SimpleNamespace(output_index=0, logical_tuuid=23)
+    route = types.SimpleNamespace(output_index=0, logical_tensor_id=23)
     plan = types.SimpleNamespace(
         successor_routes=(types.SimpleNamespace(tensor_routes=(route,)),)
     )
@@ -944,7 +944,7 @@ def test_alias_dependency_rejects_noncanonical_output_epoch() -> None:
         input_tensor.flat_values,
         source_step=99,
     )
-    route = types.SimpleNamespace(output_index=0, logical_tuuid=23)
+    route = types.SimpleNamespace(output_index=0, logical_tensor_id=23)
     plan = types.SimpleNamespace(
         successor_routes=(types.SimpleNamespace(tensor_routes=(route,)),)
     )
@@ -1025,7 +1025,7 @@ async def test_cancelled_batch_delegation_rolls_back_prior_child_grants() -> Non
     )
     runtime = CoherenceBatchRetireRuntime(directory, sequencer)
     plan: Any = types.SimpleNamespace(
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         rank=0,
         coherence_logical_tuuid=lambda code: 10 if code == 1 else 11,
         coherence_child_slot=lambda _code, _rank: 0,
@@ -1044,7 +1044,7 @@ async def test_cancelled_batch_delegation_rolls_back_prior_child_grants() -> Non
             TransportDelegationDescriptor(2, 7),
         ),
     )
-    receipts = _ChildDeliveryReceipts(directory)
+    receipts = _ChildDeliveryAcks(directory)
     task = asyncio.create_task(
         runtime._delegate_publication_reads(plan, (batch,), receipts)
     )
@@ -1069,7 +1069,7 @@ async def test_delivery_failure_rolls_back_but_success_retentions_child_grant(
     )
     runtime = CoherenceBatchRetireRuntime(directory, sequencer)
     plan: Any = types.SimpleNamespace(
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         rank=0,
         coherence_instance=lambda transfer_code, epoch: CoherenceInstance(
             subject, epoch
@@ -1105,7 +1105,7 @@ async def test_delivery_failure_rolls_back_but_success_retentions_child_grant(
 
 def test_delegated_reads_preserve_batch_order_and_drop_duplicates() -> None:
     plan: Any = types.SimpleNamespace(
-        sender_spmd_code=7,
+        sender_spmd_index=7,
         rank=1,
         coherence_logical_tuuid=lambda transfer_code: transfer_code + 100,
         coherence_instance=lambda transfer_code, epoch: CoherenceInstance(
@@ -1146,7 +1146,7 @@ async def test_late_delivery_failure_cannot_revoke_overlapping_success() -> None
     )
     runtime = CoherenceBatchRetireRuntime(directory, sequencer)
     plan: Any = types.SimpleNamespace(
-        sender_spmd_code=1,
+        sender_spmd_index=1,
         rank=0,
         coherence_instance=lambda transfer_code, epoch: CoherenceInstance(
             subject, epoch

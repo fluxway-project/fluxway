@@ -22,8 +22,8 @@ from fluxway.common.graph.policy import (
     ArgumentType,
     AsyncPolicy,
     CompiledAsyncPolicy,
-    PeriodicBarrierConfig,
-    StandardBarrierConfig,
+    PeriodicInputBarrierConfig,
+    StandardInputBarrierConfig,
 )
 from fluxway.common.core.tree import TreeSpec
 from fluxway.common.tensor.sharding import ShardingConfig, ShardingSpec
@@ -97,9 +97,7 @@ class OperatorSpec(FluxwayBaseSchema):
     requires_worker_process: bool = False
     is_source: bool | None = None
     source: Any | None = None
-    is_interleaved: bool = False
-    interleave_unit_size: int = Field(default=1, gt=0)
-    execution_groups: tuple[tuple[int, ...], ...] | None = None
+    step_cycle_active_rank_groups: tuple[tuple[int, ...], ...] | None = None
     async_policy: AsyncPolicy = Field(default_factory=AsyncPolicy.sync)
     tensor_access: TensorAccessMap = Field(default_factory=dict)
     input_arguments: StringTupleMap = Field(default_factory=dict)
@@ -110,8 +108,8 @@ class OperatorSpec(FluxwayBaseSchema):
     output_param_map: StringTupleMap = Field(default_factory=dict)
     input_treedefs: TreeMap = Field(default_factory=dict)
     output_treedef: TreeSpec | None = None
-    barrier_config: StandardBarrierConfig | PeriodicBarrierConfig = Field(
-        default_factory=StandardBarrierConfig
+    barrier_config: StandardInputBarrierConfig | PeriodicInputBarrierConfig = Field(
+        default_factory=StandardInputBarrierConfig
     )
 
     @model_validator(mode="before")
@@ -134,6 +132,19 @@ class OperatorSpec(FluxwayBaseSchema):
         if value is not None and not isinstance(value, type):
             raise TypeError("operator owner must be a class")
         return value
+
+    @field_validator("step_cycle_active_rank_groups")
+    @classmethod
+    def validate_step_cycle_active_rank_groups(
+        cls, value: tuple[tuple[int, ...], ...] | None
+    ) -> tuple[tuple[int, ...], ...] | None:
+        if value is None:
+            return None
+        from fluxway.common.graph.execution_layout import (
+            validate_step_cycle_active_rank_groups,
+        )
+
+        return validate_step_cycle_active_rank_groups(value)
 
     @field_validator("input_arguments", "output_arguments", mode="before")
     @classmethod

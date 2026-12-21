@@ -60,15 +60,15 @@ flowchart TB
         Proc -->|"Periodic sampling"| WM
     end
 
-    subgraph Driver["SPMDDriver (Per SPMD Group)"]
-        DM["DriverMonitorRuntime"]
+    subgraph Coordinator["SPMDCoordinator (Per SPMD Group)"]
+        DM["CoordinatorMonitorRuntime"]
         AE["AnomalyEngine<br/>(Rules + Alert Hooks)"]
         Sync["SPMDSynchronizer & CreditManager"]
         Sync --> DM
         DM --> AE
     end
 
-    subgraph Controller["ControllerActor"]
+    subgraph Controller["ControlPlaneController"]
         CM["ControllerMonitorRuntime"]
         Ring["Bounded Event History"]
         RayState["RayStateInspector<br/>(On-demand ray.util.state)"]
@@ -93,7 +93,7 @@ flowchart TB
     WM -->|"Per-rank metrics (RANK mode)"| RayM
     WM -->|"WorkerTelemetryDigest<br/>(attached to WorkerHeartbeat)"| DM
     DM -->|"SPMD aggregated metrics"| RayM
-    DM -->|"SpmdTelemetrySummary<br/>(attached to DriverHeartbeat)"| CM
+    DM -->|"SPMDTelemetrySummary<br/>(attached to CoordinatorHeartbeat)"| CM
     CM -->|"Cluster metrics"| RayM
     DM --> Disp
     CM --> Disp
@@ -109,17 +109,17 @@ flowchart TB
 
 When constructing `AsyncBatchDispatcher` directly, use positive integers for capacity and batch size and a finite positive flush interval. Cancelling a `flush()` wait leaves the in-flight write running. Await `close()` before exiting.
 
-Each Worker and Driver runs one sampling cycle at a time. Workers exchange metric buffers on the event loop. Background threads collect resources, aggregate samples and call synchronous sinks. Heartbeats carry the latest snapshot, which may be absent before the first sample or unchanged during a slow cycle. Drivers compute byte deltas from cumulative Worker totals. Batch counts and delivery latency refer to physical RPCs. Queue wait is measured per request.
+Each Worker and Coordinator runs one sampling cycle at a time. Workers exchange metric buffers on the event loop. Background threads collect resources, aggregate samples and call synchronous sinks. Heartbeats carry the latest snapshot, which may be absent before the first sample or unchanged during a slow cycle. Coordinators compute byte deltas from cumulative Worker totals. Batch counts and delivery latency refer to physical RPCs. Queue wait is measured per request.
 
-Queries read snapshots without publishing. Workers and Drivers return final samples through existing stop RPCs. After `await execution.wait()` succeeds, the Controller retains summaries and per-rank details for its remaining lifetime.
+Queries read snapshots without publishing. Workers and Coordinators return final samples through existing stop RPCs. After `await execution.wait()` succeeds, the Controller retains summaries and per-rank details for its remaining lifetime.
 
 Batch exports and Controller real-time sinks use separate bounded queues with 2048 entries each by default. Each runtime has a `shutdown_timeout_s` budget of 30 seconds by default for pending and final samples, draining queues and closing sinks. A timeout raises `MonitorExportError`. An in-flight write can still finish later. Kafka checks delivery reports per batch. Both OTLP HTTP encodings use the core `aiohttp` dependency.
 
 ### Controlling Metric Volume at Scale
 
 - **High-cardinality labels blocked**: `step`, `checkpoint_id`, `actor_id`, `pid`, and `worker_id` are rejected as Prometheus metric tags in `fluxway.monitoring.catalog` so time-series backends do not blow up.
-- **SPMD-level aggregation by default (`MetricGranularity.SPMD`)**: Each Driver aggregates its workers into SPMD-level stats (`mean`, `p95`, `max`, plus slow-rank info) before publishing to `ray.util.metrics`. You can still inspect every individual rank on demand with `execution.telemetry(spmd_id, include_workers=True)`, or switch to `MetricGranularity.RANK` for smaller jobs.
-- **Exporter placement (`ExportScope`)**: Network exporters (`OtlpExporterConfig`, `KafkaExporterConfig`) default to `ExportScope.AGGREGATED` so only Drivers and the Controller open remote connections. Local file spooling (`JsonlSpoolConfig`) defaults to `ExportScope.ALL_ACTORS` so a host collector (Vector, FluentBit, OTel Collector) can tail local files from every node.
+- **SPMD-level aggregation by default (`MetricGranularity.SPMD`)**: Each Coordinator aggregates its workers into SPMD-level stats (`mean`, `p95`, `max`, plus slow-rank info) before publishing to `ray.util.metrics`. You can still inspect every individual rank on demand with `execution.telemetry(spmd_id, include_workers=True)`, or switch to `MetricGranularity.RANK` for smaller jobs.
+- **Exporter placement (`ExportScope`)**: Network exporters (`OtlpExporterConfig`, `KafkaExporterConfig`) default to `ExportScope.AGGREGATED` so only Coordinators and the Controller open remote connections. Local file spooling (`JsonlSpoolConfig`) defaults to `ExportScope.ALL_ACTORS` so a host collector (Vector, FluentBit, OTel Collector) can tail local files from every node.
 
 ## Configuration and Error Handling
 
@@ -180,23 +180,23 @@ def train_step(batch):
 
 ## Built-In Anomaly Detection and Hooks
 
-`AnomalyEngine` checks built-in rules on the Driver and Controller sampling cycles and deduplicates repeated alerts during `thresholds.cooldown_s`:
+`AnomalyEngine` checks built-in rules on the Coordinator and Controller sampling cycles and deduplicates repeated alerts during `thresholds.cooldown_s`:
 
 | Rule ID | What it detects | Runs on |
 | --- | --- | --- |
-| `worker_stall` | A running or blocked worker has made no committed step progress for `>= thresholds.worker_stall_s` | Driver |
-| `straggler_rank` | One rank's mean step time is `>= thresholds.straggler_ratio * median` | Driver |
-| `rank_skew` | Workers are blocked by `max_rank_step_skew` | Driver |
-| `memory_pressure` | Device allocator usage `>= thresholds.memory_pressure_ratio` or RSS `>= rss_pressure_bytes` | Driver |
-| `direct_placement_fallback_spike` | Direct-placement fallback rate `>= thresholds.fallback_spike_ratio` (with `>= fallback_min_samples`) | Driver |
-| `backpressure_saturation` | Share of workers in backpressure wait states `>= backpressure_worker_ratio` | Driver |
-| `heartbeat_degraded` | A Driver's heartbeat age reaches `>= heartbeat_degraded_ratio * heartbeat_timeout` | Controller |
+| `worker_stall` | A running or blocked worker has made no committed step progress for `>= thresholds.worker_stall_s` | Coordinator |
+| `straggler_rank` | One rank's mean step time is `>= thresholds.straggler_ratio * median` | Coordinator |
+| `rank_skew` | Workers are blocked by `max_rank_step_skew` | Coordinator |
+| `memory_pressure` | Device allocator usage `>= thresholds.memory_pressure_ratio` or RSS `>= rss_pressure_bytes` | Coordinator |
+| `direct_placement_fallback_spike` | Direct-placement fallback rate `>= thresholds.fallback_spike_ratio` (with `>= fallback_min_samples`) | Coordinator |
+| `backpressure_saturation` | Share of workers in backpressure wait states `>= backpressure_worker_ratio` | Coordinator |
+| `heartbeat_degraded` | A Coordinator's heartbeat age reaches `>= heartbeat_degraded_ratio * heartbeat_timeout_s` | Controller |
 
 You can register custom `AnomalyRule` rules or read-only `AnomalyHook` callbacks (for example, to send alerts or trigger a profiler capture). Monitoring hooks are strictly read-only and never pause, kill, or cancel a job.
 
 ## Using Monitoring in Eager Mode
 
-Monitoring also works when running `@fw.operator` functions directly inside `operator_context(...)` (without starting a Controller, Driver, or Worker), as well as in dynamic eager scheduling (`step=None`, `GraphExecutionMode.STRICT_SYNC`):
+Monitoring also works when running `@fw.operator` functions directly inside `operator_context(...)` (without starting a Controller, Coordinator, or Worker), as well as in dynamic eager scheduling (`step=None`, `GraphExecutionMode.STRICT_SYNC`):
 
 - When no eager monitoring session is active, `fw.metrics.*` and eager operator calls have near-zero overhead and do not require Ray.
 - Wrap local eager calls in `fw.monitoring.eager_session()` (supports both `with` and `async with`) to collect step counts, timings, `fw.metrics`, and failure events using the same runtime and sinks:
@@ -276,7 +276,7 @@ cfg = fw.MonitorConfig(batch_exporters=(MyExporterConfig(endpoint="https://metri
 | `collectors/` | Process/allocator memory collector (`process.py`) and on-demand Ray State API client (`ray_state.py`) |
 | `sinks/` | Synchronous sinks (`ray_metrics.py`, `ray_events.py`, `logging_sink.py`, `memory.py`) |
 | `exporters/` | Async batch exporters and their configs (`jsonl_spool.py`, `otlp.py`, `kafka.py`) |
-| `runtimes/` | `WorkerMonitorRuntime`, `DriverMonitorRuntime`, `ControllerMonitorRuntime`, and `EagerMonitorSession` |
+| `runtimes/` | `WorkerMonitorRuntime`, `CoordinatorMonitorRuntime`, `ControllerMonitorRuntime`, and `EagerMonitorSession` |
 | `user_api.py` | `fw.metrics` user API (`record`, `inc`, `observe`, `enabled`) |
 
 ## Optional Dependencies

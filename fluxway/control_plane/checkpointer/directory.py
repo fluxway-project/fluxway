@@ -15,11 +15,11 @@ class CheckpointDirectoryOwnershipError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
-class CheckpointDirectory:
+class ManagedCheckpointDir:
     path: Path
 
     @classmethod
-    def open(cls, checkpoint_dir: str | Path) -> CheckpointDirectory:
+    def open(cls, checkpoint_dir: str | Path) -> ManagedCheckpointDir:
         path = Path(os.path.abspath(checkpoint_dir))
         if path.is_symlink() or path.exists():
             cls._validate_existing(path)
@@ -39,15 +39,15 @@ class CheckpointDirectory:
 
     @staticmethod
     def _validate_existing(path: Path) -> None:
-        CheckpointDirectory._validate_path(path)
+        ManagedCheckpointDir._validate_path(path)
         marker = path / CHECKPOINT_ROOT_MARKER
         if marker.exists() or marker.is_symlink():
-            CheckpointDirectory._validate_marker(marker, path)
+            ManagedCheckpointDir._validate_marker(marker, path)
 
     @staticmethod
     def _validate_owned(path: Path) -> None:
-        CheckpointDirectory._validate_path(path)
-        CheckpointDirectory._validate_marker(path / CHECKPOINT_ROOT_MARKER, path)
+        ManagedCheckpointDir._validate_path(path)
+        ManagedCheckpointDir._validate_marker(path / CHECKPOINT_ROOT_MARKER, path)
 
     @staticmethod
     def _validate_path(path: Path) -> None:

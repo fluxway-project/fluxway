@@ -635,7 +635,7 @@ class OutboundDeliveryRuntime:
             raise ValueError(
                 f"data_plane_max_in_flight must be positive, got {max_in_flight}."
             )
-        self._capacity = _PriorityCapacityGate(max_in_flight)
+        self._capacity = _PrioritySemaphore(max_in_flight)
         self._profiler_runtime = profiler_runtime
         self._background_tasks = background_tasks
         self._on_task_done = on_task_done
@@ -820,7 +820,7 @@ class OutboundDeliveryRuntime:
             self._task_keys.pop(task, None)
 
 
-class _PriorityCapacityGate:
+class _PrioritySemaphore:
     def __init__(self, capacity: int) -> None:
         if capacity <= 0:
             raise ValueError(f"priority capacity must be positive, got {capacity}.")

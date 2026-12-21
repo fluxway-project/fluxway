@@ -72,20 +72,20 @@ from tempfile import TemporaryDirectory
 
 from fluxway.control_plane.checkpointer import (
     CHECKPOINT_ROOT_MARKER,
-    CheckpointDirectory,
+    ManagedCheckpointDir,
 )
 
 Path("tmp").mkdir(exist_ok=True)
 with TemporaryDirectory(dir="tmp", prefix="checkpoint-example-") as temporary:
     root = Path(temporary) / "repository"
-    CheckpointDirectory.open(root)
+    ManagedCheckpointDir.open(root)
     assert (root / CHECKPOINT_ROOT_MARKER).is_file()
-    CheckpointDirectory.clear(root)
+    ManagedCheckpointDir.clear(root)
     assert not root.exists()
 
     prepared = Path(temporary) / "application"
     prepared.mkdir()
-    CheckpointDirectory.open(prepared)
+    ManagedCheckpointDir.open(prepared)
     assert not (prepared / CHECKPOINT_ROOT_MARKER).exists()
 ```
 
@@ -188,10 +188,10 @@ sequenceDiagram
     participant L as 执行生命周期
     participant P as FluxwayCheckpointer
     participant C as 控制器
-    participant D as 驱动器与工作进程
+    participant D as 协调器与工作进程
     participant R as 仓库输入输出通道
     participant O as 控制侧存储组件
-    Note over L,D: 全部驱动器排空，来源确认覆盖同一切点
+    Note over L,D: 全部协调器排空，来源确认覆盖同一切点
     L->>P: await save(request)
     P->>R: 隔离旧事务并取得本次许可
     P->>C: request_snapshot(同一 deadline)
@@ -299,7 +299,7 @@ sequenceDiagram
 | --- | --- | --- |
 | 描述符 | `CheckpointComponent` | 声明身份、保存对象与拓扑 |
 | `COMPONENT_LIFECYCLE` | `CheckpointComponentLifecycle` | 打开与关闭 |
-| `FINALIZE` | `CheckpointComponentFinalize` | 在存储准备前完成内存状态归整 |
+| `FINALIZE` | `CheckpointComponentQuiesce` | 在存储准备前完成内存状态归整 |
 | `SAVE` | `CheckpointComponentSave` | 完整保存事务，含发布、放弃和确认 |
 | `RESTORE` | `CheckpointComponentRestore` | 应用选中的组件发布记录 |
 | `OBJECT_LIFECYCLE` | `CheckpointObjectLifecycle` | 读取保护与持久化清理预留 |
@@ -310,15 +310,15 @@ sequenceDiagram
 `SAVE` 是完整契约，不能独立选择其中部分阶段：
 
 ```text
-FINALIZING -> FINALIZE 回调 -> SAVE.prepare -> PREPARED
+QUIESCING -> FINALIZE 回调 -> SAVE.prepare -> PREPARED
            -> SAVE.save -> SAVE.finish -> SAVE.commit -> SAVE.publish
 ```
 
-驱动器等本地全部秩到达 `PREPARED` 后才开始保存，不存在控制器范围的统一内存归整阶段。
+协调器等本地全部秩到达 `PREPARED` 后才开始保存，不存在控制器范围的统一内存归整阶段。
 
 ```mermaid
 sequenceDiagram
-    participant D as 单个 SPMD 驱动器
+    participant D as 单个 SPMD 协调器
     participant A as 工作进程 rank 0
     participant B as 其余本地秩
     participant C as 控制器
@@ -331,7 +331,7 @@ sequenceDiagram
         B->>B: 全部 FINALIZE，然后按 scope 准备存储
         B-->>D: PREPARED
     end
-    Note over D,B: 本驱动器全部秩 PREPARED 后才开始 save
+    Note over D,B: 本协调器全部秩 PREPARED 后才开始 save
     D->>A: 并发 save()
     D->>B: 并发 save()
     A-->>D: WorkerSaveResult
@@ -350,14 +350,14 @@ sequenceDiagram
 
 ### 先归整内存，再预留存储
 
-`finalize_save` 在每个秩执行，即使存储准备或提交只在主秩执行。它将已排空的算法状态整理为可保存状态，不做存储输入输出。失败会停止执行，因为本地状态可能已经改变。`prepare_save` 负责预留暂存路径或存储租约，可回滚。
+`quiesce_for_save` 在每个秩执行，即使存储准备或提交只在主秩执行。它将已排空的算法状态整理为可保存状态，不做存储输入输出。失败会停止执行，因为本地状态可能已经改变。`prepare_save` 负责预留暂存路径或存储租约，可回滚。
 
 下面的本地注册例子在捕获前合并缓冲计数。训练接入可以按相同契约提供自己的部分梯度累积处理函数。
 
 ```python
 from dataclasses import dataclass
 
-from fluxway.control_plane.checkpointer import StateCheckpointComponent
+from fluxway.control_plane.checkpointer import InlineCheckpointComponent
 
 
 @dataclass
@@ -376,7 +376,7 @@ def restore_counter(owner, state, session):
     owner.pending = 0
 
 
-counter = StateCheckpointComponent(
+counter = InlineCheckpointComponent(
     "buffered-counter",
     save_state=lambda owner, session: {"committed": owner.committed},
     restore_state=restore_counter,
@@ -393,7 +393,7 @@ assert registration.finalize is counter
 | 状态 | 组件 | 恢复拓扑 |
 | --- | --- | --- |
 | 清单内的小元数据 | `state_checkpoint_component` | 默认 `EXACT_TOPOLOGY` |
-| 工作进程内的可信 Python 状态 | `WorkerLocalCheckpointComponent` | `EXACT_TOPOLOGY` |
+| 工作进程内的可信 Python 状态 | `CloudpickleCheckpointComponent` | `EXACT_TOPOLOGY` |
 | SafeTensors 张量状态 | `SafeTensorsCheckpointComponent` | `EXACT_TOPOLOGY` |
 | JAX 集体共享嵌套状态 | `OrbaxCheckpointComponent` | `GLOBAL_RESHARD` |
 | 原生稀疏表 | `SparseEmbeddingCheckpointComponent` | `LOGICAL_PARTITION_REMAP` |
@@ -402,14 +402,14 @@ assert registration.finalize is counter
 
 ```python
 from fluxway.common.types.checkpoint import RestoreTopologyMode
-from fluxway.control_plane.checkpointer import WorkerLocalCheckpointComponent
+from fluxway.control_plane.checkpointer import CloudpickleCheckpointComponent
 
 
 def restore_local(owner, state, session):
     owner.cursor = state["cursor"]
 
 
-local = WorkerLocalCheckpointComponent(
+local = CloudpickleCheckpointComponent(
     "worker-local",
     save_state=lambda owner, session: {"cursor": owner.cursor},
     restore_state=restore_local,
@@ -527,21 +527,21 @@ assert config.retention_policy.retain_last == 3
 ```python
 from collections.abc import Awaitable, Callable
 
-from fluxway.checkpoint import CheckpointObjectRef
+from fluxway.checkpoint import CheckpointArtifactRef
 from fluxway.control_plane.checkpointer import FluxwayCheckpointer
 
 
 async def read_protected(
     checkpointer: FluxwayCheckpointer,
     spmd_id: str,
-    checkpoint_object: CheckpointObjectRef,
+    checkpoint_object: CheckpointArtifactRef,
     consumer_id: str,
     request_id: str,
-    ttl_seconds: float,
-    read: Callable[[CheckpointObjectRef], Awaitable[bytes]],
+    ttl_s: float,
+    read: Callable[[CheckpointArtifactRef], Awaitable[bytes]],
 ) -> bytes:
     lease = await checkpointer.hold_checkpoint_object(
-        spmd_id, checkpoint_object, consumer_id, ttl_seconds, request_id
+        spmd_id, checkpoint_object, consumer_id, ttl_s, request_id
     )
     try:
         return await read(checkpoint_object)
@@ -549,7 +549,7 @@ async def read_protected(
         await checkpointer.release_checkpoint_hold(spmd_id, lease)
 ```
 
-读取回调返回或抛出异常前，必须结束或等待底层读取完成，取消时也一样。读取必须在租约有效期内完成。长时间读取需调用 `renew_checkpoint_hold(spmd_id, lease, ttl_seconds)` 续期，并使用返回的新租约。保护记录持久化并检查代次，属于共享读取保护，不是互斥锁。
+读取回调返回或抛出异常前，必须结束或等待底层读取完成，取消时也一样。读取必须在租约有效期内完成。长时间读取需调用 `renew_checkpoint_hold(spmd_id, lease, ttl_s)` 续期，并使用返回的新租约。保护记录持久化并检查代次，属于共享读取保护，不是互斥锁。
 
 ```mermaid
 sequenceDiagram
@@ -645,7 +645,7 @@ sequenceDiagram
     participant A as 应用
     participant P as 检查点协调器
     participant C as 新控制器
-    participant D as 新驱动器组
+    participant D as 新协调器组
     participant W as 新工作进程组
     participant O as 状态组件
     A->>C: start(resume, restore_options)
@@ -653,7 +653,7 @@ sequenceDiagram
     P->>P: 协调未完成事务，解析 COMMITTED 清单并校验范围和<br/>拓扑
     P->>C: restore_snapshot(manifest, restore_options)
     C->>C: 恢复来源书签、组件和共同切点
-    C->>C: 等待驱动器就绪并重建流量控制
+    C->>C: 等待协调器就绪并重建流量控制
     C->>D: 按 SPMD 并发恢复，转发对应秩选项
     D->>W: 按秩并发恢复，转发对应组件字节
     W->>O: restore(RestoreSession)
@@ -701,6 +701,6 @@ embedding_checkpoint = SparseEmbeddingCheckpointComponent(
 
 来源组件必须能在共同持久化位置重建输出。目标区间为 `Committed = [0, position)` 和 `Replay = [position, ...)`；记录或交错单元到位置的映射仍由来源拥有者定义。来源账本检查不能单独证明模型与优化器的崩溃恢复。
 
-保存共同切点上的消费书签、来源绑定、逻辑进度，以及重现后续输出所需的全部有状态算子。恢复校验绑定和逻辑批大小，按当前窗口限制与读取拓扑重新规划，再启动新的工作进程。旧窗口摘要、领先水位、预取缓冲、租约、确认缓存和物理绑定均重建，驱动器激活检查点状态为空。
+保存共同切点上的消费书签、来源绑定、逻辑进度，以及重现后续输出所需的全部有状态算子。恢复校验绑定和逻辑批大小，按当前窗口限制与读取拓扑重新规划，再启动新的工作进程。旧窗口摘要、领先水位、预取缓冲、租约、确认缓存和物理绑定均重建，协调器激活检查点状态为空。
 
 控制器先安装书签和共同切点，再发布新规划分段。拓扑就绪先于恢复，显式执行激活在恢复之后；来源布局安装与每个切点的准入是不同授权。控制器的 `SourceProgressSupervisor` 负责扫描和补窗。可运行来源示例及本地证据限制见[来源协调](source_coordination_zh.md)和[来源任务协议](source_spmd_formal_protocol_zh.md)。

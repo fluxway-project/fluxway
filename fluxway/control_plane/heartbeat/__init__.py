@@ -2,6 +2,6 @@
 Heartbeat management for Controller.
 """
 
-from .manager import HeartbeatManager
+from .manager import CoordinatorHeartbeatMonitor
 
-__all__ = ["HeartbeatManager"]
+__all__ = ["CoordinatorHeartbeatMonitor"]

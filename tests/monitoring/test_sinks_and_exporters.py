@@ -77,7 +77,7 @@ async def test_otlp_exporter_http_json_and_protobuf_fail_fast() -> None:
             TelemetryRecord(
                 record_type="spmd_summary",
                 timestamp=1700000000.0,
-                source="driver:train",
+                source="coordinator:train",
                 spmd_id="train",
                 payload={"step_rate_total_hz": 12.5},
             )
@@ -152,7 +152,7 @@ async def test_kafka_exporter_with_injected_producer_and_missing_extra() -> None
             TelemetryRecord(
                 record_type="spmd_summary",
                 timestamp=1.0,
-                source="driver:train",
+                source="coordinator:train",
                 spmd_id="train",
                 payload={"ok": True},
             )

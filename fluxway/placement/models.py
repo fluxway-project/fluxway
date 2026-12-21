@@ -98,8 +98,8 @@ class ClusterSnapshot(PlacementModel):
 
 class PlacementRuntimeConfig(PlacementModel):
     solve_timeout_s: float = Field(default=30, gt=0)
-    pg_timeout_s: float = Field(default=300, gt=0)
-    driver_resources: ResourceVector = Field(default_factory=dict)
+    placement_group_timeout_s: float = Field(default=300, gt=0)
+    coordinator_resources: ResourceVector = Field(default_factory=dict)
     max_objective_components: int = Field(
         default=DEFAULT_MAX_OBJECTIVE_COMPONENTS, gt=0
     )
@@ -110,9 +110,9 @@ class PlacementRuntimeConfig(PlacementModel):
     max_model_variables: int = Field(default=DEFAULT_MAX_MODEL_VARIABLES, gt=0)
     max_model_constraints: int = Field(default=DEFAULT_MAX_MODEL_CONSTRAINTS, gt=0)
 
-    @field_validator("driver_resources", mode="before")
+    @field_validator("coordinator_resources", mode="before")
     @classmethod
-    def validate_driver_resources(cls, value: Any) -> dict[str, Decimal]:
+    def validate_coordinator_resources(cls, value: Any) -> dict[str, Decimal]:
         return normalize_resource_vector(value)
 
 
@@ -122,7 +122,7 @@ class WorkerAssignment(PlacementModel):
     node_id: str
     resources: dict[str, Decimal]
     ray_component_limits: dict[str, Decimal] = Field(default_factory=dict)
-    driver_resources: ResourceVector = Field(default_factory=dict)
+    coordinator_resources: ResourceVector = Field(default_factory=dict)
 
 
 class ObjectiveResult(PlacementModel):
@@ -178,7 +178,7 @@ class ResolvedPlacementPlan(PlacementModel):
             resources = bundles.setdefault(assignment.node_id, defaultdict(Decimal))
             for resource, quantity in assignment.resources.items():
                 resources[resource] += quantity
-            for resource, quantity in assignment.driver_resources.items():
+            for resource, quantity in assignment.coordinator_resources.items():
                 resources[resource] += quantity
         return {
             node_id: dict(sorted(resources.items()))
@@ -202,7 +202,7 @@ class AllocationReport(ResolvedPlacementPlan):
     status: Literal["PLANNED", "PG_READY", "READY", "FAILED"]
     capacity: ClusterSnapshot
     attested_node_ids: dict[str, tuple[str, ...]] = Field(default_factory=dict)
-    pg_id: str | None = None
+    placement_group_id: str | None = None
     error: str | None = None
 
     @classmethod
@@ -213,7 +213,7 @@ class AllocationReport(ResolvedPlacementPlan):
         *,
         status: Literal["PLANNED", "PG_READY", "READY", "FAILED"],
         attested_node_ids: Mapping[str, tuple[str, ...]] | None = None,
-        pg_id: str | None = None,
+        placement_group_id: str | None = None,
         error: str | None = None,
     ) -> AllocationReport:
         return cls(
@@ -221,7 +221,7 @@ class AllocationReport(ResolvedPlacementPlan):
             status=status,
             capacity=capacity,
             attested_node_ids=dict(attested_node_ids or {}),
-            pg_id=pg_id,
+            placement_group_id=placement_group_id,
             error=error,
         )
 

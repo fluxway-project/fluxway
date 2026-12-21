@@ -16,7 +16,7 @@ from fluxway.monitoring import (
     MetricGranularity,
     MonitorConfig,
     MonitorLevel,
-    SpmdTelemetryDetail,
+    SPMDTelemetryDetail,
 )
 from tests.ray_cluster_process import local_ray_cluster
 
@@ -92,7 +92,7 @@ async def test_monitoring_e2e_default_enabled_and_jsonl_spool(tmp_path: Path) ->
         graph,
         placement_recipe=recipe,
         async_step_config=fw.AsyncStepConfig(max_steps=6),
-        heartbeat_config=fw.HeartbeatConfig(heartbeat_interval=0.2),
+        heartbeat_config=fw.HeartbeatConfig(heartbeat_interval_s=0.2),
         monitor_config=cfg,
     )
     try:
@@ -105,7 +105,7 @@ async def test_monitoring_e2e_default_enabled_and_jsonl_spool(tmp_path: Path) ->
         assert health.monitor_export_errors == 0
 
         detail = await execution.telemetry("Producer", include_workers=True)
-        assert isinstance(detail, SpmdTelemetryDetail)
+        assert isinstance(detail, SPMDTelemetryDetail)
         assert detail.summary.spmd_id == "Producer"
         assert set(detail.workers) == {0, 1}
         assert detail.summary.user_scalar_means["loss"] == 0.25
@@ -163,7 +163,7 @@ async def test_monitoring_e2e_default_when_monitor_config_is_none() -> None:
         graph,
         placement_recipe=recipe,
         async_step_config=fw.AsyncStepConfig(max_steps=4),
-        heartbeat_config=fw.HeartbeatConfig(heartbeat_interval=0.2),
+        heartbeat_config=fw.HeartbeatConfig(heartbeat_interval_s=0.2),
     )
     try:
         await execution.wait(timeout=30.0)
@@ -172,7 +172,7 @@ async def test_monitoring_e2e_default_when_monitor_config_is_none() -> None:
         assert health.step_progress["Consumer"]["consume"] == 4
         assert health.monitor_export_errors == 0
         detail = await execution.telemetry("Producer", include_workers=True)
-        assert isinstance(detail, SpmdTelemetryDetail)
+        assert isinstance(detail, SPMDTelemetryDetail)
         assert detail.summary.spmd_id == "Producer"
     finally:
         await execution.cancel()

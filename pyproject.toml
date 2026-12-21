@@ -39,7 +39,7 @@ dependencies = [
     "numpy>=1.22,<2.5",
     "ml_dtypes>=0.4.0",
     "ray>=2.59.0",
-    "ortools>=9.15",
+    "ortools>=9.14",
     "numba>=0.66.0",
     "tbb; platform_machine == 'x86_64' or platform_machine == 'AMD64'",
     "msgpack>=1.0.0",
