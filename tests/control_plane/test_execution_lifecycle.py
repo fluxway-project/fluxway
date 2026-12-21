@@ -39,6 +39,7 @@ def harness(count=2):
     controller._checkpoint_task = None
     controller._drained_coordinators = set()
     controller._source_control = None
+    controller._ingestion_planner = SimpleNamespace(latest_window=None)
     controller._profiler_runtime = SimpleNamespace(enabled=False)
     controller._checkpointer = None
     controller._heartbeat_manager = None
@@ -809,3 +810,109 @@ async def test_cancel_racing_concurrent_failing_transition_does_not_raise():
     cleanup_gate.set()
     await cancel_task
     assert controller.state_machine.state is ControllerState.FAILED
+
+
+@pytest.mark.asyncio
+async def test_initial_scan_overlaps_ready_but_dispatch_waits_for_activation():
+    controller, _, _, _ = harness()
+    controller._ready_event.clear()
+    controller.initialize = AsyncMock()
+    controller._source_control = SimpleNamespace(
+        config=SimpleNamespace(prefetch_initial_window=True)
+    )
+    prepared = asyncio.Event()
+    activation = object()
+
+    async def prepare():
+        prepared.set()
+        return activation
+
+    controller.prepare_source_scan = prepare
+    controller.publish_source_layout = AsyncMock()
+    controller._source_layout_target = lambda: ("reader", "read", None)
+    startup = asyncio.create_task(controller.start())
+    await asyncio.wait_for(prepared.wait(), 2)
+    controller.publish_source_layout.assert_not_called()
+    controller._ready_event.set()
+    await asyncio.wait_for(startup, 2)
+    controller.publish_source_layout.assert_awaited_once_with(
+        "reader", "read", activation
+    )
+
+
+@pytest.mark.asyncio
+async def test_initial_scan_prefetch_propagates_original_error_immediately():
+    controller, _, _, _ = harness()
+    controller._ready_event.clear()
+    controller.initialize = AsyncMock()
+    controller._source_control = SimpleNamespace(
+        config=SimpleNamespace(prefetch_initial_window=True)
+    )
+
+    async def fail_prepare():
+        raise ValueError("invalid source binding")
+
+    controller.prepare_source_scan = fail_prepare
+    with pytest.raises(ValueError, match="invalid source binding"):
+        await asyncio.wait_for(controller.start(), 2)
+
+
+@pytest.mark.asyncio
+async def test_prefetch_rechecks_ready_after_slow_scan():
+    controller, _, _, _ = harness()
+    ready_checked = asyncio.Event()
+    controller._ready_event.set()
+    lifecycle = controller._execution_lifecycle
+    require_state = lifecycle.require_state
+
+    def check(state):
+        require_state(state)
+        ready_checked.set()
+
+    async def scan():
+        await ready_checked.wait()
+        controller.state_machine._state = ControllerState.FAILED
+        return object()
+
+    lifecycle.require_state = check
+    controller.prepare_source_scan = scan
+    scan_task = asyncio.create_task(lifecycle._wait_ready_with_source_prefetch())
+    with pytest.raises(RuntimeError, match=ControllerState.READY.value):
+        await asyncio.wait_for(scan_task, 2)
+
+
+@pytest.mark.asyncio
+async def test_failed_ready_cancels_pending_prefetch():
+    controller, _, _, _ = harness()
+    entered, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def scan():
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    controller.prepare_source_scan = scan
+    scan_task = asyncio.create_task(
+        controller._execution_lifecycle._wait_ready_with_source_prefetch()
+    )
+    await entered.wait()
+    controller.state_machine._state = ControllerState.FAILED
+    controller._ready_event.set()
+    with pytest.raises(RuntimeError, match=ControllerState.READY.value):
+        await asyncio.wait_for(scan_task, 2)
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_prefetch_skips_already_planned_windows():
+    controller, _, _, calls = harness()
+    controller._source_control = SimpleNamespace(
+        config=SimpleNamespace(prefetch_initial_window=True)
+    )
+    controller._ingestion_planner.latest_window = object()
+    controller.prepare_source_scan = AsyncMock()
+    await controller.start()
+    controller.prepare_source_scan.assert_not_called()
+    assert calls.count(("layout",)) == 1

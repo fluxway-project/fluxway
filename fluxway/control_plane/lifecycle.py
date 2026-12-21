@@ -25,6 +25,7 @@ from fluxway.control_plane.errors import ExecutionFailedError
 logger = get_logger(__name__)
 
 if TYPE_CHECKING:
+    from fluxway.common.ingestion import SourceLayoutActivation
     from fluxway.control_plane.controller import ControlPlaneController
 
 
@@ -143,6 +144,27 @@ class ExecutionLifecycle:
             await self.fail(error, "STARTUP")
             raise
 
+    async def _wait_ready_with_source_prefetch(self) -> SourceLayoutActivation | None:
+        controller = self._controller
+        prefetch = asyncio.create_task(controller.prepare_source_scan())
+        ready = asyncio.create_task(controller._ready_event.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (prefetch, ready), return_when=asyncio.FIRST_COMPLETED
+            )
+            if prefetch in done:
+                prefetch.result()
+            await ready
+            self.require_state(ControllerState.READY)
+            activation = await prefetch
+        finally:
+            for task in (prefetch, ready):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(prefetch, ready, return_exceptions=True)
+        self.require_state(ControllerState.READY)
+        return activation
+
     async def _start(
         self,
         resume: str | int | None,
@@ -151,9 +173,19 @@ class ExecutionLifecycle:
     ) -> int | None:
         controller = self._controller
         await controller.initialize()
-        await controller._ready_event.wait()
-        if controller.state_machine.state is not ControllerState.READY:
-            raise RuntimeError("execution did not reach READY")
+        source_control = controller._source_control
+        prefetched = (
+            resume is None
+            and source_control is not None
+            and source_control.config.prefetch_initial_window
+            and controller._require_ingestion_planner().latest_window is None
+        )
+        prefetched_activation = None
+        if prefetched:
+            prefetched_activation = await self._wait_ready_with_source_prefetch()
+        else:
+            await controller._ready_event.wait()
+            self.require_state(ControllerState.READY)
         controller._execution_generation = (
             getattr(controller, "_execution_generation", 0) + 1
         )
@@ -164,7 +196,13 @@ class ExecutionLifecycle:
                 resume,
                 restore_options=restore_options,
             )
-        if controller._graph.requires_source_control_runtime:
+        if prefetched:
+            if prefetched_activation is not None:
+                node_id, operator_name, _ = controller._source_layout_target()
+                await controller.publish_source_layout(
+                    node_id, operator_name, prefetched_activation
+                )
+        elif controller._graph.requires_source_control_runtime:
             await controller.activate_source_layout_from_descriptor()
         self.require_state(ControllerState.ACTIVATING)
         await self.fanout("activate_execution")

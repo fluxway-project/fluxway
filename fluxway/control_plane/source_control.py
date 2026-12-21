@@ -40,26 +40,22 @@ class SourceControlRuntime:
         return self._config
 
     @property
-    def planning_limits(self) -> tuple[int, int]:
-        return (
-            self._config.max_planning_units,
-            self._config.max_planning_descriptor_bytes,
-        )
-
-    @property
-    def planning_records(self) -> int:
-        return self._config.max_planning_records
-
-    @property
     def planning_window_steps(self) -> int:
         return self._config.planning_window_steps
 
     @property
     def window_lead_steps(self) -> int:
-        """Derive a bounded planning lead from existing source-control limits."""
-        return min(
-            self._config.planning_window_steps,
-            self._config.max_in_flight_steps,
+        """Steps before the current window end to start planning the next window."""
+        lead = (
+            self._config.planning_lead_steps
+            if self._config.planning_lead_steps is not None
+            else self._config.max_in_flight_steps
+        )
+        return min(self._config.planning_window_steps, lead)
+
+    def needs_window(self, epoch: LogicalWorkEpoch, completed: int) -> bool:
+        return not epoch.terminal and completed >= max(
+            epoch.start_step, epoch.end_step - self.window_lead_steps
         )
 
     @property

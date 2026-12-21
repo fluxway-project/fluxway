@@ -232,6 +232,8 @@ terminal remainder follows the declared tail policy.
 | Configuration field | Limit |
 | --- | --- |
 | `planning_window_steps` | Target complete logical steps per window. |
+| `planning_lead_steps` | Start planning the next window this many completed source steps before the current window end. Defaults to `max_in_flight_steps` and is capped at `planning_window_steps`. |
+| `prefetch_initial_window` | Overlap the first scan and compilation with worker initialization on fresh startup. Defaults to `false`. Restore and existing windows skip prefetch. Dispatch requires a successful scan and a controller still in `READY` before activation. |
 | `max_in_flight_steps` | Acquired steps ahead of the source candidate cut. |
 | `max_planning_records` | Records returned by one source scan. |
 | `max_planning_units` | Source units returned by one source scan. |

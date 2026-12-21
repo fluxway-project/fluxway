@@ -27,6 +27,7 @@ from collections.abc import Callable, Mapping, Sequence
 from fluxway.common.graph import GraphExecutionMode
 from fluxway.common.ingestion import (
     CompiledWorkSpan,
+    SourceLayoutActivation,
     SourceWorkAcknowledgement,
     SourceWorkLease,
 )
@@ -83,7 +84,6 @@ from fluxway.control_plane.ingestion import (
     LayoutCompileRequest,
     ReaderTopologyDescriptor,
     SourceScanBinding,
-    TailLayoutMode,
 )
 from fluxway.control_plane.checkpointer.repository import validate_checkpoint_value
 from fluxway.control_plane.errors import ExecutionFailedError
@@ -150,12 +150,17 @@ async def _ensure_source_scan_binding(
     build_binding = getattr(source, "build_source_scan_binding", None)
     if not callable(build_binding):
         raise TypeError("source descriptor must provide source scan binding")
-    return await owner._require_ingestion_planner().open_source_binding(
+    planner = owner._require_ingestion_planner()
+    binding = await planner.open_source_binding(
         build_binding,
         spmd_id=node_id,
         operator_name=operator_name,
         config=config,
     )
+    if not isinstance(binding.topology, ReaderTopologyDescriptor):
+        raise TypeError("source descriptor must return ReaderTopologyDescriptor")
+    planner.bind_source_identity(binding.identity)
+    return binding
 
 
 def require_manager(manager_attr: str) -> Callable[[_F], _F]:
@@ -741,88 +746,70 @@ class ControlPlaneController:
         if not isinstance(request, LayoutCompileRequest):
             raise TypeError("ingestion activation requires LayoutCompileRequest")
         planner = self._require_ingestion_planner()
+        control = self._require_source_control()
+        limits = control.config
         activation = await planner.plan_and_publish(
-            self._require_source_control().work_ledger,
+            control.work_ledger,
             request,
             epoch=epoch,
             start_position=start_position,
-            max_units=self._require_source_control().planning_limits[0],
-            max_records=self._require_source_control().planning_records,
-            max_steps=self._require_source_control().planning_window_steps,
-            max_descriptor_bytes=self._require_source_control().planning_limits[1],
+            max_units=limits.max_planning_units,
+            max_records=limits.max_planning_records,
+            max_steps=limits.planning_window_steps,
+            max_descriptor_bytes=limits.max_planning_descriptor_bytes,
         )
-        record_execution_phase = getattr(self, "_record_execution_phase", None)
-        if record_execution_phase is not None:
-            record_execution_phase(
-                "activation.publish",
-                op_name=operator_name,
-                step=activation.epoch.start_position,
-                epoch=activation.epoch.epoch,
-            )
+        await self.publish_source_layout(spmd_id, operator_name, activation)
+
+    async def publish_source_layout(
+        self, spmd_id: str, operator_name: str, activation: SourceLayoutActivation
+    ) -> None:
+        self._record_execution_phase(
+            "activation.publish",
+            op_name=operator_name,
+            step=activation.epoch.start_position,
+            epoch=activation.epoch.epoch,
+        )
         await self.dispatch_coordinator_component(
             spmd_id,
             coordinator_component_id(spmd_id, operator_name),
             activation,
         )
 
+    async def _prepare_source_scan_locked(self) -> SourceLayoutActivation | None:
+        node_id, operator_name, config = self._source_layout_target()
+        planner = self._require_ingestion_planner()
+        control = self._require_source_control()
+        binding = await _ensure_source_scan_binding(
+            self,
+            node_id=node_id,
+            operator_name=operator_name,
+            config=config,
+        )
+        return await planner.plan_source_scan(
+            binding.adapter,
+            binding.initial_cursor_factory,
+            control.work_ledger,
+            planner.resume_cursor,
+            budget=control.scan_budget,
+            topology=binding.topology,
+            tail_layout_mode=binding.tail_layout_mode,
+            assignment_policy=binding.assignment_policy,
+            epoch=0,
+            start_position=planner.resume_step,
+            max_steps=control.config.planning_window_steps,
+            max_descriptor_bytes=control.config.max_planning_descriptor_bytes,
+        )
+
+    async def prepare_source_scan(self) -> SourceLayoutActivation | None:
+        async with self._source_window_activation_lock:
+            return await self._prepare_source_scan_locked()
+
     async def activate_source_scan_layout_from_descriptor(self) -> None:
         async with self._source_window_activation_lock:
-            node_id, operator_name, config = self._source_layout_target()
-            planner = self._require_ingestion_planner()
-            binding = await _ensure_source_scan_binding(
-                self,
-                node_id=node_id,
-                operator_name=operator_name,
-                config=config,
-            )
-            planner.bind_source_identity(binding.identity)
-            adapter = binding.adapter
-            topology = binding.topology
-            cursor = planner.resume_cursor
-            tail_layout_mode = binding.tail_layout_mode
-            assignment_policy = binding.assignment_policy
-            if not isinstance(topology, ReaderTopologyDescriptor):
-                raise TypeError(
-                    "source descriptor must return ReaderTopologyDescriptor"
-                )
-            if not isinstance(tail_layout_mode, TailLayoutMode):
-                raise TypeError("source descriptor must return TailLayoutMode")
-            planner.bind_source_scan(
-                adapter,
-                initial_cursor_factory=binding.initial_cursor_factory,
-                budget=self._require_source_control().scan_budget,
-                tail_layout_mode=tail_layout_mode,
-                assignment_policy=assignment_policy,
-            )
-            activation = await planner.plan_source_scan(
-                adapter,
-                binding.initial_cursor_factory,
-                self._require_source_control().work_ledger,
-                cursor,
-                budget=self._require_source_control().scan_budget,
-                topology=topology,
-                tail_layout_mode=tail_layout_mode,
-                assignment_policy=assignment_policy,
-                epoch=0,
-                start_position=planner.resume_step,
-                max_steps=self._require_source_control().planning_window_steps,
-                max_descriptor_bytes=self._require_source_control().planning_limits[1],
-            )
-            if activation is None:
-                return
-            record_execution_phase = getattr(self, "_record_execution_phase", None)
-            if record_execution_phase is not None:
-                record_execution_phase(
-                    "activation.publish",
-                    op_name=operator_name,
-                    step=activation.epoch.start_position,
-                    epoch=activation.epoch.epoch,
-                )
-            await self.dispatch_coordinator_component(
-                node_id,
-                coordinator_component_id(node_id, operator_name),
-                activation,
-            )
+            activation = await self._prepare_source_scan_locked()
+            if activation is not None:
+                node_id, operator_name, _ = self._source_layout_target()
+                await self.publish_source_layout(node_id, operator_name, activation)
 
     # =====================================================================
     # Heartbeat Interface (called by coordinators)
@@ -900,47 +887,27 @@ class ControlPlaneController:
             return
         completed_count = progress.completed_step_count.get(operator_name, 0)
         planner = self._ingestion_planner
-        if not planner.windows:
+        control = self._source_control
+        latest = planner.latest_window
+        if latest is None:
             await self.activate_source_scan_layout_from_descriptor()
             return
-        latest = planner.windows[-1]
-        lead = self._source_control.window_lead_steps
-        if latest.work_epoch.terminal or completed_count < max(
-            latest.work_epoch.start_step,
-            latest.work_epoch.end_step - lead,
-        ):
+        if not control.needs_window(latest.work_epoch, completed_count):
             return
         async with self._source_window_activation_lock:
-            if planner.windows[-1].work_epoch.terminal:
+            if planner.latest_window is not latest:
                 return
-            latest = planner.windows[-1].work_epoch
-            if latest.terminal or completed_count < max(
-                latest.start_step,
-                latest.end_step - self._source_control.window_lead_steps,
-            ):
-                return
+            limits = control.config
             activation = await planner.plan_next_window(
-                self._source_control.work_ledger,
-                max_units=self._source_control.planning_limits[0],
-                max_records=self._source_control.planning_records,
-                max_steps=self._source_control.planning_window_steps,
-                max_descriptor_bytes=self._source_control.planning_limits[1],
+                control.work_ledger,
+                max_units=limits.max_planning_units,
+                max_records=limits.max_planning_records,
+                max_steps=limits.planning_window_steps,
+                max_descriptor_bytes=limits.max_planning_descriptor_bytes,
             )
             if activation is None:
                 return
-            record_execution_phase = getattr(self, "_record_execution_phase", None)
-            if record_execution_phase is not None:
-                record_execution_phase(
-                    "activation.publish",
-                    op_name=operator_name,
-                    step=activation.epoch.start_position,
-                    epoch=activation.epoch.epoch,
-                )
-            await self.dispatch_coordinator_component(
-                node_id,
-                coordinator_component_id(node_id, operator_name),
-                activation,
-            )
+            await self.publish_source_layout(node_id, operator_name, activation)
 
     async def _on_source_progress_failure(self, error: BaseException) -> None:
         logger.error("source progress supervisor failed", exc_info=error)
@@ -1095,19 +1062,18 @@ class ControlPlaneController:
     async def activate_source_layout_from_descriptor(self) -> None:
         node_id, operator_name, _ = self._source_layout_target()
         planner = self._require_ingestion_planner()
-        if not planner.windows:
+        windows = planner.windows
+        if not windows:
             await self.activate_source_scan_layout_from_descriptor()
             return
-        for compiled in planner.windows:
+        committed_cut = self._require_source_control().work_ledger.committed_cut
+        for compiled in windows:
             epoch = compiled.work_epoch
-            if (
-                epoch.end_step
-                <= self._require_source_control().work_ledger.committed_cut
-            ):
+            if epoch.end_step <= committed_cut:
                 continue
-            await self.dispatch_coordinator_component(
+            await self.publish_source_layout(
                 node_id,
-                coordinator_component_id(node_id, operator_name),
+                operator_name,
                 compiled.to_source_layout_activation(
                     epoch=epoch.epoch,
                     start_position=epoch.start_step,
@@ -1185,11 +1151,6 @@ class ControlPlaneController:
                 operator_name=operator_name,
                 config=config,
             )
-            planner.bind_source_identity(binding.identity)
-            if not isinstance(binding.topology, ReaderTopologyDescriptor):
-                raise TypeError(
-                    "source descriptor must return ReaderTopologyDescriptor"
-                )
             planner.set_reader_topology(binding.topology)
         restored_boundary = DrainBoundary.from_mapping(state["drain_boundary"])
         if restored_boundary.committed_cut is None:

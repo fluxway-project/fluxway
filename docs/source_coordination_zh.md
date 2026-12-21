@@ -210,6 +210,8 @@ sequenceDiagram
 | 配置字段 | 上限 |
 | --- | --- |
 | `planning_window_steps` | 每个窗口期望准备的完整训练步数。 |
+| `planning_lead_steps` | 距当前窗口结束还剩多少个来源步时开始规划下一窗口。默认取 `max_in_flight_steps`，且不超过 `planning_window_steps`。 |
+| `prefetch_initial_window` | 全新启动时，首窗扫描与编译可和 Worker 初始化并行执行。默认关闭。恢复或已有窗口时跳过预取。扫描成功且控制器仍处于 `READY` 时，才进入激活阶段下发布局。 |
 | `max_in_flight_steps` | 超前于来源候选切点的已领取训练步数。 |
 | `max_planning_records` | 单次来源扫描返回的记录数。 |
 | `max_planning_units` | 单次来源扫描返回的来源区间数。 |
