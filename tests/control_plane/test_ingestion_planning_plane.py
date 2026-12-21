@@ -946,7 +946,9 @@ async def test_close_joins_accepted_publication(source_layout) -> None:
         async def _compile_prepared(self, request, *, epoch, start_position):
             self.entered.set()
             await self.release.wait()
-            return compiled
+            return await super()._compile_prepared(
+                request, epoch=epoch, start_position=start_position
+            )
 
     planner = GatedPlanner()
     ledger = LogicalWorkLedger(max_in_flight_steps=2)
@@ -1357,3 +1359,28 @@ async def test_restore_rejects_changed_consumption_contract_before_publication(
                 await restored.close()
     finally:
         await original.close()
+
+
+def test_compilation_encodes_and_validates_once_per_worker(source_layout, monkeypatch):
+    from fluxway.common.ingestion import WorkerLayoutDescriptor
+    from fluxway.control_plane.ingestion.compiler import compile_layout_request
+
+    request = source_layout(demands=(1, 1), cardinality=4).request
+    encode = WorkerLayoutDescriptor.encode
+    decode = WorkerLayoutDescriptor.decode
+    encoded, decoded = [], []
+
+    def record_encode(layout):
+        encoded.append(layout)
+        return encode(layout)
+
+    def record_decode(value):
+        decoded.append(value)
+        return decode(value)
+
+    monkeypatch.setattr(WorkerLayoutDescriptor, "encode", record_encode)
+    monkeypatch.setattr(WorkerLayoutDescriptor, "decode", staticmethod(record_decode))
+    compiled, activation = compile_layout_request(request, 0, 0)
+    assert tuple(encoded) == compiled.worker_descriptors()
+    assert tuple(decoded) == activation.descriptors
+    assert tuple(map(decode, decoded)) == tuple(encoded)
