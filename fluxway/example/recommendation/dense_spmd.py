@@ -347,7 +347,6 @@ def _scatter_add_grad(emb_2d, inv_1d, grad_local):
 
 @spmd(
     resource_profile=ResourceProfile(base={"CPU": 1, "memory": 1024**3}),
-    mesh_axis_names=("dp",),
     checkpoint_components=(
         OrbaxCheckpointComponent(
             "dense",

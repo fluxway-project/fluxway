@@ -38,7 +38,6 @@ def _balanced_counts(total: int, shard_count: int) -> list[int]:
 
 @spmd(
     resource_profile=ResourceProfile(base={"CPU": 1, "memory": 1024**3}),
-    mesh_axis_names=("shard",),
     checkpoint_components=(
         SparseEmbeddingCheckpointComponent(
             LocalLanceStorageFactory(),

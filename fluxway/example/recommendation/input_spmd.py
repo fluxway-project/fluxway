@@ -220,7 +220,6 @@ async def _sparse_unique(
 
 @spmd(
     resource_profile=ResourceProfile(base={"CPU": 1, "memory": 1024**3}),
-    mesh_axis_names=("dp",),
 )
 @requires_worker_process
 class InputSPMD:

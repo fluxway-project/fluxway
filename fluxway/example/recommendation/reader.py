@@ -16,9 +16,6 @@ from .data_types import UserBatch, ActiveFeatures, PassiveFeatures, LabelFeature
 @requires_worker_process
 @spmd_source(
     resource_profile=ResourceProfile(base={"CPU": 1, "memory": 1024**3}),
-    mesh_axis_names=("worker",),
-    interleaved=True,
-    interleave_unit_size=1,
     source=RecommendationSourceDescriptor(),
 )
 class RecommendationReader(BaseReader):

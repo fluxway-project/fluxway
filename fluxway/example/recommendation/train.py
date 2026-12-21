@@ -22,6 +22,7 @@ from fluxway import (
     rank,
     run_in_sandbox,
     spmd_source,
+    strided_step_cycle_groups,
     support,
     workers,
 )
@@ -196,14 +197,8 @@ async def run_training(args):
 
     reader_type = spmd_source(
         resource_profile=cast(Any, RecommendationReader).get_resource_profile(),
-        mesh_axis_names=("worker",),
-        interleaved=True,
-        interleave_unit_size=args.dp,
-        execution_groups=tuple(
-            tuple(
-                lane * (args.reader_shards // args.dp) + slot for lane in range(args.dp)
-            )
-            for slot in range(args.reader_shards // args.dp)
+        step_cycle_active_rank_groups=strided_step_cycle_groups(
+            args.reader_shards, args.dp
         ),
         source=RecommendationSourceDescriptor(),
     )(type("TrainingReader", (RecommendationReader,), {"__module__": __name__}))
