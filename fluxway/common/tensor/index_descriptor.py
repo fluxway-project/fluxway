@@ -258,7 +258,7 @@ class ContinuousIndex(IndexDescriptor):
 
 @dataclass(frozen=True)
 class RaggedIndex(IndexDescriptor):
-    """IndexDescriptor describing segments of variable lengths via splits (formerly nested_splits)."""
+    """IndexDescriptor describing segments of variable lengths via splits."""
 
     splits: list[Any]
 
@@ -277,7 +277,7 @@ class RaggedIndex(IndexDescriptor):
 
 @dataclass(frozen=True)
 class ExplicitIndex(IndexDescriptor):
-    """IndexDescriptor describing an explicit tensor of routing mapping (formerly routing_indices/lookup table)."""
+    """IndexDescriptor describing an explicit tensor of routing mapping."""
 
     indices: Any
 

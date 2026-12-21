@@ -38,13 +38,23 @@ class TensorBackendRegistration:
             if not isinstance(alias, str) or not alias.strip():
                 raise ValueError(f"Invalid backend alias {alias!r}.")
 
+        object.__setattr__(self, "canonical_name", self.canonical_name.strip().lower())
+        object.__setattr__(
+            self, "aliases", tuple(a.strip().lower() for a in self.aliases)
+        )
+        if len(set(self.names)) != len(self.names):
+            raise ValueError("Backend names and aliases must be distinct.")
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return (self.canonical_name, *self.aliases)
+
 
 class TensorBackendRegistry:
-    """Single source of truth for tensor backend lookup, validation, and construction (OCP)."""
+    """Resolve canonical names and aliases to the same immutable registration."""
 
-    _LOCK = threading.RLock()
+    _LOCK = threading.Lock()
     _REGISTRATIONS: dict[str, TensorBackendRegistration] = {}
-    _ALIASES: dict[str, str] = {}
 
     @classmethod
     def register(
@@ -53,103 +63,92 @@ class TensorBackendRegistry:
         *,
         overwrite: bool = False,
     ) -> None:
-        canonical = registration.canonical_name.strip().lower()
-        aliases = tuple(alias.strip().lower() for alias in registration.aliases)
+        canonical = registration.canonical_name
         with cls._LOCK:
-            if not overwrite and canonical in cls._REGISTRATIONS:
-                raise ValueError(f"Tensor backend {canonical!r} is already registered.")
-            for alias in aliases:
-                existing = cls._ALIASES.get(alias)
-                if not overwrite and existing is not None and existing != canonical:
+            for name in registration.names:
+                owner = cls._REGISTRATIONS.get(name)
+                if owner is not None and (
+                    not overwrite or owner.canonical_name != canonical
+                ):
                     raise ValueError(
-                        f"Tensor backend alias {alias!r} is already registered to {existing!r}."
+                        f"Tensor backend name {name!r} is already registered to {owner.canonical_name!r}."
                     )
-            cls._REGISTRATIONS[canonical] = registration
-            cls._ALIASES[canonical] = canonical
-            for alias in aliases:
-                cls._ALIASES[alias] = canonical
+            cls._remove(canonical)
+            cls._REGISTRATIONS.update(dict.fromkeys(registration.names, registration))
+
+    @classmethod
+    def _remove(cls, canonical: str) -> None:
+        registration = cls._REGISTRATIONS.get(canonical)
+        if registration is not None and registration.canonical_name == canonical:
+            for name in registration.names:
+                del cls._REGISTRATIONS[name]
 
     @classmethod
     def unregister(cls, name: str) -> None:
-        canonical = name.strip().lower()
         with cls._LOCK:
-            reg = cls._REGISTRATIONS.pop(canonical, None)
-            if reg is None:
-                return
-            for alias in (canonical, *(a.strip().lower() for a in reg.aliases)):
-                if cls._ALIASES.get(alias) == canonical:
-                    cls._ALIASES.pop(alias, None)
+            cls._remove(name.strip().lower())
 
     @classmethod
     def supported_worker_backends(cls) -> tuple[str, ...]:
         with cls._LOCK:
             return tuple(
-                name for name, reg in cls._REGISTRATIONS.items() if reg.worker_supported
+                name
+                for name, reg in cls._REGISTRATIONS.items()
+                if name == reg.canonical_name and reg.worker_supported
             )
 
     @classmethod
-    def normalize_name(cls, name: str) -> str:
+    def _resolve_registration(
+        cls, name: str, *, derived: bool = False, worker: bool = False
+    ) -> TensorBackendRegistration:
         if not isinstance(name, str) or not name.strip():
             raise ValueError(f"tensor_backend must be a non-empty str, got {name!r}.")
-        raw = name.strip().lower()
+        key = name.strip().lower()
         with cls._LOCK:
-            canonical = cls._ALIASES.get(raw)
-            if canonical is not None:
-                return canonical
-            available = sorted(cls._REGISTRATIONS)
-        raise ValueError(
-            f"Unknown tensor backend {name!r}; registered backends: {available!r}."
-        )
+            reg = cls._REGISTRATIONS.get(key)
+            if reg is None and derived:
+                while "_" in key:
+                    key = key.rpartition("_")[0]
+                    reg = cls._REGISTRATIONS.get(key)
+                    if reg is not None and reg.canonical_name == key:
+                        break
+                else:
+                    raise ValueError(f"Unsupported backend_name {name!r}.")
+            if reg is None:
+                raise ValueError(
+                    f"Unknown tensor backend {name!r}; registered names: {sorted(cls._REGISTRATIONS)!r}."
+                )
+        if worker and not reg.worker_supported:
+            raise ValueError(
+                f"Unsupported worker tensor_backend={name!r}; expected one of {cls.supported_worker_backends()!r}."
+            )
+        return reg
+
+    @classmethod
+    def normalize_name(cls, name: str) -> str:
+        return cls._resolve_registration(name).canonical_name
 
     @classmethod
     def normalize_worker_backend_name(cls, name: str) -> str:
-        canonical = cls.normalize_name(name)
-        with cls._LOCK:
-            reg = cls._REGISTRATIONS[canonical]
-            if reg.worker_supported:
-                return canonical
-            supported = cls.supported_worker_backends()
-        raise ValueError(
-            f"Unsupported worker tensor_backend={name!r}; expected one of {supported!r}."
-        )
-
-    @classmethod
-    def _resolve_registration(cls, backend_name: str) -> TensorBackendRegistration:
-        if not isinstance(backend_name, str) or not backend_name.strip():
-            raise ValueError(f"Unsupported backend_name {backend_name!r}.")
-        lower = backend_name.strip().lower()
-        with cls._LOCK:
-            canonical = cls._ALIASES.get(lower)
-            if canonical is not None:
-                return cls._REGISTRATIONS[canonical]
-            for name, reg in cls._REGISTRATIONS.items():
-                if lower.startswith(f"{name}_"):
-                    return reg
-        raise ValueError(f"Unsupported backend_name {backend_name!r}.")
+        return cls._resolve_registration(name, worker=True).canonical_name
 
     @classmethod
     def normalize_family(cls, backend_name: str) -> str:
-        return cls._resolve_registration(backend_name).family
+        return cls._resolve_registration(backend_name, derived=True).family
 
     @classmethod
     def create(cls, name: str) -> TensorBackend:
-        canonical = cls.normalize_name(name)
-        raw = name.strip().lower()
-        with cls._LOCK:
-            reg = cls._REGISTRATIONS[canonical]
-        return reg.factory(raw)
+        reg = cls._resolve_registration(name)
+        return reg.factory(name.strip().lower())
 
     @classmethod
     def create_for_worker(cls, name: str, device: str) -> TensorBackend:
-        canonical = cls.normalize_worker_backend_name(name)
-        normalized_device = normalize_device_str(device)
-        with cls._LOCK:
-            reg = cls._REGISTRATIONS[canonical]
-        return reg.worker_factory(normalized_device)
+        reg = cls._resolve_registration(name, worker=True)
+        return reg.worker_factory(normalize_device_str(device))
 
     @classmethod
     def ensure_cuda_context(cls, backend_name: str, local_device_id: int) -> None:
-        reg = cls._resolve_registration(backend_name)
+        reg = cls._resolve_registration(backend_name, derived=True)
         initializer = reg.cuda_context_initializer
         if initializer is None or not initializer(local_device_id):
             raise RuntimeError(
@@ -161,7 +160,7 @@ class TensorBackendRegistry:
     def resolve_from_dlpack_fn(
         cls, backend_name: str, device_class: Any
     ) -> Callable[[Any], Any]:
-        reg = cls._resolve_registration(backend_name)
+        reg = cls._resolve_registration(backend_name, derived=True)
         resolver = reg.dlpack_importer_resolver
         if resolver is None:
             raise RuntimeError(

@@ -2,6 +2,8 @@ import pytest
 import numpy as np
 from fluxway.common.tensor.backend import (
     JaxBackend,
+    TensorBackendRegistration,
+    TensorBackendRegistry,
     as_native_zerocopy,
     get_backend,
     prepare_dlpack_input,
@@ -516,3 +518,33 @@ def test_backend_asarray_tree():
         assert isinstance(res["b"][0], jax.Array)
         assert isinstance(res["b"][1], jax.Array)
         assert isinstance(res["c"][0], jax.Array)
+
+
+def test_backend_registration_owns_all_names_atomically():
+    class Registry(TensorBackendRegistry):
+        _REGISTRATIONS = {}
+
+    def plugin(name, *aliases):
+        return TensorBackendRegistration(name, name, JaxBackend, JaxBackend, aliases)
+
+    Registry.register(plugin("foo", "bar"))
+    Registry.register(plugin("foo_fast", "legacy"))
+    assert Registry.normalize_family("foo_fast_cpu") == "foo_fast"
+    for conflict in (
+        plugin("bar"),
+        plugin("foo_fast", "BAR"),
+        plugin("foo_fast", "foo"),
+    ):
+        with pytest.raises(ValueError, match="already registered"):
+            Registry.register(conflict, overwrite=True)
+    assert Registry.normalize_name("legacy") == "foo_fast"
+    assert Registry.normalize_name("bar") == "foo"
+    Registry.register(plugin("foo_fast", "new"), overwrite=True)
+    assert Registry.normalize_name("NEW") == "foo_fast"
+    with pytest.raises(ValueError, match="Unknown"):
+        Registry.normalize_name("legacy")
+    Registry.unregister("foo_fast")
+    for name in ("new", "legacy", "foo_fast"):
+        with pytest.raises(ValueError, match="Unknown"):
+            Registry.create(name)
+    assert Registry.supported_worker_backends() == ("foo",)
