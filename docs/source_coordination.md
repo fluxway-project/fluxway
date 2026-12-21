@@ -308,9 +308,9 @@ whole-graph drain. A window boundary does not force a model checkpoint.
 ## Advance and stop through events
 
 One `SourceProgressSupervisor` owns the progress task for each controller
-generation. Scans and acknowledgements trigger explicit wakeups; the supervisor
-adds no timer polling. This independent example shows the initial wakeup and one
-later event:
+generation. Operator completions and advances of the contiguous acknowledgement
+frontier trigger wakeups; the supervisor never polls on a timer. This
+independent example shows the initial wakeup and one later event:
 
 ```python
 import asyncio

@@ -39,10 +39,13 @@ async def test_frontier_requires_every_interval_and_contiguous_steps(source_layo
     later = await ledger.acquire(0, segments(compiled, 1))
     assert first[0].item.key == first[1].item.key
     assert first[0].lease_id != first[1].lease_id
-    await ledger.acknowledge(tuple(map(ack, later)))
-    await ledger.acknowledge((ack(first[1]), ack(first[1])))
+    event = ledger._changed
+    assert not await ledger.acknowledge(tuple(map(ack, later)))
+    assert not await ledger.acknowledge((ack(first[1]), ack(first[1])))
+    assert not event.is_set()
     assert await ledger.candidate_cut() == 0
-    await ledger.acknowledge((ack(first[0]),))
+    assert await ledger.acknowledge((ack(first[0]),))
+    assert event.is_set()
     assert await ledger.candidate_cut() == 2
     assert ledger.committed_cut == 0
 
@@ -250,3 +253,23 @@ async def test_checkpoint_restarts_epoch_number_at_durable_cut(source_layout) ->
     assert restored.committed_cut == 2
     with pytest.raises(RuntimeError, match="reclaimed"):
         await restored.acquire(1, segments(compiled[1], 1))
+
+
+@pytest.mark.asyncio
+async def test_acquisition_does_not_scan_epoch_history(source_layout):
+    class History(dict):
+        def values(self):
+            raise AssertionError("grant traversed historical epochs")
+
+    ledger = LogicalWorkLedger(max_in_flight_steps=1)
+    first = source_layout(demands=(1,), cardinality=1, terminal=False)
+    last = source_layout(demands=(1,), cardinality=1, epoch=1, start_step=1)
+    for window in (first, last):
+        await ledger.publish(window.work_epoch, bindings(window))
+    ledger._epochs = History(ledger._epochs)
+    waiting = asyncio.create_task(ledger.acquire_available(1, segments(last, 1)))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    leases = await ledger.acquire_available(0, segments(first, 0))
+    await ledger.acknowledge(tuple(map(ack, leases)))
+    assert (await asyncio.wait_for(waiting, 1))[0].item.key.step == 1

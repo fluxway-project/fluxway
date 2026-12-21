@@ -992,9 +992,11 @@ class ControlPlaneController:
     async def acknowledge_source_work(
         self, acknowledgements: list[SourceWorkAcknowledgement]
     ) -> None:
-        await self._require_source_control().acknowledge_work(acknowledgements)
+        advanced = await self._require_source_control().acknowledge_work(
+            acknowledgements
+        )
         supervisor = self._source_progress_supervisor
-        if supervisor is not None:
+        if advanced and supervisor is not None:
             supervisor.wake()
         await self._raise_source_progress_failure()
 

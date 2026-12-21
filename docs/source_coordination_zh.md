@@ -275,8 +275,8 @@ async def publish_window(
 
 ## 按事件推进并关闭
 
-每代控制器只有一个 `SourceProgressSupervisor` 拥有进度任务。扫描与确认触发显式唤醒，
-监管器不添加定时轮询。下面的独立示例展示启动时的首次唤醒与后续一次事件唤醒：
+每代控制器只有一个 `SourceProgressSupervisor` 拥有进度任务。算子完成与连续确认切点推进会触发显式唤醒，
+监管器不进行定时轮询。下面的独立示例展示启动时的首次唤醒与后续一次事件唤醒：
 
 ```python
 import asyncio

@@ -85,8 +85,8 @@ class SourceControlRuntime:
 
     async def acknowledge_work(
         self, acknowledgements: Sequence[SourceWorkAcknowledgement]
-    ) -> None:
-        await self._work_ledger.acknowledge(acknowledgements)
+    ) -> bool:
+        return await self._work_ledger.acknowledge(acknowledgements)
 
     async def candidate_work_cut(self) -> int:
         return await self._work_ledger.candidate_cut()
