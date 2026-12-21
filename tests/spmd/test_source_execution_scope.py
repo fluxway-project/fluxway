@@ -9,6 +9,7 @@ from fluxway.common.ingestion import (
     WorkerLayoutDescriptor,
 )
 from fluxway.control_plane.logical_work_ledger import LogicalWorkLedger
+from fluxway.spmd_runtime.worker.runtime import SourceAcknowledgementRuntime
 from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
 from fluxway.spmd_runtime.worker.source_scope import SourceExhaustedError
 
@@ -214,3 +215,98 @@ async def test_cancel_wakes_source_waiters(source_layout):
     await scope.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiting
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("credit", "batches"), [(2, [2, 2, 1]), (4, [4, 1])])
+async def test_interval_ack_flushes_each_granted_prefix(source_layout, credit, batches):
+    compiled = source_layout(demands=(1,), cardinality=5, terminal=True)
+    ledger = LogicalWorkLedger(max_in_flight_steps=credit)
+    await ledger.publish(compiled.work_epoch, compiled.worker_descriptors())
+    acquire = AsyncMock(wraps=ledger.acquire_available)
+    scope = SourceExecutionScope(
+        acquire=acquire,
+        spawn=asyncio.create_task,
+        completed=lambda op: 0,
+        depth=lambda op: 1,
+    )
+    await scope.activate("read", activation(compiled), AsyncMock(), grant_steps=4)
+    send = AsyncMock(wraps=ledger.acknowledge)
+    runtime = SourceAcknowledgementRuntime(
+        capacity=4, send=send, spawn=asyncio.create_task
+    )
+    for step in range(5):
+        await asyncio.wait_for(scope.take("read", step), 2)
+        (lease,) = scope.finish("read", step)
+        await runtime.submit(
+            (SourceWorkAcknowledgement(lease.item.key, lease.lease_id),),
+            defer=scope.defer_acknowledgement("read", step),
+        )
+        await asyncio.sleep(0)
+    await runtime.flush()
+    assert [len(call.args[0]) for call in send.await_args_list] == batches
+    assert acquire.await_count == len(batches)
+    assert await ledger.candidate_cut() == 5
+    assert ledger.committed_cut == 0
+
+
+@pytest.mark.asyncio
+async def test_ack_capacity_and_drain_flush_partial_grant():
+    send = AsyncMock()
+    runtime = SourceAcknowledgementRuntime(
+        capacity=2, send=send, spawn=asyncio.create_task
+    )
+    for step in range(3):
+        await asyncio.wait_for(runtime.submit((step,), defer=True), 1)
+    await runtime.flush()
+    assert [call.args[0] for call in send.await_args_list] == [(0, 1), (2,)]
+
+
+@pytest.mark.asyncio
+async def test_flush_includes_deferred_submit_during_inflight_send():
+    entered, release = asyncio.Event(), asyncio.Event()
+    sent = []
+
+    async def send(batch):
+        entered.set()
+        await release.wait()
+        sent.extend(batch)
+
+    runtime = SourceAcknowledgementRuntime(
+        capacity=3, send=send, spawn=asyncio.create_task
+    )
+    await runtime.submit((0,))
+    await entered.wait()
+    release.set()
+    follow = asyncio.create_task(runtime.submit((1,), defer=True))
+    await runtime.flush()
+    await follow
+    assert sent == [0, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_failed", [True, False])
+async def test_cancelled_flush_does_not_cancel_delivery_or_hide_failure(already_failed):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def send(batch):
+        entered.set()
+        await release.wait()
+        raise RuntimeError("delivery failed")
+
+    runtime = SourceAcknowledgementRuntime(
+        capacity=2, send=send, spawn=asyncio.create_task
+    )
+    await runtime.submit((0,), defer=True)
+    waiter = asyncio.create_task(runtime.flush())
+    await entered.wait()
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    release.set()
+    if already_failed:
+        await asyncio.wait((runtime._task,))
+    with pytest.raises(RuntimeError, match="delivery failed"):
+        await runtime.flush()
+    with pytest.raises(RuntimeError, match="delivery failed"):
+        await runtime.submit((1,))

@@ -305,6 +305,14 @@ activation publishes the end position; the worker source scope rejects requests
 beyond it, and execution reports `ExecutionStatus.SOURCE_EXHAUSTED` before normal
 whole-graph drain. A window boundary does not force a model checkpoint.
 
+A source descriptor implementing `IntervalSource` (exposing a positive
+`grant_steps`) lets each worker request up to `grant_steps` steps per grant,
+consume the granted prefix locally, and batch acknowledgements until the end of
+that prefix, acknowledgement queue capacity, drain boundary, `max_steps`, or
+source exhaustion. The ledger still caps grants at `max_in_flight_steps`.
+When `grant_steps` is absent or `None`, workers request up to the operator's
+pipeline depth and submit each acknowledgement immediately.
+
 ## Advance and stop through events
 
 One `SourceProgressSupervisor` owns the progress task for each controller

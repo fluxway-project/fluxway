@@ -273,6 +273,11 @@ async def publish_window(
 窗口。终态激活发布结束位置，工作进程的来源作用域拒绝越界请求，执行层报告
 `ExecutionStatus.SOURCE_EXHAUSTED` 后进入正常整图排空。窗口边界不强制模型保存。
 
+实现 `IntervalSource`（声明正整数 `grant_steps`）的来源描述符支持按区间批量申请：
+Worker 每次最多申请 `grant_steps` 步，在实际获批的连续前缀内本地消费，并将确认批量合并到该前缀末尾、
+确认队列容量上限、排空边界、`max_steps` 或来源耗尽时统一发送。账本仍以 `max_in_flight_steps`
+限制在途步数。未声明 `grant_steps` 或其值为 `None` 时，Worker 按算子流水深度申请，并在每步完成后立即提交确认。
+
 ## 按事件推进并关闭
 
 每代控制器只有一个 `SourceProgressSupervisor` 拥有进度任务。算子完成与连续确认切点推进会触发显式唤醒，
