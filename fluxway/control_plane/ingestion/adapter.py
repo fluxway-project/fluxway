@@ -33,6 +33,20 @@ class IngestionSourceAdapter(Protocol):
     ) -> OpaqueSourceCursor: ...
 
 
+@runtime_checkable
+class ExternalSourceCheckpoint(Protocol):
+    """Contract for externally managed model checkpoints tied to source progress."""
+
+    @property
+    def operator(self) -> str: ...
+
+    def position(self, completed: int) -> int: ...
+
+    def validate(
+        self, position: int, cursor: OpaqueSourceCursor
+    ) -> None | Awaitable[None]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class SourceScanBinding:
     """One source session owner for topology, scan adapter, and initial position."""
@@ -47,6 +61,7 @@ class SourceScanBinding:
     assignment_policy: AssignmentPolicy = field(
         default_factory=AssignmentPolicy.default
     )
+    external_checkpoint: ExternalSourceCheckpoint | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.adapter, IngestionSourceAdapter):
@@ -67,9 +82,26 @@ class SourceScanBinding:
                 "assignment_policy",
                 AssignmentPolicy.from_value(self.assignment_policy),
             )
+        checkpoint = self.external_checkpoint
+        if checkpoint is None:
+            return
+        if (
+            not isinstance(checkpoint, ExternalSourceCheckpoint)
+            or not callable(checkpoint.position)
+            or not callable(checkpoint.validate)
+        ):
+            raise TypeError(
+                "source binding external_checkpoint must implement ExternalSourceCheckpoint"
+            )
+        name = checkpoint.operator
+        if not isinstance(name, str) or not name or name.strip() != name:
+            raise ValueError(
+                "external source checkpoint requires a non-empty operator name without surrounding whitespace"
+            )
 
 
 __all__ = [
+    "ExternalSourceCheckpoint",
     "IngestionSourceAdapter",
     "SourceScanBinding",
 ]

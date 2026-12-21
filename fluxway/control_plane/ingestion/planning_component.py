@@ -225,6 +225,11 @@ class IngestionLayoutPlanningComponent:
     def windows(self) -> tuple[CompiledIngestionLayout, ...]:
         return tuple(self._windows.values())
 
+    @property
+    def has_external_checkpoint(self) -> bool:
+        binding = self._source_binding
+        return binding is not None and binding.external_checkpoint is not None
+
     def set_reader_topology(self, topology: ReaderTopologyDescriptor) -> None:
         if not isinstance(topology, ReaderTopologyDescriptor):
             raise TypeError("source planning requires ReaderTopologyDescriptor")
@@ -1070,44 +1075,88 @@ class IngestionLayoutPlanningComponent:
     ) -> None:
         self._checkpoint_transactions.abort(checkpoint_id, permit)
 
+    async def commit_external_checkpoint(
+        self, ledger: LogicalWorkLedger, progress: Mapping[str, int] | int
+    ) -> None:
+        """Validate an external checkpoint on the adapter lane, then commit and reclaim."""
+        binding = self._source_binding
+        if binding is None or binding.external_checkpoint is None:
+            return
+        if not isinstance(ledger, LogicalWorkLedger):
+            raise TypeError("external checkpoint requires LogicalWorkLedger")
+        checkpoint = binding.external_checkpoint
+        if isinstance(progress, Mapping):
+            completed = progress.get(checkpoint.operator, 0)
+        elif type(progress) is int:
+            completed = progress
+        else:
+            raise TypeError("external checkpoint progress must be an int or mapping")
+        if type(completed) is not int or completed < 0:
+            raise ValueError("external checkpoint completed steps must be non-negative")
+
+        self._operations.ensure_admissible()
+        limit = min(completed, await ledger.candidate_cut())
+        position = checkpoint.position(limit)
+        if type(position) is not int or not 0 <= position <= limit:
+            raise ValueError("external checkpoint exceeds confirmed source progress")
+        if position <= ledger.committed_cut:
+            return
+
+        async def commit() -> None:
+            if position <= ledger.committed_cut:
+                return
+            with self._accept_lock:
+                cursor = self._cursor_at_cut(position)
+            await self._adapter_lane.call(checkpoint.validate, position, cursor)
+            if position <= ledger.committed_cut:
+                return
+            await ledger.commit_cut(position)
+            with self._accept_lock:
+                self._reclaim_locked(position, cursor)
+
+        await self._await_operation(commit)
+
     def reclaim_before(self, durable_cut: int) -> None:
         """Release planner history after the ledger has durably committed a cut."""
-        if (
-            not isinstance(durable_cut, int)
-            or isinstance(durable_cut, bool)
-            or durable_cut < 0
-        ):
+        if type(durable_cut) is not int or durable_cut < 0:
             raise ValueError("planner reclaim cut must be a non-negative integer")
         with self._accept_lock:
             if not self._windows:
                 return
-            if durable_cut < self._durable_step:
-                raise ValueError("planner durable cut cannot move backwards")
-            if self._capture is not None:
-                anchor = self._cursor_at_cut(durable_cut)
-                if self._topology is None:
-                    raise RuntimeError(
-                        "source reclaim requires the captured reader topology"
-                    )
-                record_cut = durable_cut * self._topology.global_cardinality
-                self._capture = replace(
-                    self._capture,
-                    anchor=anchor,
-                    observations=tuple(
-                        (start, result)
-                        for start, result in self._capture.observations
-                        if start + result.records > record_cut
-                    ),
+            self._reclaim_locked(durable_cut)
+
+    def _reclaim_locked(
+        self, durable_cut: int, anchor: OpaqueSourceCursor | None = None
+    ) -> None:
+        if durable_cut < self._durable_step:
+            raise ValueError("planner durable cut cannot move backwards")
+        if self._capture is not None:
+            if self._topology is None:
+                raise RuntimeError(
+                    "source reclaim requires a capture and reader topology"
                 )
-            self._durable_step = durable_cut
-            ordered = tuple(self._windows.items())
-            removable = tuple(
-                epoch_id
-                for epoch_id, compiled in ordered[:-1]
-                if compiled.work_epoch.end_step <= durable_cut
+            resolved_anchor = (
+                self._cursor_at_cut(durable_cut) if anchor is None else anchor
             )
-            for epoch_id in removable:
-                self._windows.pop(epoch_id)
+            record_cut = durable_cut * self._topology.global_cardinality
+            self._capture = replace(
+                self._capture,
+                anchor=resolved_anchor,
+                observations=tuple(
+                    (start, result)
+                    for start, result in self._capture.observations
+                    if start + result.records > record_cut
+                ),
+            )
+        self._durable_step = durable_cut
+        ordered = tuple(self._windows.items())
+        removable = tuple(
+            epoch_id
+            for epoch_id, compiled in ordered[:-1]
+            if compiled.work_epoch.end_step <= durable_cut
+        )
+        for epoch_id in removable:
+            self._windows.pop(epoch_id)
 
     def restore_state(self, state: Mapping[str, Any], cut: CheckpointCut) -> None:
         if not isinstance(cut, CheckpointCut) or cut.position is None:

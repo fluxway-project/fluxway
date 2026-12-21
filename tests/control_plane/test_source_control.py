@@ -138,6 +138,7 @@ def _scan_controller(config, planner, runtime, dispatch):
     controller._source_layout_target = lambda: ("reader", "read", config)
     controller._ingestion_planner = planner
     controller._source_control = runtime
+    controller._checkpointer = None
     controller._profiler_runtime = SimpleNamespace(enabled=False)
     controller._source_window_activation_lock = asyncio.Lock()
     controller.dispatch_coordinator_component = dispatch
@@ -540,6 +541,68 @@ def test_planning_lead_is_bounded_independently_of_grants(lead, expected):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("native", "reason"),
+    [(True, "cannot be combined"), (False, "unknown external checkpoint operator")],
+)
+async def test_binding_rejects_invalid_external_checkpoint_owner(native, reason):
+    topology = ReaderTopologyDescriptor(
+        1, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 1),)),)
+    )
+
+    class Adapter:
+        def close(self) -> None:
+            pass
+
+        def scan_next(self, cursor, budget):
+            raise AssertionError("not called")
+
+        def advance_cursor(self, cursor, records):
+            return cursor
+
+    class ExternalCheckpoint:
+        operator = "update"
+
+        def position(self, completed: int) -> int:
+            return completed
+
+        def validate(self, position: int, cursor: OpaqueSourceCursor) -> None:
+            pass
+
+    class Descriptor:
+        requires_source_control_runtime = True
+
+        def build_source_scan_binding(self, **kwargs):
+            return SourceScanBinding(
+                adapter=Adapter(),
+                identity=SourceBindingIdentity("cfg", "src", "finite", "native"),
+                initial_cursor_factory=lambda: OpaqueSourceCursor.from_payload(b"0"),
+                topology=topology,
+                tail_layout_mode=TailLayoutMode.REJECT_REMAINDER,
+                external_checkpoint=ExternalCheckpoint(),
+            )
+
+    planner = IngestionLayoutPlanningComponent("mutual-exclusion", topology=topology)
+    runtime = SourceControlRuntime(SourceControlConfig())
+    config = SimpleNamespace(
+        operator_specs={"read": SimpleNamespace(source=Descriptor())}
+    )
+    controller = _scan_controller(config, planner, runtime, lambda *args: None)
+    if native:
+        controller._checkpointer = object()
+    try:
+        with pytest.raises(ValueError, match=reason):
+            await _ensure_source_scan_binding(
+                controller,
+                node_id="reader",
+                operator_name="read",
+                config=config,
+            )
+    finally:
+        await planner.close()
+
+
+@pytest.mark.asyncio
 async def test_progress_waits_for_lead_and_ignores_replaced_window(source_layout):
     from unittest.mock import AsyncMock
 
@@ -550,6 +613,7 @@ async def test_progress_waits_for_lead_and_ignores_replaced_window(source_layout
     second = source_layout(demands=(1,), cardinality=4, epoch=1, start_step=4)
     planner = SimpleNamespace(
         latest_window=first,
+        has_external_checkpoint=False,
         plan_next_window=AsyncMock(return_value=None),
     )
     controller = _scan_controller(None, planner, runtime, AsyncMock())

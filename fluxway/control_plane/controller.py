@@ -157,6 +157,16 @@ async def _ensure_source_scan_binding(
         operator_name=operator_name,
         config=config,
     )
+    checkpoint = binding.external_checkpoint
+    if checkpoint is not None:
+        if owner._checkpointer is not None:
+            raise ValueError(
+                "external and native source checkpoints cannot be combined"
+            )
+        if checkpoint.operator not in config.operator_specs:
+            raise ValueError(
+                f"unknown external checkpoint operator {checkpoint.operator!r} in {node_id!r}"
+            )
     if not isinstance(binding.topology, ReaderTopologyDescriptor):
         raise TypeError("source descriptor must return ReaderTopologyDescriptor")
     planner.bind_source_identity(binding.identity)
@@ -811,6 +821,18 @@ class ControlPlaneController:
                 node_id, operator_name, _ = self._source_layout_target()
                 await self.publish_source_layout(node_id, operator_name, activation)
 
+    async def commit_external_source_checkpoint(
+        self, progress: Mapping[str, int] | int
+    ) -> None:
+        if self._source_control is None or self._ingestion_planner is None:
+            return
+        if not self._ingestion_planner.has_external_checkpoint:
+            return
+        async with self._source_window_activation_lock:
+            await self._ingestion_planner.commit_external_checkpoint(
+                self._source_control.work_ledger, progress
+            )
+
     # =====================================================================
     # Heartbeat Interface (called by coordinators)
     # =====================================================================
@@ -892,6 +914,7 @@ class ControlPlaneController:
         if latest is None:
             await self.activate_source_scan_layout_from_descriptor()
             return
+        await self.commit_external_source_checkpoint(progress.completed_step_count)
         if not control.needs_window(latest.work_epoch, completed_count):
             return
         async with self._source_window_activation_lock:

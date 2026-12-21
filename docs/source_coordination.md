@@ -315,6 +315,20 @@ source exhaustion. The ledger still caps grants at `max_in_flight_steps`.
 When `grant_steps` is absent or `None`, workers request up to the operator's
 pipeline depth and submit each acknowledgement immediately.
 
+When an external system owns model checkpoints, attach an
+`ExternalSourceCheckpoint` to `SourceScanBinding.external_checkpoint`.
+`operator` must name an existing model-update operator in the source SPMD.
+`position(completed)` is a synchronous, I/O-free mapping from
+`min(completed_updates, candidate_cut)` to a run-relative checkpoint position.
+If the position has not advanced, the planner skips the validation task.
+Otherwise, the planner runs synchronous or asynchronous
+`validate(position, cursor)` on the adapter thread and waits for it on shutdown.
+Validation must raise if the durable receipt is missing or disagrees with
+`cursor`. On success the controller commits the ledger cut, then reclaims
+planner history using that same cursor.
+External and native Fluxway checkpointing are mutually exclusive. Configuring
+both raises `ValueError`.
+
 ## Advance and stop through events
 
 One `SourceProgressSupervisor` owns the progress task for each controller

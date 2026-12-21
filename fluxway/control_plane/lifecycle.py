@@ -268,6 +268,7 @@ class ExecutionLifecycle:
         admission = controller._admission
         if controller._source_control is not None:
             await controller._source_control.wait_for_work_cut(target)
+            await controller.commit_external_source_checkpoint(target)
         if controller._admission != admission:
             return
         await controller._reduce_drain_event(

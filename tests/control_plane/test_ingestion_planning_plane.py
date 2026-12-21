@@ -3,12 +3,19 @@ from __future__ import annotations
 import asyncio
 import threading
 from concurrent.futures import Future
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 from dataclasses import replace
 from typing import Any, cast
 
 import pytest
 
-from fluxway.common.ingestion import LayoutUnitDescriptor
+from fluxway.common.ingestion import (
+    LayoutUnitDescriptor,
+    SourceBindingIdentity,
+    SourceWorkAcknowledgement,
+)
 from fluxway.common.ingestion.source_scan import (
     OpaqueSourceCursor,
     SourceScanBudget,
@@ -21,6 +28,8 @@ from fluxway.control_plane.ingestion import (
     AlgebraicLayoutCompiler,
     AssignmentPolicy,
     IngestionLayoutPlanningComponent,
+    ExternalSourceCheckpoint,
+    SourceScanBinding,
     LayoutCompileRequest,
     RankDemand,
     ReaderGroupDemand,
@@ -1384,3 +1393,171 @@ def test_compilation_encodes_and_validates_once_per_worker(source_layout, monkey
     assert tuple(encoded) == compiled.worker_descriptors()
     assert tuple(decoded) == activation.descriptors
     assert tuple(map(decode, decoded)) == tuple(encoded)
+
+
+def _external_binding(request, checkpoint):
+    source = _memory_source(request)
+    return SourceScanBinding(
+        adapter=source,
+        identity=SourceBindingIdentity("cfg", "source", "finite", "native"),
+        initial_cursor_factory=_fixed_initial_cursor(source.cursor(0)),
+        topology=request.topology,
+        tail_layout_mode=request.tail_layout_mode,
+        external_checkpoint=checkpoint,
+    )
+
+
+@asynccontextmanager
+async def _external_window(source_layout, validate):
+    compiled = source_layout(demands=(1,), cardinality=2, terminal=True)
+    checkpoint = SimpleNamespace(
+        operator="update", position=lambda completed: completed, validate=validate
+    )
+    assert isinstance(checkpoint, ExternalSourceCheckpoint)
+    binding = _external_binding(compiled.request, checkpoint)
+    planner = IngestionLayoutPlanningComponent(
+        "external", topology=compiled.request.topology
+    )
+    ledger = LogicalWorkLedger(max_in_flight_steps=2)
+    try:
+        await planner.open_source_binding(lambda: binding)
+        await planner.plan_source_scan(
+            binding.adapter,
+            binding.initial_cursor_factory,
+            ledger,
+            None,
+            budget=SourceScanBudget(2, 1),
+            topology=compiled.request.topology,
+            tail_layout_mode=binding.tail_layout_mode,
+            assignment_policy=binding.assignment_policy,
+            epoch=0,
+            start_position=0,
+        )
+        leases = await ledger.acquire_available(0, compiled.worker_layouts[0].segments)
+        yield (
+            planner,
+            ledger,
+            tuple(SourceWorkAcknowledgement(x.item.key, x.lease_id) for x in leases),
+        )
+    finally:
+        await planner.close()
+
+
+@pytest.mark.parametrize("invalid", ["", " ", " update"])
+def test_external_checkpoint_rejects_invalid_binding(source_layout, invalid):
+    request = source_layout().request
+    checkpoint = SimpleNamespace(operator=invalid, position=Mock(), validate=Mock())
+    with pytest.raises(ValueError, match="non-empty operator"):
+        _external_binding(request, checkpoint)
+
+
+def test_external_checkpoint_requires_protocol(source_layout):
+    with pytest.raises(TypeError, match="ExternalSourceCheckpoint"):
+        _external_binding(source_layout().request, object())
+
+
+@pytest.mark.parametrize("method", ["position", "validate"])
+def test_external_checkpoint_requires_callable_methods(source_layout, method):
+    checkpoint = SimpleNamespace(operator="update", position=Mock(), validate=Mock())
+    setattr(checkpoint, method, 42)
+    with pytest.raises(TypeError, match="ExternalSourceCheckpoint"):
+        _external_binding(source_layout().request, checkpoint)
+
+
+@pytest.mark.asyncio
+async def test_external_checkpoint_requires_verified_cursor_update_and_ack(
+    source_layout,
+):
+    validate = Mock(side_effect=ValueError("incomplete model"))
+    async with _external_window(source_layout, validate) as (planner, ledger, acks):
+        with patch.object(
+            planner,
+            "_await_operation",
+            side_effect=AssertionError("idle checkpoint scheduled"),
+        ):
+            await planner.commit_external_checkpoint(ledger, {"update": 2})
+            await ledger.acknowledge(acks)
+            await planner.commit_external_checkpoint(ledger, {"read": 2})
+        validate.assert_not_called()
+        with pytest.raises(ValueError, match="incomplete model"):
+            await planner.commit_external_checkpoint(ledger, {"update": 1})
+        assert ledger.committed_cut == planner._durable_step == 0
+        assert len(ledger._leases) == 2
+        validate.side_effect = None
+        validate.return_value = None
+        with patch.object(
+            planner, "_cursor_at_cut", wraps=planner._cursor_at_cut
+        ) as cursor:
+            await planner.commit_external_checkpoint(ledger, {"update": 1})
+            cursor.assert_called_once_with(1)
+        validate.assert_called_with(1, InMemorySourceScanAdapter.cursor(1))
+        assert ledger.committed_cut == planner._durable_step == 1
+        assert len(ledger._leases) == 1
+        await planner.commit_external_checkpoint(ledger, 2)
+        validate.assert_called_with(2, InMemorySourceScanAdapter.cursor(2))
+        assert ledger.committed_cut == planner._durable_step == 2
+        assert not ledger._leases
+
+
+@pytest.mark.asyncio
+async def test_external_checkpoint_validation_and_commit_before_reclaim(source_layout):
+    async with _external_window(source_layout, Mock(return_value=None)) as (
+        planner,
+        ledger,
+        acks,
+    ):
+        await ledger.acknowledge(acks)
+        with pytest.raises(TypeError, match="int or mapping"):
+            await planner.commit_external_checkpoint(ledger, True)
+        for progress in (-1, {"update": False}, {"update": -1}):
+            with pytest.raises(ValueError, match="non-negative"):
+                await planner.commit_external_checkpoint(ledger, progress)
+        with patch.object(
+            ledger, "commit_cut", side_effect=RuntimeError("commit failed")
+        ):
+            with pytest.raises(RuntimeError, match="commit failed"):
+                await planner.commit_external_checkpoint(ledger, {"update": 1})
+        assert planner._durable_step == ledger.committed_cut == 0
+
+
+@pytest.mark.asyncio
+async def test_concurrent_external_checkpoints_keep_latest_cursor(source_layout):
+    validate = AsyncMock(return_value=None)
+    async with _external_window(source_layout, validate) as (planner, ledger, acks):
+        await ledger.acknowledge(acks)
+        await asyncio.gather(
+            planner.commit_external_checkpoint(ledger, 2),
+            planner.commit_external_checkpoint(ledger, 1),
+        )
+        cursor = InMemorySourceScanAdapter.cursor(2)
+        validate.assert_any_await(2, cursor)
+        assert ledger.committed_cut == planner._durable_step == 2
+        assert planner._capture.anchor == cursor
+        assert not ledger._leases
+
+
+@pytest.mark.asyncio
+async def test_close_joins_cancelled_checkpoint_waiter(source_layout):
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def validate(position, cursor):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+
+    async with _external_window(source_layout, validate) as (planner, ledger, acks):
+        await ledger.acknowledge(acks)
+        task = asyncio.create_task(planner.commit_external_checkpoint(ledger, 1))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            closing = asyncio.create_task(planner.close())
+            await asyncio.sleep(0)
+            assert not closing.done()
+            assert ledger.committed_cut == 0
+        finally:
+            release.set()
+        await asyncio.wait_for(closing, 5)
+        assert ledger.committed_cut == planner._durable_step == 1

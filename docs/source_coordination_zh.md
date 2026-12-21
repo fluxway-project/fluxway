@@ -280,6 +280,15 @@ Worker 每次最多申请 `grant_steps` 步，在实际获批的连续前缀内�
 确认队列容量上限、排空边界、`max_steps` 或来源耗尽时统一发送。账本仍以 `max_in_flight_steps`
 限制在途步数。未声明 `grant_steps` 或其值为 `None` 时，Worker 按算子流水深度申请，并在每步完成后立即提交确认。
 
+当模型检查点由外部系统管理时，可在 `SourceScanBinding.external_checkpoint` 上绑定
+`ExternalSourceCheckpoint`。`operator` 必须指向同一 SPMD 内已注册的模型更新算子。
+`position(completed)` 同步计算本次运行内的相对持久位置，不执行 I/O。
+输入为模型更新完成步数与来源连续确认切点的较小值。位置未推进时，规划器不创建校验任务。
+位置推进时，规划器在适配器线程执行同步或异步的 `validate(position, cursor)`，关闭时等待校验结束。
+若持久化记录缺失或与 `cursor` 不一致，校验必须抛出异常。校验通过后，控制器先提交账本切点，
+再用同一游标回收规划器历史。
+外部检查点与 Fluxway 原生检查点互斥，同时配置会抛出 `ValueError`。
+
 ## 按事件推进并关闭
 
 每代控制器只有一个 `SourceProgressSupervisor` 拥有进度任务。算子完成与连续确认切点推进会触发显式唤醒，
