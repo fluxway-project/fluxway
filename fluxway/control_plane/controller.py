@@ -801,7 +801,7 @@ class ControlPlaneController:
             control.work_ledger,
             planner.resume_cursor,
             budget=control.scan_budget,
-            topology=binding.topology,
+            topology=cast(ReaderTopologyDescriptor, binding.topology),
             tail_layout_mode=binding.tail_layout_mode,
             assignment_policy=binding.assignment_policy,
             epoch=0,
@@ -1174,7 +1174,9 @@ class ControlPlaneController:
                 operator_name=operator_name,
                 config=config,
             )
-            planner.set_reader_topology(binding.topology)
+            planner.set_reader_topology(
+                cast(ReaderTopologyDescriptor, binding.topology)
+            )
         restored_boundary = DrainBoundary.from_mapping(state["drain_boundary"])
         if restored_boundary.committed_cut is None:
             raise ValueError(

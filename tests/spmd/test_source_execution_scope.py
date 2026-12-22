@@ -305,6 +305,7 @@ async def test_cancelled_flush_does_not_cancel_delivery_or_hide_failure(already_
         await waiter
     release.set()
     if already_failed:
+        assert runtime._task is not None
         await asyncio.wait((runtime._task,))
     with pytest.raises(RuntimeError, match="delivery failed"):
         await runtime.flush()

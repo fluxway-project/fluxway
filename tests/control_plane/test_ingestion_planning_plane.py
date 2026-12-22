@@ -1532,6 +1532,7 @@ async def test_concurrent_external_checkpoints_keep_latest_cursor(source_layout)
         cursor = InMemorySourceScanAdapter.cursor(2)
         validate.assert_any_await(2, cursor)
         assert ledger.committed_cut == planner._durable_step == 2
+        assert planner._capture is not None
         assert planner._capture.anchor == cursor
         assert not ledger._leases
 
