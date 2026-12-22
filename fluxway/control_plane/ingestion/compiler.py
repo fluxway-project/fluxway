@@ -448,7 +448,7 @@ class CompiledIngestionLayout:
             if not unit.is_synthetic_padding
         )
 
-    def encoded_worker_layouts(self) -> tuple[EncodedWorkerLayoutDescriptor, ...]:
+    def worker_descriptors(self) -> tuple[WorkerLayoutDescriptor, ...]:
         return tuple(
             WorkerLayoutDescriptor(
                 source_identity=self.request.source_identity,
@@ -458,9 +458,12 @@ class CompiledIngestionLayout:
                 layout_digest=self.layout_digest,
                 worker_id=layout.worker_id,
                 segments=layout.segments,
-            ).encode()
+            )
             for layout in self.worker_layouts
         )
+
+    def encoded_worker_layouts(self) -> tuple[EncodedWorkerLayoutDescriptor, ...]:
+        return tuple(layout.encode() for layout in self.worker_descriptors())
 
     def to_source_layout_activation(
         self,
@@ -822,14 +825,20 @@ def _node_affinity_allocation_key(
 
 def compile_layout_request(
     request: LayoutCompileRequest, epoch: int, start_step: int
-) -> CompiledIngestionLayout:
+) -> tuple[CompiledIngestionLayout, SourceLayoutActivation]:
     """Pure process entry point for source layout compilation.
 
     The worker receives only immutable request data and scalar boundaries. It has
     no access to planner, ledger, cursor or asyncio state.
     """
-    return AlgebraicLayoutCompiler().compile(
+    compiled = AlgebraicLayoutCompiler().compile(
         request, epoch=epoch, start_step=start_step
+    )
+    return compiled, compiled.to_source_layout_activation(
+        epoch=epoch,
+        start_position=start_step,
+        end_position=compiled.work_epoch.end_step,
+        terminal=compiled.work_epoch.terminal,
     )
 
 

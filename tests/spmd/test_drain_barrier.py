@@ -470,6 +470,7 @@ class TestWorkerDrainTarget:
             rank=0,
             _drain_boundary=DrainBoundary(),
             _source_operator_names=(),
+            _source_control_operator_names=(),
         )
         stub._input_prepare_runtime = LocalInputPrepareRuntime(
             background_tasks=stub._background_tasks,
@@ -479,6 +480,9 @@ class TestWorkerDrainTarget:
         stub.set_drain_boundary = types.MethodType(raw_cls.set_drain_boundary, stub)
         stub._set_drain_boundary = types.MethodType(raw_cls._set_drain_boundary, stub)
         stub._drain_blocks_step = types.MethodType(raw_cls._drain_blocks_step, stub)
+        stub._source_ack_must_flush = types.MethodType(
+            raw_cls._source_ack_must_flush, stub
+        )
         stub.op_manager = types.SimpleNamespace(
             get_operator_spec=lambda _op: types.SimpleNamespace(
                 is_source=False,
@@ -488,6 +492,32 @@ class TestWorkerDrainTarget:
         )
         stub.clear_drain_boundary = types.MethodType(raw_cls.clear_drain_boundary, stub)
         return stub
+
+    @pytest.mark.asyncio
+    async def test_boundary_flushes_queued_source_prefix(self):
+        from unittest.mock import AsyncMock
+        from fluxway.spmd_runtime.worker.runtime import SourceAcknowledgementRuntime
+
+        worker = self._make_stub()
+        worker._source_control_operator_names = ("read",)
+        send = AsyncMock()
+        worker._source_acknowledgements = SourceAcknowledgementRuntime(
+            capacity=2, send=send, spawn=asyncio.create_task
+        )
+        await worker._source_acknowledgements.submit((0,), defer=True)
+        await worker.set_drain_boundary(1)
+        send.assert_awaited_once_with((0,))
+
+    def test_source_ack_flushes_at_drain_and_max_steps_boundary(self):
+        worker = self._make_stub()
+        worker.config = types.SimpleNamespace(max_steps=3)
+        assert not worker._source_ack_must_flush("read", 0)
+        assert not worker._source_ack_must_flush("read", 1)
+        assert worker._source_ack_must_flush("read", 2)
+        worker.config = types.SimpleNamespace(max_steps=None)
+        worker._drain_step_count = 2
+        assert not worker._source_ack_must_flush("read", 0)
+        assert worker._source_ack_must_flush("read", 1)
 
     @pytest.mark.asyncio
     async def test_set_drain_target_updates_state(self):

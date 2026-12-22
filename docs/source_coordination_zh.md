@@ -210,6 +210,8 @@ sequenceDiagram
 | 配置字段 | 上限 |
 | --- | --- |
 | `planning_window_steps` | 每个窗口期望准备的完整训练步数。 |
+| `planning_lead_steps` | 距当前窗口结束还剩多少个来源步时开始规划下一窗口。默认取 `max_in_flight_steps`，且不超过 `planning_window_steps`。 |
+| `prefetch_initial_window` | 全新启动时，首窗扫描与编译可和 Worker 初始化并行执行。默认关闭。恢复或已有窗口时跳过预取。扫描成功且控制器仍处于 `READY` 时，才进入激活阶段下发布局。 |
 | `max_in_flight_steps` | 超前于来源候选切点的已领取训练步数。 |
 | `max_planning_records` | 单次来源扫描返回的记录数。 |
 | `max_planning_units` | 单次来源扫描返回的来源区间数。 |
@@ -273,10 +275,24 @@ async def publish_window(
 窗口。终态激活发布结束位置，工作进程的来源作用域拒绝越界请求，执行层报告
 `ExecutionStatus.SOURCE_EXHAUSTED` 后进入正常整图排空。窗口边界不强制模型保存。
 
+实现 `IntervalSource`（声明正整数 `grant_steps`）的来源描述符支持按区间批量申请：
+Worker 每次最多申请 `grant_steps` 步，在实际获批的连续前缀内本地消费，并将确认批量合并到该前缀末尾、
+确认队列容量上限、排空边界、`max_steps` 或来源耗尽时统一发送。账本仍以 `max_in_flight_steps`
+限制在途步数。未声明 `grant_steps` 或其值为 `None` 时，Worker 按算子流水深度申请，并在每步完成后立即提交确认。
+
+当模型检查点由外部系统管理时，可在 `SourceScanBinding.external_checkpoint` 上绑定
+`ExternalSourceCheckpoint`。`operator` 必须指向同一 SPMD 内已注册的模型更新算子。
+`position(completed)` 同步计算本次运行内的相对持久位置，不执行 I/O。
+输入为模型更新完成步数与来源连续确认切点的较小值。位置未推进时，规划器不创建校验任务。
+位置推进时，规划器在适配器线程执行同步或异步的 `validate(position, cursor)`，关闭时等待校验结束。
+若持久化记录缺失或与 `cursor` 不一致，校验必须抛出异常。校验通过后，控制器先提交账本切点，
+再用同一游标回收规划器历史。
+外部检查点与 Fluxway 原生检查点互斥，同时配置会抛出 `ValueError`。
+
 ## 按事件推进并关闭
 
-每代控制器只有一个 `SourceProgressSupervisor` 拥有进度任务。扫描与确认触发显式唤醒，
-监管器不添加定时轮询。下面的独立示例展示启动时的首次唤醒与后续一次事件唤醒：
+每代控制器只有一个 `SourceProgressSupervisor` 拥有进度任务。算子完成与连续确认切点推进会触发显式唤醒，
+监管器不进行定时轮询。下面的独立示例展示启动时的首次唤醒与后续一次事件唤醒：
 
 ```python
 import asyncio

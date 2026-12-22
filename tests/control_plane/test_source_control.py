@@ -53,6 +53,7 @@ def test_source_control_planning_window_steps_has_a_validated_default() -> None:
     "field_name",
     [
         "max_in_flight_steps",
+        "planning_lead_steps",
         "max_planning_records",
         "max_planning_units",
         "max_planning_descriptor_bytes",
@@ -129,14 +130,26 @@ def test_runtime_scan_budget_is_derived_from_one_config_owner() -> None:
     assert runtime.scan_budget.max_units == 5
 
 
+def _scan_controller(config, planner, runtime, dispatch):
+    modified_controller = cast(
+        Any, ControlPlaneController
+    ).__ray_metadata__.modified_class
+    controller = object.__new__(modified_controller)
+    controller._source_layout_target = lambda: ("reader", "read", config)
+    controller._ingestion_planner = planner
+    controller._source_control = runtime
+    controller._checkpointer = None
+    controller._profiler_runtime = SimpleNamespace(enabled=False)
+    controller._source_window_activation_lock = asyncio.Lock()
+    controller.dispatch_coordinator_component = dispatch
+    return controller
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("restore_position", [None, 7])
 async def test_controller_first_activation_uses_scan_result_capabilities(
     restore_position,
 ) -> None:
-    modified_controller = cast(
-        Any, ControlPlaneController
-    ).__ray_metadata__.modified_class
     topology = ReaderTopologyDescriptor(
         2, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 2),)),)
     )
@@ -252,17 +265,9 @@ async def test_controller_first_activation_uses_scan_result_capabilities(
             },
             cut,
         )
-    controller = SimpleNamespace(
-        _source_layout_target=lambda: ("reader", "read", config),
-        _require_ingestion_planner=lambda: planner,
-        _require_source_control=lambda: runtime,
-        _source_window_activation_lock=asyncio.Lock(),
-        dispatch_coordinator_component=dispatch,
-    )
+    controller = _scan_controller(config, planner, runtime, dispatch)
     try:
-        await modified_controller.activate_source_scan_layout_from_descriptor(
-            controller
-        )
+        await controller.activate_source_scan_layout_from_descriptor()
         assert len(planner.windows) == 1
         assert planner.windows[0].work_epoch.start_step == (restore_position or 0)
         assert runtime.work_ledger.epochs
@@ -275,9 +280,6 @@ async def test_controller_first_activation_uses_scan_result_capabilities(
 
 @pytest.mark.asyncio
 async def test_controller_reuses_binding_identity_across_activation(monkeypatch):
-    modified_controller = cast(
-        Any, ControlPlaneController
-    ).__ray_metadata__.modified_class
     topology = ReaderTopologyDescriptor(
         1, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 1),)),)
     )
@@ -338,20 +340,10 @@ async def test_controller_reuses_binding_identity_across_activation(monkeypatch)
     async def dispatch(*args):
         return None
 
-    controller = SimpleNamespace(
-        _source_layout_target=lambda: ("reader", "read", config),
-        _require_ingestion_planner=lambda: planner,
-        _require_source_control=lambda: runtime,
-        _source_window_activation_lock=asyncio.Lock(),
-        dispatch_coordinator_component=dispatch,
-    )
+    controller = _scan_controller(config, planner, runtime, dispatch)
     try:
-        await modified_controller.activate_source_scan_layout_from_descriptor(
-            controller
-        )
-        await modified_controller.activate_source_scan_layout_from_descriptor(
-            controller
-        )
+        await controller.activate_source_scan_layout_from_descriptor()
+        await controller.activate_source_scan_layout_from_descriptor()
         assert descriptor.calls == 1
     finally:
         await planner.close()
@@ -359,9 +351,6 @@ async def test_controller_reuses_binding_identity_across_activation(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_controller_retries_empty_initial_source_without_fabricating_cursor():
-    modified_controller = cast(
-        Any, ControlPlaneController
-    ).__ray_metadata__.modified_class
     topology = ReaderTopologyDescriptor(
         1, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 1),)),)
     )
@@ -426,22 +415,12 @@ async def test_controller_retries_empty_initial_source_without_fabricating_curso
     async def dispatch(*args):
         dispatched.append(args[-1])
 
-    controller = SimpleNamespace(
-        _source_layout_target=lambda: ("reader", "read", config),
-        _require_ingestion_planner=lambda: planner,
-        _require_source_control=lambda: runtime,
-        _source_window_activation_lock=asyncio.Lock(),
-        dispatch_coordinator_component=dispatch,
-    )
+    controller = _scan_controller(config, planner, runtime, dispatch)
     try:
-        await modified_controller.activate_source_scan_layout_from_descriptor(
-            controller
-        )
+        await controller.activate_source_scan_layout_from_descriptor()
         assert planner.windows == ()
         assert planner.resume_cursor is None
-        await modified_controller.activate_source_scan_layout_from_descriptor(
-            controller
-        )
+        await controller.activate_source_scan_layout_from_descriptor()
         assert len(planner.windows) == 1
         assert len(dispatched) == 1
     finally:
@@ -550,3 +529,107 @@ def test_runtime_checkpoint_transaction_uses_logical_cut() -> None:
         runtime.prepare_checkpoint(
             "checkpoint", permit, CheckpointCut.for_position("cut", 0), "bad"
         )
+
+
+@pytest.mark.parametrize(("lead", "expected"), [(None, 2), (6, 6), (12, 8)])
+def test_planning_lead_is_bounded_independently_of_grants(lead, expected):
+    config = SourceControlConfig(
+        max_in_flight_steps=2, planning_window_steps=8, planning_lead_steps=lead
+    )
+    assert SourceControlRuntime(config).window_lead_steps == expected
+    assert config.max_in_flight_steps == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("native", "reason"),
+    [(True, "cannot be combined"), (False, "unknown external checkpoint operator")],
+)
+async def test_binding_rejects_invalid_external_checkpoint_owner(native, reason):
+    topology = ReaderTopologyDescriptor(
+        1, (ReaderGroupDemand("reader:read:0", (RankDemand("rank", 1),)),)
+    )
+
+    class Adapter:
+        def close(self) -> None:
+            pass
+
+        def scan_next(self, cursor, budget):
+            raise AssertionError("not called")
+
+        def advance_cursor(self, cursor, records):
+            return cursor
+
+    class ExternalCheckpoint:
+        operator = "update"
+
+        def position(self, completed: int) -> int:
+            return completed
+
+        def validate(self, position: int, cursor: OpaqueSourceCursor) -> None:
+            pass
+
+    class Descriptor:
+        requires_source_control_runtime = True
+
+        def build_source_scan_binding(self, **kwargs):
+            return SourceScanBinding(
+                adapter=Adapter(),
+                identity=SourceBindingIdentity("cfg", "src", "finite", "native"),
+                initial_cursor_factory=lambda: OpaqueSourceCursor.from_payload(b"0"),
+                topology=topology,
+                tail_layout_mode=TailLayoutMode.REJECT_REMAINDER,
+                external_checkpoint=ExternalCheckpoint(),
+            )
+
+    planner = IngestionLayoutPlanningComponent("mutual-exclusion", topology=topology)
+    runtime = SourceControlRuntime(SourceControlConfig())
+    config = SimpleNamespace(
+        operator_specs={"read": SimpleNamespace(source=Descriptor())}
+    )
+    controller = _scan_controller(config, planner, runtime, lambda *args: None)
+    if native:
+        controller._checkpointer = object()
+    try:
+        with pytest.raises(ValueError, match=reason):
+            await _ensure_source_scan_binding(
+                controller,
+                node_id="reader",
+                operator_name="read",
+                config=config,
+            )
+    finally:
+        await planner.close()
+
+
+@pytest.mark.asyncio
+async def test_progress_waits_for_lead_and_ignores_replaced_window(source_layout):
+    from unittest.mock import AsyncMock
+
+    runtime = SourceControlRuntime(
+        SourceControlConfig(max_in_flight_steps=1, planning_lead_steps=2)
+    )
+    first = source_layout(demands=(1,), cardinality=4, terminal=False)
+    second = source_layout(demands=(1,), cardinality=4, epoch=1, start_step=4)
+    planner = SimpleNamespace(
+        latest_window=first,
+        has_external_checkpoint=False,
+        plan_next_window=AsyncMock(return_value=None),
+    )
+    controller = _scan_controller(None, planner, runtime, AsyncMock())
+    progress = SimpleNamespace(completed_step_count={"read": 1})
+    controller._async_step_manager = SimpleNamespace(
+        get_spmd_steps=lambda node: progress
+    )
+    async with controller._source_window_activation_lock:
+        await asyncio.wait_for(controller._maybe_activate_next_source_window(), 1)
+        progress.completed_step_count["read"] = 2
+        waiting = asyncio.create_task(controller._maybe_activate_next_source_window())
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        planner.latest_window = second
+    await waiting
+    planner.plan_next_window.assert_not_called()
+    planner.latest_window = first
+    await controller._maybe_activate_next_source_window()
+    planner.plan_next_window.assert_awaited_once()

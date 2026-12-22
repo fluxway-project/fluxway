@@ -232,6 +232,8 @@ terminal remainder follows the declared tail policy.
 | Configuration field | Limit |
 | --- | --- |
 | `planning_window_steps` | Target complete logical steps per window. |
+| `planning_lead_steps` | Start planning the next window this many completed source steps before the current window end. Defaults to `max_in_flight_steps` and is capped at `planning_window_steps`. |
+| `prefetch_initial_window` | Overlap the first scan and compilation with worker initialization on fresh startup. Defaults to `false`. Restore and existing windows skip prefetch. Dispatch requires a successful scan and a controller still in `READY` before activation. |
 | `max_in_flight_steps` | Acquired steps ahead of the source candidate cut. |
 | `max_planning_records` | Records returned by one source scan. |
 | `max_planning_units` | Source units returned by one source scan. |
@@ -305,12 +307,34 @@ activation publishes the end position; the worker source scope rejects requests
 beyond it, and execution reports `ExecutionStatus.SOURCE_EXHAUSTED` before normal
 whole-graph drain. A window boundary does not force a model checkpoint.
 
+A source descriptor implementing `IntervalSource` (exposing a positive
+`grant_steps`) lets each worker request up to `grant_steps` steps per grant,
+consume the granted prefix locally, and batch acknowledgements until the end of
+that prefix, acknowledgement queue capacity, drain boundary, `max_steps`, or
+source exhaustion. The ledger still caps grants at `max_in_flight_steps`.
+When `grant_steps` is absent or `None`, workers request up to the operator's
+pipeline depth and submit each acknowledgement immediately.
+
+When an external system owns model checkpoints, attach an
+`ExternalSourceCheckpoint` to `SourceScanBinding.external_checkpoint`.
+`operator` must name an existing model-update operator in the source SPMD.
+`position(completed)` is a synchronous, I/O-free mapping from
+`min(completed_updates, candidate_cut)` to a run-relative checkpoint position.
+If the position has not advanced, the planner skips the validation task.
+Otherwise, the planner runs synchronous or asynchronous
+`validate(position, cursor)` on the adapter thread and waits for it on shutdown.
+Validation must raise if the durable receipt is missing or disagrees with
+`cursor`. On success the controller commits the ledger cut, then reclaims
+planner history using that same cursor.
+External and native Fluxway checkpointing are mutually exclusive. Configuring
+both raises `ValueError`.
+
 ## Advance and stop through events
 
 One `SourceProgressSupervisor` owns the progress task for each controller
-generation. Scans and acknowledgements trigger explicit wakeups; the supervisor
-adds no timer polling. This independent example shows the initial wakeup and one
-later event:
+generation. Operator completions and advances of the contiguous acknowledgement
+frontier trigger wakeups; the supervisor never polls on a timer. This
+independent example shows the initial wakeup and one later event:
 
 ```python
 import asyncio

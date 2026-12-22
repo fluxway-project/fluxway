@@ -251,6 +251,8 @@ class SourceControlConfig(FluxwayBaseSchema):
     max_in_flight_steps: int = Field(
         default=DEFAULT_SOURCE_MAX_IN_FLIGHT_STEPS, gt=0, strict=True
     )
+    prefetch_initial_window: bool = Field(default=False, strict=True)
+    planning_lead_steps: int | None = Field(default=None, gt=0, strict=True)
     planning_window_steps: int = Field(
         default=DEFAULT_SOURCE_PLANNING_WINDOW_STEPS, gt=0, strict=True
     )

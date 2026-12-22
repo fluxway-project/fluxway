@@ -40,6 +40,7 @@ from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
 )
 from fluxway.spmd_runtime.worker.worker import SPMDWorker
 from fluxway.spmd_runtime.worker.source_scope import SourceExecutionScope
+from fluxway.spmd_runtime.worker.runtime import SourceAcknowledgementRuntime
 from fluxway.spmd_runtime.worker.admission import StepAdmissionState
 from tests.compiled_graph_fixtures import compiled_spmd_spec
 
@@ -304,9 +305,25 @@ def test_source_exhaustion_is_stable_for_already_prefetched_steps():
 
 
 @pytest.mark.asyncio
-async def test_source_exhaustion_does_not_advance_the_data_watermark():
+@pytest.mark.parametrize("controlled", [True, False])
+async def test_source_exhaustion_does_not_advance_the_data_watermark(controlled):
     worker_class = SPMDWorker.__ray_metadata__.modified_class  # type: ignore[attr-defined]
     worker = object.__new__(worker_class)
+    worker._source_control_operator_names = ("loader",) if controlled else ()
+    send = AsyncMock()
+    worker._source_acknowledgements = SourceAcknowledgementRuntime(
+        capacity=2, send=send, spawn=asyncio.create_task
+    )
+    if controlled:
+        await worker._source_acknowledgements.submit((2,), defer=True)
+
+    async def forward(requests):
+        if controlled:
+            send.assert_awaited_once_with((2,))
+        else:
+            send.assert_not_called()
+
+    worker._forward_control_requests = AsyncMock(side_effect=forward)
     worker._completed_step_count = {"loader": 3}
     worker._finished_plan_steps = {
         "loader": {3: ExecutionResult(status=ExecutionStatus.SOURCE_EXHAUSTED)}
@@ -366,6 +383,7 @@ async def test_source_exhaustion_does_not_advance_the_data_watermark():
     )
 
     await worker_class._commit_finished_steps(worker, "loader")
+    worker._forward_control_requests.assert_awaited_once_with(())
 
     assert worker._completed_step_count["loader"] == 3
     assert worker._drain_boundary.observed_cut == 3

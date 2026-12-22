@@ -16,7 +16,6 @@ from fluxway.common.runtime.async_operations import AsyncOperationSupervisor
 from fluxway.common.ingestion import (
     LayoutUnitDescriptor,
     SourceLayoutActivation,
-    WorkerLayoutDescriptor,
 )
 from fluxway.common.ingestion.segment import _id
 from fluxway.common.ingestion.source_scan import (
@@ -201,7 +200,6 @@ class IngestionLayoutPlanningComponent:
         self._resume_step = 0
         self._durable_step = 0
         self._accept_lock = threading.Lock()
-        self._window_lock = asyncio.Lock()
         self._publication_lock = asyncio.Lock()
         self._adapter_lane = AsyncIOThreadLoop(
             f"fluxway-source-adapter-{self.component_id}", capacity=1
@@ -216,15 +214,21 @@ class IngestionLayoutPlanningComponent:
 
     @property
     def layout_digest(self) -> str | None:
-        return (
-            None
-            if not self._windows
-            else self._windows[max(self._windows)].layout_digest
-        )
+        latest = self.latest_window
+        return None if latest is None else latest.layout_digest
+
+    @property
+    def latest_window(self) -> CompiledIngestionLayout | None:
+        return next(reversed(self._windows.values()), None)
 
     @property
     def windows(self) -> tuple[CompiledIngestionLayout, ...]:
         return tuple(self._windows.values())
+
+    @property
+    def has_external_checkpoint(self) -> bool:
+        binding = self._source_binding
+        return binding is not None and binding.external_checkpoint is not None
 
     def set_reader_topology(self, topology: ReaderTopologyDescriptor) -> None:
         if not isinstance(topology, ReaderTopologyDescriptor):
@@ -419,7 +423,7 @@ class IngestionLayoutPlanningComponent:
 
     async def _compile_prepared(
         self, request: LayoutCompileRequest, *, epoch: int, start_position: int
-    ) -> CompiledIngestionLayout:
+    ) -> tuple[CompiledIngestionLayout, SourceLayoutActivation]:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
             self._compile_pool(),
@@ -440,34 +444,7 @@ class IngestionLayoutPlanningComponent:
                         "layout planning component received conflicting request"
                     )
                 return prior
-            previous = self._windows[max(self._windows)] if self._windows else None
-            expected_epoch = 0 if previous is None else previous.work_epoch.epoch + 1
-            expected_start = (
-                self._resume_step if previous is None else previous.work_epoch.end_step
-            )
-            if epoch != expected_epoch or start_step != expected_start:
-                raise ValueError("layout planning epochs and steps must be contiguous")
-            if previous is not None:
-                if previous.work_epoch.terminal:
-                    raise ValueError(
-                        "layout planning cannot append after terminal window"
-                    )
-                if (
-                    previous.request.source_identity,
-                    previous.request.view_identity,
-                    previous.request.schema_digest,
-                    previous.request.lineage_digest,
-                    previous.request.topology.global_cardinality,
-                ) != (
-                    request.source_identity,
-                    request.view_identity,
-                    request.schema_digest,
-                    request.lineage_digest,
-                    request.topology.global_cardinality,
-                ):
-                    raise ValueError(
-                        "layout planning source, schema or logical batch changed"
-                    )
+            self._validate_append(request, epoch, start_step)
             compiled = AlgebraicLayoutCompiler().compile(
                 request, epoch=epoch, start_step=start_step
             )
@@ -480,6 +457,36 @@ class IngestionLayoutPlanningComponent:
         if plan.start_step != start_step:
             raise ValueError("logical work start step differs from planned window")
         return plan
+
+    def _validate_append(
+        self, request: LayoutCompileRequest, epoch: int, start_position: int
+    ) -> None:
+        previous = self.latest_window
+        expected_epoch = 0 if previous is None else previous.work_epoch.epoch + 1
+        expected_start = (
+            self._resume_step if previous is None else previous.work_epoch.end_step
+        )
+        if epoch != expected_epoch or start_position != expected_start:
+            raise ValueError("layout planning epochs and steps must be contiguous")
+        if previous is not None:
+            if previous.work_epoch.terminal:
+                raise ValueError("layout planning cannot append after terminal window")
+            if (
+                previous.request.source_identity,
+                previous.request.view_identity,
+                previous.request.schema_digest,
+                previous.request.lineage_digest,
+                previous.request.topology.global_cardinality,
+            ) != (
+                request.source_identity,
+                request.view_identity,
+                request.schema_digest,
+                request.lineage_digest,
+                request.topology.global_cardinality,
+            ):
+                raise ValueError(
+                    "layout planning source, schema or logical batch changed"
+                )
 
     def _validate_prepared(
         self,
@@ -497,34 +504,7 @@ class IngestionLayoutPlanningComponent:
                         "layout publication conflicts with existing window"
                     )
                 return
-            previous = self._windows[max(self._windows)] if self._windows else None
-            expected_epoch = 0 if previous is None else previous.work_epoch.epoch + 1
-            expected_start = (
-                self._resume_step if previous is None else previous.work_epoch.end_step
-            )
-            if epoch != expected_epoch or start_position != expected_start:
-                raise ValueError("layout planning epochs and steps must be contiguous")
-            if previous is not None:
-                if previous.work_epoch.terminal:
-                    raise ValueError(
-                        "layout planning cannot append after terminal window"
-                    )
-                if (
-                    previous.request.source_identity,
-                    previous.request.view_identity,
-                    previous.request.schema_digest,
-                    previous.request.lineage_digest,
-                    previous.request.topology.global_cardinality,
-                ) != (
-                    request.source_identity,
-                    request.view_identity,
-                    request.schema_digest,
-                    request.lineage_digest,
-                    request.topology.global_cardinality,
-                ):
-                    raise ValueError(
-                        "layout planning source, schema or logical batch changed"
-                    )
+            self._validate_append(request, epoch, start_position)
             if (
                 compiled.request != request
                 or compiled.work_epoch.start_step != start_position
@@ -585,7 +565,8 @@ class IngestionLayoutPlanningComponent:
                 raise AssertionError("source planning lost its initial candidate step")
 
             candidate_steps = available_steps
-            compiled = None
+            compiled: CompiledIngestionLayout | None = None
+            selected_activation: SourceLayoutActivation | None = None
             candidate_request = request
             selected_pending_units: tuple[LayoutUnitDescriptor, ...] = ()
             last_failure: _PlanningBudgetFailure | None = None
@@ -643,13 +624,10 @@ class IngestionLayoutPlanningComponent:
                     )
                     candidate_steps -= 1
                     continue
-                compiled_candidate = await self._compile_prepared(
+                compiled_candidate, activation = await self._compile_prepared(
                     candidate_request, epoch=epoch, start_position=start_position
                 )
-                compiled_steps = (
-                    compiled_candidate.work_epoch.end_step
-                    - compiled_candidate.work_epoch.start_step
-                )
+                compiled_steps = compiled_candidate.step_count
                 if max_steps is not None and compiled_steps > max_steps:
                     last_failure = _PlanningBudgetFailure(
                         "steps",
@@ -660,15 +638,13 @@ class IngestionLayoutPlanningComponent:
                     )
                     candidate_steps -= 1
                     continue
-                encoded_candidate = compiled_candidate.encoded_worker_layouts()
-                encoded_candidate_bytes = sum(
-                    len(value.encoded) for value in encoded_candidate
-                )
+                encoded_candidate_bytes = activation.descriptor_bytes
                 if (
                     max_descriptor_bytes is None
                     or encoded_candidate_bytes <= max_descriptor_bytes
                 ):
                     compiled = compiled_candidate
+                    selected_activation = activation
                     selected_pending_units = pending_candidate
                     break
                 last_failure = _PlanningBudgetFailure(
@@ -677,85 +653,23 @@ class IngestionLayoutPlanningComponent:
                     max_descriptor_bytes,
                     candidate_request,
                     candidate_steps,
-                    tuple(len(value.encoded) for value in encoded_candidate),
+                    tuple(len(value.encoded) for value in activation.descriptors),
                 )
                 candidate_steps -= 1
-            if compiled is None:
+            if compiled is None or selected_activation is None:
                 if last_failure is None:
                     raise AssertionError(
                         "source planning exhausted candidates without a budget failure"
                     )
                 raise last_failure.to_error(start_position=start_position)
             request = candidate_request
-            encoded_layouts = compiled.encoded_worker_layouts()
-            reader_encoded_bytes = tuple(len(item.encoded) for item in encoded_layouts)
-            reader_cardinalities = tuple(
-                group.cardinality for group in request.topology.groups
-            )
-            source_digest = _source_request_digest(request)
-            window_start_step = compiled.work_epoch.start_step
-            window_end_step = compiled.work_epoch.end_step
-            complete_steps = window_end_step - window_start_step
-            if max_steps is not None and complete_steps > max_steps:
-                raise SourcePlanningBudgetExceeded(
-                    budget_name="steps",
-                    observed=complete_steps,
-                    limit=max_steps,
-                    unit_count=len(request.units),
-                    row_count=request.cardinality,
-                    window_start_step=window_start_step,
-                    window_end_step=window_end_step,
-                    complete_steps=complete_steps,
-                    reader_encoded_bytes=reader_encoded_bytes,
-                    reader_cardinalities=reader_cardinalities,
-                    source_digest=source_digest,
-                )
-            if max_units is not None and len(request.units) > max_units:
-                raise SourcePlanningBudgetExceeded(
-                    budget_name="units",
-                    observed=len(request.units),
-                    limit=max_units,
-                    unit_count=len(request.units),
-                    row_count=request.cardinality,
-                    window_start_step=window_start_step,
-                    window_end_step=window_end_step,
-                    complete_steps=complete_steps,
-                    reader_encoded_bytes=reader_encoded_bytes,
-                    reader_cardinalities=reader_cardinalities,
-                    source_digest=source_digest,
-                )
-            if max_descriptor_bytes is not None:
-                encoded_size = sum(reader_encoded_bytes)
-                if encoded_size > max_descriptor_bytes:
-                    raise SourcePlanningBudgetExceeded(
-                        budget_name="encoded_descriptor_bytes",
-                        observed=encoded_size,
-                        limit=max_descriptor_bytes,
-                        unit_count=len(request.units),
-                        row_count=request.cardinality,
-                        window_start_step=window_start_step,
-                        window_end_step=window_end_step,
-                        complete_steps=complete_steps,
-                        reader_encoded_bytes=reader_encoded_bytes,
-                        reader_cardinalities=reader_cardinalities,
-                        source_digest=source_digest,
-                    )
             self._validate_prepared(
                 request, compiled, epoch=epoch, start_position=start_position
             )
-            activation = compiled.to_source_layout_activation(
-                epoch=epoch,
-                start_position=start_position,
-                end_position=compiled.work_epoch.end_step,
-                terminal=compiled.work_epoch.terminal,
-            )
             prepared = ledger.prepare_publication(
                 compiled.work_epoch,
-                tuple(
-                    WorkerLayoutDescriptor.decode(value)
-                    for value in activation.descriptors
-                ),
-                descriptor_bytes=activation.descriptor_bytes,
+                compiled.worker_descriptors(),
+                descriptor_bytes=selected_activation.descriptor_bytes,
             )
             # All validation and compilation are complete. This owner-loop section
             # intentionally contains no await: planner and ledger become visible
@@ -767,7 +681,7 @@ class IngestionLayoutPlanningComponent:
                 capture=capture,
             )
             ledger.apply_publication(prepared)
-            return activation
+            return selected_activation
 
     async def plan_and_publish(
         self,
@@ -807,7 +721,7 @@ class IngestionLayoutPlanningComponent:
         with self._accept_lock:
             source_request = self._source_request
             pending_units = self._pending_units
-            previous = self._windows.get(max(self._windows)) if self._windows else None
+            previous = self.latest_window
         if source_request is None or previous is None:
             return None
         if previous.work_epoch.terminal:
@@ -909,10 +823,6 @@ class IngestionLayoutPlanningComponent:
             tail_layout_mode=tail_layout_mode,
             assignment_policy=assignment_policy,
         )
-        if not isinstance(adapter, IngestionSourceAdapter):
-            raise TypeError("adapter does not implement scan_next")
-        if not isinstance(budget, SourceScanBudget):
-            raise TypeError("source scan result planning requires SourceScanBudget")
         requested_mode = TailLayoutMode.from_value(tail_layout_mode)
         advance = adapter.advance_cursor
         if not callable(advance):
@@ -994,34 +904,14 @@ class IngestionLayoutPlanningComponent:
             if not terminal and complete_steps == 0:
                 continue
             if terminal and complete_steps == 0:
-                if requested_mode is TailLayoutMode.SYNTHESIZE_PADDING:
-                    request = LayoutCompileRequest(
-                        source_identity=scan_result.source_identity,
-                        view_identity=scan_result.view_identity,
-                        schema_digest=scan_result.schema_digest,
-                        lineage_digest=scan_result.lineage_digest,
-                        units=pending,
-                        topology=topology,
-                        tail_layout_mode=requested_mode,
-                        assignment_policy=assignment_policy,
-                    )
-                    activation = await self._plan_and_publish(
-                        ledger,
-                        request,
-                        epoch=epoch,
-                        start_position=start_position,
-                        capture=capture,
-                        max_steps=max_steps,
-                        max_descriptor_bytes=max_descriptor_bytes,
-                    )
-                    return activation
                 if requested_mode is TailLayoutMode.REJECT_REMAINDER:
                     raise ValueError("incomplete terminal global cardinality")
-                with self._accept_lock:
-                    self._pending_units = ()
-                    self._capture = capture
-                    self._topology = topology
-                return None
+                if requested_mode is not TailLayoutMode.SYNTHESIZE_PADDING:
+                    with self._accept_lock:
+                        self._pending_units = ()
+                        self._capture = capture
+                        self._topology = topology
+                    return None
             effective_mode = (
                 requested_mode if terminal else TailLayoutMode.RETAIN_PENDING
             )
@@ -1093,10 +983,8 @@ class IngestionLayoutPlanningComponent:
         if not isinstance(cut, CheckpointCut) or cut.position is None:
             raise ValueError("layout checkpoint requires a positioned cut")
         with self._accept_lock:
-            latest = max(
-                (window.work_epoch.end_step for window in self._windows.values()),
-                default=self._resume_step,
-            )
+            window = self.latest_window
+            latest = self._resume_step if window is None else window.work_epoch.end_step
             if not self._durable_step <= cut.position <= latest:
                 raise ValueError("layout checkpoint cut is outside retained progress")
             capture = self._capture
@@ -1187,44 +1075,88 @@ class IngestionLayoutPlanningComponent:
     ) -> None:
         self._checkpoint_transactions.abort(checkpoint_id, permit)
 
+    async def commit_external_checkpoint(
+        self, ledger: LogicalWorkLedger, progress: Mapping[str, int] | int
+    ) -> None:
+        """Validate an external checkpoint on the adapter lane, then commit and reclaim."""
+        binding = self._source_binding
+        if binding is None or binding.external_checkpoint is None:
+            return
+        if not isinstance(ledger, LogicalWorkLedger):
+            raise TypeError("external checkpoint requires LogicalWorkLedger")
+        checkpoint = binding.external_checkpoint
+        if isinstance(progress, Mapping):
+            completed = progress.get(checkpoint.operator, 0)
+        elif type(progress) is int:
+            completed = progress
+        else:
+            raise TypeError("external checkpoint progress must be an int or mapping")
+        if type(completed) is not int or completed < 0:
+            raise ValueError("external checkpoint completed steps must be non-negative")
+
+        self._operations.ensure_admissible()
+        limit = min(completed, await ledger.candidate_cut())
+        position = checkpoint.position(limit)
+        if type(position) is not int or not 0 <= position <= limit:
+            raise ValueError("external checkpoint exceeds confirmed source progress")
+        if position <= ledger.committed_cut:
+            return
+
+        async def commit() -> None:
+            if position <= ledger.committed_cut:
+                return
+            with self._accept_lock:
+                cursor = self._cursor_at_cut(position)
+            await self._adapter_lane.call(checkpoint.validate, position, cursor)
+            if position <= ledger.committed_cut:
+                return
+            await ledger.commit_cut(position)
+            with self._accept_lock:
+                self._reclaim_locked(position, cursor)
+
+        await self._await_operation(commit)
+
     def reclaim_before(self, durable_cut: int) -> None:
         """Release planner history after the ledger has durably committed a cut."""
-        if (
-            not isinstance(durable_cut, int)
-            or isinstance(durable_cut, bool)
-            or durable_cut < 0
-        ):
+        if type(durable_cut) is not int or durable_cut < 0:
             raise ValueError("planner reclaim cut must be a non-negative integer")
         with self._accept_lock:
             if not self._windows:
                 return
-            if durable_cut < self._durable_step:
-                raise ValueError("planner durable cut cannot move backwards")
-            if self._capture is not None:
-                anchor = self._cursor_at_cut(durable_cut)
-                if self._topology is None:
-                    raise RuntimeError(
-                        "source reclaim requires the captured reader topology"
-                    )
-                record_cut = durable_cut * self._topology.global_cardinality
-                self._capture = replace(
-                    self._capture,
-                    anchor=anchor,
-                    observations=tuple(
-                        (start, result)
-                        for start, result in self._capture.observations
-                        if start + result.records > record_cut
-                    ),
+            self._reclaim_locked(durable_cut)
+
+    def _reclaim_locked(
+        self, durable_cut: int, anchor: OpaqueSourceCursor | None = None
+    ) -> None:
+        if durable_cut < self._durable_step:
+            raise ValueError("planner durable cut cannot move backwards")
+        if self._capture is not None:
+            if self._topology is None:
+                raise RuntimeError(
+                    "source reclaim requires a capture and reader topology"
                 )
-            self._durable_step = durable_cut
-            ordered = tuple(self._windows.items())
-            removable = tuple(
-                epoch_id
-                for epoch_id, compiled in ordered[:-1]
-                if compiled.work_epoch.end_step <= durable_cut
+            resolved_anchor = (
+                self._cursor_at_cut(durable_cut) if anchor is None else anchor
             )
-            for epoch_id in removable:
-                self._windows.pop(epoch_id)
+            record_cut = durable_cut * self._topology.global_cardinality
+            self._capture = replace(
+                self._capture,
+                anchor=resolved_anchor,
+                observations=tuple(
+                    (start, result)
+                    for start, result in self._capture.observations
+                    if start + result.records > record_cut
+                ),
+            )
+        self._durable_step = durable_cut
+        ordered = tuple(self._windows.items())
+        removable = tuple(
+            epoch_id
+            for epoch_id, compiled in ordered[:-1]
+            if compiled.work_epoch.end_step <= durable_cut
+        )
+        for epoch_id in removable:
+            self._windows.pop(epoch_id)
 
     def restore_state(self, state: Mapping[str, Any], cut: CheckpointCut) -> None:
         if not isinstance(cut, CheckpointCut) or cut.position is None:

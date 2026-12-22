@@ -20,6 +20,7 @@ from fluxway.control_plane.ingestion.activation import (
     IngestionLayoutActivationComponent,
 )
 from fluxway.control_plane.ingestion.adapter import (
+    ExternalSourceCheckpoint,
     IngestionSourceAdapter,
     SourceScanBinding,
 )
@@ -54,6 +55,7 @@ __all__ = [
     "IngestionLayoutEpoch",
     "IngestionLayoutPlanningComponent",
     "SourcePlanningBudgetExceeded",
+    "ExternalSourceCheckpoint",
     "IngestionLayoutReceiver",
     "IngestionSourceAdapter",
     "SourceScanBinding",

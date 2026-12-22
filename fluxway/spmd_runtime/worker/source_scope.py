@@ -61,6 +61,8 @@ class SourceExecutionScope:
         operator: str,
         activation: IngestionLayoutActivation,
         install: Callable[[IngestionLayoutActivation], Awaitable[None]],
+        *,
+        grant_steps: int | None = None,
     ) -> None:
         condition = self._condition(operator)
         async with condition:
@@ -83,7 +85,7 @@ class SourceExecutionScope:
                 task = pending[1]
             else:
                 if windows:
-                    previous = windows[max(windows)].activation
+                    previous = next(reversed(windows.values())).activation
                     if (
                         previous.terminal
                         or activation.epoch != previous.epoch + 1
@@ -112,7 +114,10 @@ class SourceExecutionScope:
                     segments_by_step={
                         step: tuple(segments) for step, segments in by_step.items()
                     },
-                    batch_steps=self._depth(operator),
+                    batch_steps=self._depth(operator)
+                    if grant_steps is None
+                    else grant_steps,
+                    interval=grant_steps is not None,
                     acquire=self._acquire,
                     spawn=self._spawn,
                     completed=lambda: self._completed(operator),
@@ -191,6 +196,10 @@ class SourceExecutionScope:
             self._taking.discard(key)
             self._executing[key] = leases
         return leases
+
+    def defer_acknowledgement(self, operator: str, step: int) -> bool:
+        """Consume and return whether ``step`` may batch its acknowledgement."""
+        return self._steps[operator][step].runtime.defer_acknowledgement(step)
 
     def finish(self, operator: str, step: int) -> tuple[SourceWorkLease, ...]:
         return self._executing.pop((operator, step))

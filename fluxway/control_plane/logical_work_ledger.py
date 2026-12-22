@@ -315,7 +315,7 @@ class LogicalWorkLedger:
                 self._publication_generation,
                 descriptor_bytes,
             )
-        previous = self._epochs[max(self._epochs)] if self._epochs else None
+        previous = next(reversed(self._epochs.values()), None)
         expected_epoch = 0 if previous is None else previous.epoch + 1
         expected_start = self._committed_cut if previous is None else previous.end_step
         if epoch.epoch != expected_epoch or epoch.start_step != expected_start:
@@ -414,14 +414,7 @@ class LogicalWorkLedger:
                     raise RuntimeError("source work is below the committed cut")
                 if any(key in self._leased for key in identities):
                     raise RuntimeError("source interval is already leased")
-                active_end = max(
-                    (epoch.end_step for epoch in self._epochs.values()),
-                    default=self._committed_cut,
-                )
-                limit = min(
-                    active_end,
-                    self._candidate_cut + self._max_in_flight_steps,
-                )
+                limit = self._candidate_cut + self._max_in_flight_steps
                 eligible = tuple(
                     (key, item)
                     for key, item in zip(identities, items, strict=True)
@@ -439,7 +432,7 @@ class LogicalWorkLedger:
 
     async def acknowledge(
         self, acknowledgements: Sequence[SourceWorkAcknowledgement]
-    ) -> None:
+    ) -> bool:
         values = tuple(acknowledgements)
         if any(not isinstance(value, SourceWorkAcknowledgement) for value in values):
             raise TypeError("source acknowledgements must be typed")
@@ -461,10 +454,13 @@ class LogicalWorkLedger:
             self._acknowledged.update(additions)
             for value in additions.values():
                 self._remaining[value.key.step] -= 1
+            previous_cut = self._candidate_cut
             while self._remaining.get(self._candidate_cut) == 0:
                 self._candidate_cut += 1
-            if additions:
-                self._notify_changed()
+            if previous_cut == self._candidate_cut:
+                return False
+            self._notify_changed()
+            return True
 
     async def candidate_cut(self) -> int:
         return self._candidate_cut

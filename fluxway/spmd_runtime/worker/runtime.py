@@ -37,7 +37,7 @@ class SourceAcknowledgementRuntime:
         self._task: asyncio.Task | None = None
         self._error: BaseException | None = None
 
-    async def submit(self, acknowledgements: tuple) -> None:
+    async def submit(self, acknowledgements: tuple, *, defer: bool = False) -> None:
         if not acknowledgements:
             raise ValueError("source acknowledgement batch must be nonempty")
         while self._pending >= self._capacity and self._error is None:
@@ -46,8 +46,13 @@ class SourceAcknowledgementRuntime:
             raise self._error
         self._queued.append(acknowledgements)
         self._pending += 1
-        if self._task is None or self._task.done():
+        if not defer or self._pending >= self._capacity:
+            self._start_drain()
+
+    def _start_drain(self) -> asyncio.Task:
+        if self._task is None or (self._task.done() and self._error is None):
             self._task = self._spawn(self._drain())
+        return self._task
 
     async def _drain(self) -> None:
         try:
@@ -70,10 +75,8 @@ class SourceAcknowledgementRuntime:
         changed.set()
 
     async def flush(self) -> None:
-        if self._task is not None:
-            await asyncio.shield(self._task)
-        if self._error is not None:
-            raise self._error
+        while self._pending:
+            await asyncio.shield(self._start_drain())
 
 
 @dataclass(order=True, slots=True)

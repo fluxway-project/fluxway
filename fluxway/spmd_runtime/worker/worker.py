@@ -231,6 +231,7 @@ from fluxway.spmd_runtime.worker.operator_manager.layout_resolver import (
     ExecutionStatus,
     ExecutionResult,
 )
+from fluxway.spmd_runtime.worker.source_work import IntervalSource
 from fluxway.spmd_runtime.worker.source_scope import (
     SourceExecutionScope,
     SourceExhaustedError,
@@ -1841,7 +1842,12 @@ class SPMDWorker:
             step=activation.start_position,
         )
         await self._source_scope.activate(
-            op_name, activation, owner.activate_ingestion_layout
+            op_name,
+            activation,
+            owner.activate_ingestion_layout,
+            grant_steps=spec.source.grant_steps
+            if isinstance(spec.source, IntervalSource)
+            else None,
         )
         self._record_execution_phase(
             "activation.install.end",
@@ -4638,6 +4644,13 @@ class SPMDWorker:
         await self._commit_finished_steps(op_name)
         return result
 
+    def _source_ack_must_flush(self, op_name: str, step: int) -> bool:
+        next_step = step + 1
+        if self._drain_blocks_step(op_name, next_step):
+            return True
+        max_steps = self.config.max_steps
+        return max_steps is not None and next_step >= max_steps
+
     async def _commit_finished_steps(self, op_name: str) -> None:
         pending = self._finished_plan_steps[op_name]
         while self._completed_step_count[op_name] in pending:
@@ -4652,13 +4665,17 @@ class SPMDWorker:
                 and op_name in self._source_control_operator_names
             ):
                 leases = self._source_scope.finish(op_name, step)
+                can_defer = self._source_scope.defer_acknowledgement(op_name, step)
                 await self._source_acknowledgements.submit(
                     tuple(
                         SourceWorkAcknowledgement(lease.item.key, lease.lease_id)
                         for lease in leases
-                    )
+                    ),
+                    defer=can_defer and not self._source_ack_must_flush(op_name, step),
                 )
             if result.status is ExecutionStatus.SOURCE_EXHAUSTED:
+                if op_name in self._source_control_operator_names:
+                    await self._source_acknowledgements.flush()
                 await self._forward_control_requests(result.control_requests)
                 self._record_source_terminal(op_name, step)
                 self._discard_source_pipeline(op_name, step)
@@ -6581,6 +6598,8 @@ class SPMDWorker:
             )
         )
         if step_count is not None:
+            if self._source_control_operator_names:
+                await self._source_acknowledgements.flush()
             for op_name in self._source_operator_names:
                 self._source_maintenance.request(op_name)
 

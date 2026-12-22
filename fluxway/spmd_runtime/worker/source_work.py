@@ -3,9 +3,17 @@ from __future__ import annotations
 import asyncio
 from bisect import bisect_left
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from fluxway.common.ingestion import CompiledWorkSpan, SourceWorkLease
+
+
+@runtime_checkable
+class IntervalSource(Protocol):
+    """Source descriptor capability that opts into fixed-size interval grants."""
+
+    @property
+    def grant_steps(self) -> int | None: ...
 
 
 class SourceWorkRuntime:
@@ -20,9 +28,11 @@ class SourceWorkRuntime:
         ],
         spawn: Callable[[Coroutine[Any, Any, None]], asyncio.Task],
         completed: Callable[[], int],
+        interval: bool = False,
     ) -> None:
         if type(batch_steps) is not int or batch_steps <= 0:
             raise ValueError("source batch step count must be positive")
+        self._interval = interval
         self._epoch = epoch
         self._segments = dict(segments_by_step)
         self._steps = tuple(sorted(self._segments))
@@ -33,7 +43,15 @@ class SourceWorkRuntime:
         self._completed = completed
         self._next_by_chunk: dict[int, int] = {}
         self._pending: dict[int, asyncio.Task] = {}
+        self._deferred: set[int] = set()
         self._cache: dict[int, tuple[SourceWorkLease, ...]] = {}
+
+    def defer_acknowledgement(self, step: int) -> bool:
+        """Consume and return whether ``step`` may batch its acknowledgement."""
+        if step not in self._deferred:
+            return False
+        self._deferred.remove(step)
+        return True
 
     async def take(self, step: int) -> tuple[SourceWorkLease, ...]:
         index = self._ordinal[step]
@@ -87,5 +105,7 @@ class SourceWorkRuntime:
             ]
             if len(actual) != len(expected) or set(actual) != expected:
                 raise ValueError("source lease reply does not cover the requested step")
+        if self._interval:
+            self._deferred.update(accepted[:-1])
         self._cache.update((step, tuple(values)) for step, values in by_step.items())
         self._next_by_chunk[chunk] = start + len(accepted)
